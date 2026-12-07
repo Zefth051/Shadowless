@@ -184,6 +184,24 @@ public sealed class Config
         }
     }
 
+    // Copy that captures mixed audio. Used when advanced or separate audio cannot
+    // run on this system; the original keeps the user's saved choice.
+    internal Config WithMixedAudio()
+    {
+        Config mixed = Clone();
+        mixed.AudioRoutingMode = "simple";
+        mixed.SeparateAudioTracks = false;
+        return mixed;
+    }
+
+    // Same routing without the System track; used when every track is already taken.
+    internal Config WithoutSystemAudio()
+    {
+        Config clone = Clone();
+        clone.CaptureSystemAudio = false;
+        return clone;
+    }
+
     public Config Clone()
     {
         var clone = new Config();
