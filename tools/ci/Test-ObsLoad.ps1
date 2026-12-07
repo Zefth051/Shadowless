@@ -7,15 +7,17 @@
  None of these is a capture test. The runner has no physical GPU/encoder; L4 may legitimately fail there.
 #>
 $ErrorActionPreference = "Stop"
-./tools/AcquireObsRuntime.ps1
-$bin = (Resolve-Path ./runtime/obs/bin/64bit -ErrorAction SilentlyContinue)
-if (-not $bin) { $bin = (Resolve-Path ./runtime/obs/bin) }
+$root = (Get-Location).Path   # the acquire script may change the working directory: use absolute paths from here on
+& (Join-Path $root "tools/AcquireObsRuntime.ps1")
+Set-Location $root
+$bin = (Resolve-Path (Join-Path $root 'runtime/obs/bin/64bit') -ErrorAction SilentlyContinue)
+if (-not $bin) { $bin = (Resolve-Path (Join-Path $root 'runtime/obs/bin')) }
 $obs = Join-Path $bin "obs.dll"; if (-not (Test-Path $obs)) { throw "obs.dll not found under runtime/obs" }
 $stage = Join-Path $env:RUNNER_TEMP "obs-stage"; New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item ./runtime/obs/bin/* $stage -Recurse -Force; Copy-Item ./runtime/obs/obs-plugins/64bit/* $stage -Recurse -Force -ErrorAction SilentlyContinue
-./tools/AddVcRuntime.ps1 -RuntimeDirectory $stage
+Copy-Item (Join-Path $root 'runtime/obs/bin/*') $stage -Recurse -Force; Copy-Item (Join-Path $root 'runtime/obs/obs-plugins/64bit/*') $stage -Recurse -Force -ErrorAction SilentlyContinue
+& (Join-Path $root "tools/AddVcRuntime.ps1") -RuntimeDirectory $stage
 python -m pip install --quiet pefile==2024.8.26
-python ./tools/check_runtime_dependencies.py $stage; if ($LASTEXITCODE -ne 0) { throw "L1 failed: unresolved imports" }
+python (Join-Path $root "tools/check_runtime_dependencies.py") $stage; if ($LASTEXITCODE -ne 0) { throw "L1 failed: unresolved imports" }
 Write-Host "L1 ok: dependencies present"
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices;
