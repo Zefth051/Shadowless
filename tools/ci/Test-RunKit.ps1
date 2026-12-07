@@ -5,6 +5,6 @@ foreach ($f in (Get-ChildItem tools/windows-kit, tools/ci -Filter *.ps1 -Recurse
     if ($e.Count) { $bad++; $e | ForEach-Object { Write-Host "::error file=$($f.FullName),line=$($_.Extent.StartLineNumber)::$($_.Message)" } } else { Write-Host "syntax ok: $($f.Name)" }
 }
 if (Get-Module -ListAvailable PSScriptAnalyzer) {
-    $r = Invoke-ScriptAnalyzer -Path tools/windows-kit, tools/ci -Recurse -Severity Error; if ($r) { $r | Format-Table | Out-String | Write-Host; $bad++ }
+    $r = @('tools/windows-kit', 'tools/ci') | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse -Severity Error }; if ($r) { $r | Format-Table | Out-String | Write-Host; $bad++ }
 } else { Write-Host "PSScriptAnalyzer not installed on this runner: parser check only" }
 if ($bad) { throw "$bad script problem(s)" }

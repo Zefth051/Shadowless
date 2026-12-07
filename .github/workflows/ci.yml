@@ -40,6 +40,10 @@ jobs:
           cache: true
           cache-dependency-path: src/Shadowless/packages.lock.json
 
+      - name: Use substitute FFmpeg pin if the pinned autobuild was pruned (CI only, runner copy)
+        shell: pwsh
+        run: ./tools/ci/Use-CiFfmpegPin.ps1
+
       - name: Acquire minimal OBS runtime
         shell: pwsh
         run: ./tools/AcquireObsRuntime.ps1
