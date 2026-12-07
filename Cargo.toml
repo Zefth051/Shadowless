@@ -1,0 +1,5 @@
+# Rust workspace for the shared Core and engine adapters (std-only today; no third-party crates).
+# apps/overlay-layer and prototypes/* keep their own manifests/lockfiles (heavy UI dependencies).
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/contracts", "crates/gsr-adapter"]

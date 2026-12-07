@@ -1,0 +1,26 @@
+[package]
+name = "ui-slint"
+version = "0.0.1"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[dependencies]
+libmpv2-sys = "4.0"
+libc = "0.2"   # setlocale (all targets); malloc_trim/times/sysconf are Linux-only (cfg-gated in main.rs)
+
+# Slint features are chosen per target so the same crate builds on Windows (winit + WGL via glutin; no Wayland/X11 glue).
+[target.'cfg(target_os = "linux")'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "backend-winit-wayland", "renderer-femtovg", "compat-1-2"] }
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "compat-1-2"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# standalone: not a member of the root workspace (heavy UI deps, own lockfile)
+[workspace]

@@ -1,0 +1,120 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+
+export struct Clip { name: string, game: string, len: string, thumb: image }
+global Theme { out property <color> accent: #7c5cff; out property <color> bg: #0f1115; out property <color> panel: #14171d; out property <color> card: #1a1e26; out property <color> chip: #1c2028; out property <color> text: #c8cdd6; }
+
+component Chip inherits Rectangle {
+    in property <string> label; in property <bool> active; callback clicked();
+    height: 28px; width: t.preferred-width + 24px; border-radius: 14px;
+    background: active ? Theme.accent : Theme.chip;
+    animate background { duration: 120ms; }
+    t := Text { text: label; color: white; font-size: 12px; x: 12px; y: (parent.height - self.height) / 2; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+component Card inherits Rectangle {
+    in property <Clip> item; callback clicked();
+    width: 216px; height: 156px; background: Theme.card; border-radius: 10px; clip: true;
+    ta := TouchArea { clicked => { root.clicked(); } }
+    Image { source: item.thumb; width: parent.width; height: 122px; image-fit: cover; }
+    Text { x: 10px; y: 128px; text: item.game + "  ·  " + item.len; color: Theme.text; font-size: 12px; }
+    transform-scale: ta.has-hover ? 1.03 : 1.0;
+    animate transform-scale { duration: 120ms; easing: ease-out; }
+}
+component Slider inherits Rectangle {
+    in-out property <float> v: 0.7;
+    width: 260px; height: 6px; border-radius: 3px; background: #262b35;
+    Rectangle { width: root.v * parent.width; height: parent.height; border-radius: 3px; background: Theme.accent; }
+    Rectangle { x: root.v * parent.width - 8px; y: -5px; width: 16px; height: 16px; border-radius: 8px; background: white; }
+    TouchArea { x: -8px; width: parent.width + 16px; y: -10px; height: 26px;
+        moved => { root.v = max(0.0, min(1.0, (self.mouse-x - 8px) / root.width)); }
+        pointer-event(e) => { if (e.button == PointerEventButton.left) { root.v = max(0.0, min(1.0, (self.mouse-x - 8px) / root.width)); } } }
+}
+component Toggle inherits Rectangle {
+    in-out property <bool> on: true;
+    width: 44px; height: 24px; border-radius: 12px; background: on ? Theme.accent : #262b35;
+    animate background { duration: 120ms; }
+    Rectangle { y: 3px; x: root.on ? 23px : 3px; width: 18px; height: 18px; border-radius: 9px; background: white; animate x { duration: 120ms; } }
+    TouchArea { clicked => { root.on = !root.on; } }
+}
+
+export component MainWindow inherits Window {
+    title: "Shadowless (Slint prototype)"; preferred-width: 1100px; preferred-height: 700px; background: transparent;
+    in property <[Clip]> clips; in property <[[Clip]]> rows; in property <[string]> games; in property <bool> virtualized: true; in-out property <length> scroll-y: 0px;
+    callback relayout(int);
+    changed width => { root.relayout(max(1, floor((self.width - 240px) / 232px))); }
+    in-out property <string> page: "library"; in-out property <string> filter: "";
+    in-out property <bool> toast-on: false; in-out property <string> current-name: "";
+    in property <float> position: 0; in property <float> duration: 0; in-out property <bool> paused: false;
+    in-out property <float> in-p: 0.15; in-out property <float> out-p: 0.85;
+    callback open-clip(string); callback filter-changed(string); callback toggle-pause(); callback seek(float); callback leave-player();
+
+    Rectangle { x: 200px; y: 0px; width: parent.width - 200px; height: parent.height; background: page == "player" ? transparent : Theme.bg; }   // transparent hole: libmpv draws underneath
+    Rectangle { x: 0px; y: 0px; width: 200px; height: parent.height; background: Theme.panel;
+        Text { x: 16px; y: 16px; text: "Shadowless"; color: white; font-size: 20px; font-weight: 700; }
+        for item[i] in [{k: "library", t: "Clips"}, {k: "settings", t: "Audio"}] : Rectangle {
+            x: 16px; y: 64px + i * 44px; width: 168px; height: 36px; border-radius: 8px;
+            background: root.page == item.k ? #7c5cff40 : (nav.has-hover ? #1c2028 : transparent);
+            animate background { duration: 120ms; }
+            Text { x: 12px; y: (parent.height - self.height) / 2; text: item.t; color: white; }
+            nav := TouchArea { clicked => { if (root.page == "player") { root.leave-player(); } root.page = item.k; } }
+        }
+    }
+    // library
+    Rectangle { x: 200px + (page == "library" ? 0px : -24px); width: parent.width - 200px; height: parent.height; opacity: page == "library" ? 1 : 0; visible: self.opacity > 0; clip: true;
+        animate opacity { duration: 160ms; } animate x { duration: 160ms; easing: ease-out; }
+        HorizontalLayout { x: 20px; y: 16px; height: 28px; spacing: 8px; alignment: start;
+            for g in games : Chip { label: g == "" ? "All" : g; active: root.filter == g; clicked => { root.filter = g; root.filter-changed(g); } } }
+        if !root.virtualized : ScrollView { x: 20px; y: 60px; width: parent.width - 40px; height: parent.height - 80px;
+            property <length> drive: root.scroll-y; changed drive => { self.viewport-y = -root.scroll-y; }   // imperative write: a binding on viewport-y is not honoured by Flickable
+            for c[i] in clips : Rectangle {
+                property <int> cols: max(1, floor((parent.width) / 232px));
+                x: mod(i, cols) * 232px; y: floor(i / cols) * 172px; width: 232px; height: 172px;
+                Card { x: 8px; y: 8px; item: c; clicked => { root.current-name = c.name; root.page = "player"; root.open-clip(c.name); } }
+            }
+        }
+        // virtualised: only visible rows are instantiated (needed for ~1000+ clips)
+        if root.virtualized : ListView { x: 20px; y: 60px; width: parent.width - 40px; height: parent.height - 80px;
+            property <length> drive: root.scroll-y; changed drive => { self.viewport-y = -root.scroll-y; }
+            for row in rows : Rectangle { height: 172px;
+                for c[i] in row : Rectangle { x: i * 232px; width: 232px; height: 172px;
+                    Card { x: 8px; y: 8px; item: c; clicked => { root.current-name = c.name; root.page = "player"; root.open-clip(c.name); } } } }
+        }
+    }
+    // player
+    Rectangle { x: 200px; width: parent.width - 200px; height: parent.height; opacity: page == "player" ? 1 : 0; visible: self.opacity > 0; background: transparent; animate opacity { duration: 160ms; }
+        Rectangle { y: parent.height - 96px; height: 96px; background: Theme.bg;
+            Rectangle { x: 12px; y: 12px; width: 64px; height: 28px; border-radius: 14px; background: Theme.accent;
+                Text { text: root.paused ? "Play" : "Pause"; color: white; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                TouchArea { clicked => { root.toggle-pause(); } } }
+            Text { x: 92px; y: 18px; color: Theme.text; text: root.current-name + "   " + root.position + " / " + root.duration + " s"; }
+            tl := Rectangle { x: 12px; y: 48px; width: parent.width - 24px; height: 36px; border-radius: 6px; background: Theme.chip;
+                for n in 120 : Rectangle { x: 4px + n * ((tl.width - 8px) / 120); width: (tl.width - 8px) / 120 - 2px; height: 6px + 22px * abs(sin(n * 0.37 * 57.2958deg) * cos(n * 0.11 * 57.2958deg)); y: (parent.height - self.height) / 2; background: #3a4150; }
+                Rectangle { x: root.in-p * tl.width; width: (root.out-p - root.in-p) * tl.width; height: parent.height; background: #7c5cff38; border-width: 1px; border-color: Theme.accent; border-radius: 4px; }
+                Rectangle { x: root.duration > 0 ? root.position / root.duration * tl.width : 0px; width: 2px; height: parent.height; background: white; }
+                for h[i] in 2 : Rectangle { x: (i == 0 ? root.in-p : root.out-p) * tl.width - 5px; width: 10px; height: parent.height; border-radius: 3px; background: Theme.accent;
+                    TouchArea { moved => { if (i == 0) { root.in-p = max(0.0, min(root.out-p - 0.02, root.in-p + (self.mouse-x - 5px) / tl.width)); } else { root.out-p = min(1.0, max(root.in-p + 0.02, root.out-p + (self.mouse-x - 5px) / tl.width)); } } } }
+                TouchArea { z: -1; clicked => { root.seek(self.mouse-x / tl.width); } }
+            }
+        }
+    }
+    // audio settings
+    Rectangle { x: 200px; width: parent.width - 200px; height: parent.height; background: Theme.bg; opacity: page == "settings" ? 1 : 0; visible: self.opacity > 0; animate opacity { duration: 160ms; }
+        Text { x: 28px; y: 28px; text: "Audio"; color: white; font-size: 22px; font-weight: 700; }
+        for row[i] in ["PC", "Game", "Microphone"] : Rectangle { x: 28px; y: 80px + i * 44px; height: 32px; width: 520px;
+            Text { x: 0px; y: (parent.height - self.height) / 2; text: row; color: Theme.text; }
+            Slider { x: 126px; y: (parent.height - self.height) / 2; }
+            Toggle { x: 126px + 276px; y: (parent.height - self.height) / 2; } }
+    }
+    // toast
+    Rectangle { x: parent.width - 300px; y: toast-on ? 20px : -64px; width: 280px; height: 56px; border-radius: 12px; background: #1e232d; border-width: 1px; border-color: Theme.accent;
+        animate y { duration: 220ms; easing: ease-out; }
+        Text { text: "Clip saved  ·  Valorant  ·  30 s"; color: white; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; } }
+}
+
+export component OverlayWindow inherits Window {
+    no-frame: true; always-on-top: true; background: transparent; width: 180px; height: 48px;
+    Rectangle { border-radius: 24px; background: #99000000;
+        dot := Rectangle { x: 40px; y: 18px; width: 12px; height: 12px; border-radius: 6px; background: #ff4d4d; opacity: 1;
+            animate opacity { duration: 700ms; } }
+        Text { x: 64px; y: (parent.height - self.height) / 2; text: "Replay · 120 s"; color: white; } }
+}

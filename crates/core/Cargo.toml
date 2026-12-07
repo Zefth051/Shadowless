@@ -1,0 +1,17 @@
+[package]
+name = "shadowless-core-proto"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[dependencies]
+contracts = { package = "shadowless-capture-contracts", path = "../contracts" }
+
+[target.'cfg(unix)'.dependencies]
+gsr-adapter = { path = "../gsr-adapter" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true

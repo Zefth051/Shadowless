@@ -1,0 +1,228 @@
+name: Unified CI (ci/0.4.0-unified)
+# Cross-platform validation for the unified 0.4.0 trunk. Free standard runners only, read-only token, no secrets, no tags/releases/pushes,
+# no remote-access tools. Existing workflows are reused, not copied: `Build` (ci.yml) also runs on this branch for the full .NET build + QA suite.
+# Every step name says what level it reaches: [typecheck] [compile] [ran: ...]. A compiled component is NOT a passed behavioural test.
+on:
+  push:
+    branches: ['ci/0.4.0-unified']
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+    inputs:
+      full: { description: 'Ignore change detection and run every area', type: boolean, default: false }
+      portal_lab: { description: 'Also run the experimental Linux portal restore-token lab (container, no GPU)', type: boolean, default: false }
+      package: { description: 'Build the first-party-only dev package artifact (3-day retention; repository is public)', type: boolean, default: false }
+permissions:
+  contents: read
+concurrency:
+  group: unified-ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.d.outputs.rust }}
+      ui: ${{ steps.d.outputs.ui }}
+      overlay: ${{ steps.d.outputs.overlay }}
+      kit: ${{ steps.d.outputs.kit }}
+      obs: ${{ steps.d.outputs.obs }}
+      engine: ${{ steps.d.outputs.engine }}
+      host: ${{ steps.d.outputs.host }}
+      linuxpy: ${{ steps.d.outputs.linuxpy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: d
+        shell: bash
+        run: |
+          base="${{ github.event.before }}"
+          if [[ "${{ inputs.full }}" == "true" || "$GITHUB_EVENT_NAME" != push || -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            files="ALL"
+          else
+            files="$(git diff --name-only "$base" "$GITHUB_SHA")"
+          fi
+          echo "changed files: $(echo "$files" | wc -l)"; echo "$files" | head -50
+          hit() { [[ "$files" == "ALL" ]] || echo "$files" | grep -Eq "$1" && echo true || echo false; }
+          ci='^(\.github/workflows/unified-ci\.yml|tools/ci/|Cargo\.(toml|lock))'
+          echo "rust=$(hit "^crates/|$ci")"           >> "$GITHUB_OUTPUT"
+          echo "ui=$(hit "^prototypes/ui-slint/|$ci")" >> "$GITHUB_OUTPUT"
+          echo "overlay=$(hit "^apps/overlay-win/|$ci")" >> "$GITHUB_OUTPUT"
+          echo "kit=$(hit "^tools/windows-kit/|$ci")"  >> "$GITHUB_OUTPUT"
+          echo "obs=$(hit "^tools/(AcquireObsRuntime|AddVcRuntime)\.ps1|^tools/check_runtime_dependencies\.py|$ci")" >> "$GITHUB_OUTPUT"
+          echo "engine=$(hit "^(src|native)/|^Shadowless\.sln|$ci")" >> "$GITHUB_OUTPUT"
+          if ls src/Shadowless.EngineHost/*.csproj >/dev/null 2>&1; then echo "host=true" >> "$GITHUB_OUTPUT"; else echo "host=false" >> "$GITHUB_OUTPUT"; echo "::notice::C# engine host not extracted yet (WINHOST_EXTRACTION.md): engine-host job skipped, not passed"; fi
+          echo "linuxpy=$(hit "^tools/(perms-fixtures|portal-lab)/|^linux/|$ci")" >> "$GITHUB_OUTPUT"
+
+  safety:
+    name: Repository safety (secrets scan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: "[ran] scanner self-test and full-history scan (same tool as security.yml)"
+        run: |
+          python3 -m unittest discover -s tools/tests -p test_check_secrets.py
+          python3 tools/check_secrets.py --history
+
+  linux-shared:
+    name: Linux - shared crates, permissions, restore tokens
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.linuxpy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: "[ran: unit/fault-injection/IPC tests] cargo test --workspace (contracts, Core IPC + token store, GSR adapter against a fake)"
+        run: cargo test --workspace
+      - name: "[ran] permissions fixtures (negative tests; present only where the fixtures are published)"
+        if: hashFiles('tools/perms-fixtures/**') != ''
+        run: python3 -I -m unittest discover -s tools/perms-fixtures
+      - name: "[ran] restore-token store reference model"
+        run: python3 -I tools/portal-lab/test_tokenstore.py
+      - name: "[typecheck] shared crates still build for Windows (fast portability guard)"
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo check --workspace --target x86_64-pc-windows-msvc
+          (cd apps/overlay-win && cargo check --target x86_64-pc-windows-msvc)
+      - name: Summary
+        run: |
+          {
+            echo "### Linux shared validation"
+            echo "- ran: workspace tests (GSR adapter uses a FAKE recorder), perms fixtures, token-store model tests"
+            echo "- typecheck only: Windows target for crates + overlay-win"
+            echo "- NOT covered here: real GSR, real portal sessions, GPU capture (see docs/migration/CI.md)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: Windows - ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true' || needs.changes.outputs.obs == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: Toolchain versions
+        run: |
+          rustc --version; cargo --version
+      - name: "[ran: unit tests] cargo test --workspace (Windows host)"
+        if: needs.changes.outputs.rust == 'true'
+        run: cargo test --workspace
+      - name: "[compile] overlay-win (Win32 layered window) - release link"
+        if: needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true'
+        run: cargo build --release --manifest-path apps/overlay-win/Cargo.toml
+      - name: "[ran: window-API readback only] overlay-win --selftest (styles, layered paint call, size). NOT a visibility test"
+        if: needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true'
+        run: ./apps/overlay-win/target/release/overlay-win.exe --selftest
+      - name: "[syntax] kit and CI PowerShell scripts (parser + PSScriptAnalyzer errors), nothing executed"
+        if: needs.changes.outputs.kit == 'true' && matrix.os == 'windows-2022'
+        run: ./tools/ci/Test-RunKit.ps1
+      - name: "[info] what this runner can do graphically"
+        if: matrix.os == 'windows-2022'
+        run: ./tools/ci/Probe-RunnerGraphics.ps1
+      - name: mpv import library from the pinned dev archive (stays in the runner)
+        if: needs.changes.outputs.ui == 'true' && matrix.os == 'windows-2022'
+        run: ./tools/ci/Get-MpvImportLib.ps1
+      - name: "[compile + link] prototypes/ui-slint (Slint + libmpv). Not run: hosted runners have no OpenGL 3.3 GPU"
+        if: needs.changes.outputs.ui == 'true' && matrix.os == 'windows-2022'
+        run: cargo build --release --manifest-path prototypes/ui-slint/Cargo.toml
+      - name: "[ran: load probe] libobs 32.2.2 - dependencies, LoadLibrary, version string (+ experimental startup). Not a capture test"
+        if: needs.changes.outputs.obs == 'true' && matrix.os == 'windows-2022'
+        run: ./tools/ci/Test-ObsLoad.ps1
+      - name: "[ran: partial] windows-kit runner in -Ci mode (env capture, overlay build + selftest)"
+        if: needs.changes.outputs.kit == 'true' && matrix.os == 'windows-2022'
+        run: ./tools/windows-kit/run-kit.ps1 -Ci -SkipUi -Out artifacts/windows-kit
+      - name: Summary
+        run: |
+          @"
+          ### Windows ${{ matrix.os }}
+          - ran: unit tests (host), overlay-win --selftest (window-API readback)
+          - compile/link only: overlay-win release, ui-slint (windows-2022)
+          - load probe only: libobs (no capture, no encoder)
+          - not possible on this runner: GL playback, GPU/NVENC/AMF/QSV, game capture, per-app audio, fullscreen overlay, hotkeys. See docs/migration/CI.md
+          "@ | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+  engine-host:
+    name: Windows - C# engine host (starts when src/Shadowless.EngineHost exists)
+    needs: changes
+    if: needs.changes.outputs.engine == 'true' && needs.changes.outputs.host == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
+        with: { dotnet-version: 10.0.x }
+      - name: "[compile] engine host"
+        shell: pwsh
+        run: dotnet build src/Shadowless.EngineHost -c Release
+      - name: "[ran] Rust Core <-> C# host IPC against a fake child (tests live with the host; see WINHOST_EXTRACTION.md step 3-4)"
+        shell: pwsh
+        run: |
+          if (Test-Path tools/EngineHostQa) { dotnet run --project tools/EngineHostQa -c Release; if ($LASTEXITCODE) { throw "engine host QA failed" } }
+          else { throw "tools/EngineHostQa is required once the host exists" }
+
+  package-dev:
+    name: Dev package (first-party binaries only)
+    needs: [windows]
+    if: github.event_name == 'workflow_dispatch' && inputs.package
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: cargo build --release --manifest-path apps/overlay-win/Cargo.toml
+      - name: Stage first-party files only (no libmpv, OBS, FFmpeg or VC++ DLLs)
+        run: |
+          $d = "artifacts/dev-package"; New-Item -ItemType Directory -Force $d | Out-Null
+          Copy-Item apps/overlay-win/target/release/overlay-win.exe $d
+          @"
+          Shadowless 0.4.0 DEV build ($env:GITHUB_SHA). Unsigned, unreleased, NOT for distribution.
+          Contains first-party binaries only. Third-party runtimes (libmpv, OBS 32.2.2, FFmpeg, VC++) are deliberately NOT included:
+          their redistribution obligations have not been reviewed yet.
+          "@ | Set-Content "$d/README-DEV.txt"
+          Get-ChildItem $d -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content "$d/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: shadowless-dev-first-party-${{ github.sha }}
+          path: artifacts/dev-package/*
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 3
+
+  linux-portal-lab:
+    name: Linux - portal restore-token lab (experimental, manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.portal_lab
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    steps:
+      - name: Install lab dependencies
+        run: pacman -Syu --noconfirm --needed git python python-gobject dbus sway pipewire xdg-desktop-portal xdg-desktop-portal-hyprland util-linux glib2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: "[ran: REAL portal + backend, no GSR, software renderer] restore-token matrix"
+        env:
+          LAB: /tmp/pl
+          WLR_RENDERER: pixman
+          PORTAL_LAB_NO_GSR: '1'
+        run: |
+          useradd -m lab && chown -R lab . && su lab -c "cd '$PWD' && LAB=/tmp/pl WLR_RENDERER=pixman PORTAL_LAB_NO_GSR=1 python3 tools/portal-lab/matrix.py"
