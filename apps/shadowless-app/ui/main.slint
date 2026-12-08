@@ -142,6 +142,7 @@ export component MainWindow inherits Window {
     in-out property <bool> setting-mic;
     in-out property <int> setting-replay-secs: 30;
     in-out property <bool> setting-autostart: false;
+    in-out property <bool> setting-presence: false;
     in-out property <string> setting-codec: "h264";
     in-out property <string> setting-fps: "30";
 
@@ -383,6 +384,12 @@ export component MainWindow inherits Window {
                     checked: root.setting-autostart;
                     enabled: root.actions-enabled;
                     toggled => { root.change-setting("autostart", self.checked ? "on" : "off"); }
+                }
+                Switch {
+                    text: @tr("Discord Rich Presence while a known game is focused");
+                    checked: root.setting-presence;
+                    enabled: root.actions-enabled;
+                    toggled => { root.change-setting("presence", self.checked ? "on" : "off"); }
                 }
                 Switch {
                     text: @tr("Record microphone on its own track");

@@ -7,6 +7,8 @@ mod ipc;
 mod library;
 #[cfg(unix)]
 mod portal;
+#[cfg(unix)]
+mod presence;
 mod private_fs;
 mod settings;
 mod token_store;
@@ -22,7 +24,7 @@ pub use engine_host::{EngineHostConfig, EngineHostSupervisor};
 pub use ipc::serve_with_engine_host;
 pub use ipc::{overlay_socket_path, request, serve, serve_with_audio};
 #[cfg(unix)]
-pub use ipc::serve_with_library;
+pub use ipc::{serve_full, serve_with_library};
 #[cfg(unix)]
 pub use portal::PortalBackend;
 #[cfg(unix)]

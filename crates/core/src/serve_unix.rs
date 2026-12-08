@@ -1,7 +1,7 @@
 use contracts::{AppIdentity, AudioPlan, AudioTrack, Capabilities, CaptureBackend, CaptureMode, TrackRole};
 use gsr_adapter::GsrBackend;
 use shadowless_core_proto::{
-    open_existing_private_directory, serve_with_library, MockBackend, PortalBackend,
+    open_existing_private_directory, serve_full, MockBackend, PortalBackend,
     RestoreTokenStore,
 };
 use std::collections::HashSet;
@@ -96,7 +96,12 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
             Box::new(PortalBackend::gsr(backend, store, Duration::from_secs(2)))
         }
     };
-    serve_with_library(socket, backend, audio, Some(library), settings)
+    // Shared catalog shipped next to the binary (the bundle copies GameCatalog.json).
+    let catalog = std::env::var_os("SHADOWLESS_GAME_CATALOG")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("game-catalog.json"))))
+        .filter(|p| p.is_file());
+    serve_full(socket, backend, audio, Some(library), settings, catalog)
 }
 
 impl Options {

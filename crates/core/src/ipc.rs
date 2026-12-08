@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-pub use unix::{request, serve_with_audio, serve_with_library};
+pub use unix::{request, serve_full, serve_with_audio, serve_with_library};
 #[cfg(windows)]
 pub use windows::{request, serve_with_audio, serve_with_engine_host};
 

@@ -123,6 +123,8 @@ pub(super) struct Core {
     supervisor: Supervisor,
     audio: AudioPlan,
     settings: Settings,
+    #[cfg(unix)]
+    presence: Option<crate::presence::Presence>,
     settings_path: Option<std::path::PathBuf>,
     clips_dir: Option<std::path::PathBuf>,
     inbox: Receiver<Message>,
@@ -161,6 +163,8 @@ impl Core {
                 supervisor,
                 audio,
                 settings: Settings::default(),
+                #[cfg(unix)]
+                presence: None,
                 settings_path: None,
                 clips_dir: None,
                 inbox: messages,
@@ -175,6 +179,14 @@ impl Core {
     }
 
     /// Persist UI-editable settings at `path` and apply the stored ones now.
+    /// Discord presence worker; it follows the `presence` setting and capture state.
+    #[cfg(unix)]
+    pub(super) fn with_presence(mut self, presence: crate::presence::Presence) -> Self {
+        presence.set_enabled(self.settings.presence == Some(true));
+        self.presence = Some(presence);
+        self
+    }
+
     #[cfg(unix)]
     pub(super) fn with_settings_path(mut self, path: std::path::PathBuf) -> Self {
         self.settings = Settings::load(&path);
@@ -195,6 +207,10 @@ impl Core {
         let mut next = self.settings.clone();
         next.set(key, value)
             .map_err(contracts::BackendError::Transient)?;
+        #[cfg(unix)]
+        if let (true, Some(presence)) = (key == "presence", &self.presence) {
+            presence.set_enabled(next.presence == Some(true));
+        }
         #[cfg(target_os = "linux")]
         if key == "autostart" {
             crate::autostart::apply(next.autostart == Some(true)).map_err(contracts::BackendError::Transient)?;
@@ -412,6 +428,17 @@ impl Core {
     }
 
     fn publish_backend(&mut self, event: Event) {
+        #[cfg(unix)]
+        if let Some(presence) = &self.presence {
+            use crate::presence::PresenceState;
+            match &event {
+                Event::StateChanged(State::Replaying) => presence.set_state(PresenceState::InstantClip),
+                Event::StateChanged(State::Recording) => presence.set_state(PresenceState::Recording),
+                Event::StateChanged(_) => presence.set_state(PresenceState::Idle),
+                Event::PauseChanged(on) => presence.set_state(if *on { PresenceState::Paused } else { PresenceState::Recording }),
+                _ => {}
+            }
+        }
         let control = match event {
             Event::StateChanged(state) => {
                 let replay = state == State::Replaying;

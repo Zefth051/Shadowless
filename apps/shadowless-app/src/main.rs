@@ -180,6 +180,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                     "codec" => window.set_setting_codec(value.into()),
                     "fps" => window.set_setting_fps(value.into()),
                     "autostart" => window.set_setting_autostart(value == "on"),
+                    "presence" => window.set_setting_presence(value == "on"),
                     _ => {}
                 }
             }

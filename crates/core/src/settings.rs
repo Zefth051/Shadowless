@@ -16,6 +16,8 @@ pub struct Settings {
     pub fps: Option<u32>,
     /// Start Core in the background at login (Linux XDG autostart entry).
     pub autostart: Option<bool>,
+    /// Discord Rich Presence while a known game is focused (off by default in the dev build).
+    pub presence: Option<bool>,
 }
 
 pub const DEFAULT_REPLAY_SECS: u32 = 30;
@@ -33,6 +35,7 @@ impl Settings {
                         .ok_or("replay_secs must be 5..=600")?,
                 );
             }
+            "presence" => self.presence = Some(parse_flag(value)?),
             "autostart" => self.autostart = Some(parse_flag(value)?),
             "codec" => {
                 if !["h264", "hevc", "av1"].contains(&value) {
@@ -78,6 +81,9 @@ impl Settings {
         if let Some(fps) = self.fps {
             out.push(format!("fps={fps}"));
         }
+        if let Some(p) = self.presence {
+            out.push(format!("presence={}", if p { "on" } else { "off" }));
+        }
         if let Some(a) = self.autostart {
             out.push(format!("autostart={}", if a { "on" } else { "off" }));
         }
@@ -87,12 +93,13 @@ impl Settings {
     /// Effective values as one whitespace-delimited `key=value` line (IPC reply).
     pub fn line(&self) -> String {
         format!(
-            "mic={} replay_secs={} codec={} fps={} autostart={}",
+            "mic={} replay_secs={} codec={} fps={} autostart={} presence={}",
             if self.mic.unwrap_or(false) { "on" } else { "off" },
             self.replay_secs_or_default(),
             self.codec.as_deref().unwrap_or("h264"),
             self.fps.unwrap_or(30),
-            if self.autostart.unwrap_or(false) { "on" } else { "off" }
+            if self.autostart.unwrap_or(false) { "on" } else { "off" },
+            if self.presence.unwrap_or(false) { "on" } else { "off" }
         )
     }
 

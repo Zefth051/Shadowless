@@ -28,6 +28,19 @@ pub fn serve_with_library(
     clips: Option<std::path::PathBuf>,
     settings: Option<std::path::PathBuf>,
 ) -> io::Result<u64> {
+    serve_full(socket, backend, audio, clips, settings, None)
+}
+
+/// As `serve_with_library`, plus Discord presence with the game catalog at `game_catalog`
+/// (presence is only active when the `presence` setting is on).
+pub fn serve_full(
+    socket: &Path,
+    backend: Box<dyn CaptureBackend>,
+    audio: AudioPlan,
+    clips: Option<std::path::PathBuf>,
+    settings: Option<std::path::PathBuf>,
+    game_catalog: Option<std::path::PathBuf>,
+) -> io::Result<u64> {
     let _directory = socket::lock_directory(socket)?;
     let control = socket::Socket::bind(socket)?;
     let overlay = socket::Socket::bind(&overlay_socket_path(socket))?;
@@ -38,6 +51,16 @@ pub fn serve_with_library(
     };
     let core = match settings {
         Some(path) => core.with_settings_path(path),
+        None => core,
+    };
+    let core = match game_catalog {
+        Some(path) => {
+            let catalog = crate::presence::Catalog::load(&path);
+            core.with_presence(crate::presence::Presence::start(
+                move || crate::presence::hyprland_game(&catalog),
+                std::time::Duration::from_secs(5),
+            ))
+        }
         None => core,
     };
 
