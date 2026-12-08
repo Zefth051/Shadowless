@@ -358,9 +358,17 @@ fn gsr_command(
             }
         }
         CaptureMode::Recording => {
-            command
-                .args(["-fallback-cpu-encoding", "no", "-o"])
-                .arg(clips.join(format!("Recording_{}.{container}", recording_stamp())));
+            let stamp = recording_stamp();
+            let mut path = clips.join(format!("Recording_{stamp}.{container}"));
+            for index in 1.. {
+                if path.symlink_metadata().is_err()
+                    && shadowless_media::marker_sidecar_path(&path).symlink_metadata().is_err()
+                {
+                    break;
+                }
+                path = clips.join(format!("Recording_{stamp}-{index}.{container}"));
+            }
+            command.args(["-fallback-cpu-encoding", "no", "-o"]).arg(path);
         }
     }
 

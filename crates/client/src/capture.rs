@@ -59,6 +59,14 @@ pub struct CaptureStorage {
     pub total_bytes: u64,
 }
 
+/// Active outputs and recording pause state, independent of saved preferences.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureState {
+    pub replay_active: bool,
+    pub recording_active: bool,
+    pub paused: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveCapture {
     pub capture_source: Option<String>,
@@ -94,6 +102,15 @@ impl fmt::Display for ApplyError {
 impl std::error::Error for ApplyError {}
 
 impl Client {
+    pub fn capture_state(&mut self) -> io::Result<CaptureState> {
+        let value = reply_json(&self.request("capture-state")?, "capture-state ")?;
+        decode(|| Some(CaptureState {
+            replay_active: value["replay_active"].as_bool()?,
+            recording_active: value["recording_active"].as_bool()?,
+            paused: value["paused"].as_bool()?,
+        }))
+    }
+
     pub fn capture_capabilities(&mut self) -> io::Result<CaptureCapabilities> {
         let value = reply_json(&self.request("capture-caps")?, "capture-caps ")?;
         decode(|| {

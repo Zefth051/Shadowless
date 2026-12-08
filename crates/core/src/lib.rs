@@ -59,7 +59,7 @@ pub use token_store::RestoreTokenStore;
 
 use contracts::{CaptureCapabilities, CaptureConfig, CaptureMode, EffectiveCapture, EventSink, Range};
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct MockBackend {
     running: bool,
@@ -69,6 +69,13 @@ pub struct MockBackend {
     dir: PathBuf,
     session_output: PathBuf,
     extension: String,
+    recording: Option<MockRecording>,
+}
+
+struct MockRecording {
+    path: PathBuf,
+    elapsed: Duration,
+    resumed: Option<Instant>,
 }
 
 impl MockBackend {
@@ -80,8 +87,40 @@ impl MockBackend {
             n: 0,
             session_output: dir.clone(),
             extension: "mp4".into(),
+            recording: None,
             dir,
         }
+    }
+    fn start_file(&mut self) -> Result<(), BackendError> {
+        loop {
+            self.n += 1;
+            let path = self.session_output.join(format!("recording-{}.{}", self.n, self.extension));
+            if shadowless_media::marker_sidecar_path(&path).exists() {
+                continue;
+            }
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => {
+                    self.recording = Some(MockRecording {
+                        path,
+                        elapsed: Duration::ZERO,
+                        resumed: Some(Instant::now()),
+                    });
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(BackendError::Transient(e.to_string())),
+            }
+        }
+    }
+
+    fn start_mode(&mut self, mode: CaptureMode) -> Result<(), BackendError> {
+        self.mode = mode;
+        self.recording = None;
+        if mode == CaptureMode::Recording {
+            self.start_file()?;
+        }
+        self.running = true;
+        Ok(())
     }
 }
 
@@ -97,11 +136,9 @@ impl CaptureBackend for MockBackend {
     }
 
     fn start(&mut self, mode: CaptureMode, _: &AudioPlan) -> Result<(), BackendError> {
-        self.mode = mode;
         self.session_output.clone_from(&self.dir);
         self.extension = "mp4".into();
-        self.running = true;
-        Ok(())
+        self.start_mode(mode)
     }
 
     fn capture_capabilities(&self) -> CaptureCapabilities {
@@ -121,9 +158,8 @@ impl CaptureBackend for MockBackend {
     }
 
     fn start_configured(
-        &mut self, mode: CaptureMode, audio: &AudioPlan, config: &CaptureConfig,
+        &mut self, mode: CaptureMode, _: &AudioPlan, config: &CaptureConfig,
     ) -> Result<Option<EffectiveCapture>, BackendError> {
-        self.start(mode, audio)?;
         let caps = self.capture_capabilities();
         let mut actual = config.clone();
         if !config.source.as_deref().is_some_and(|source| caps.supports_source(source)) {
@@ -131,9 +167,7 @@ impl CaptureBackend for MockBackend {
         }
         let fps = caps.fps.unwrap().clamp(config.fps.unwrap_or(30));
         actual.fps = Some(fps);
-        if let Some(root) = &config.output_root {
-            self.session_output.clone_from(root);
-        }
+        self.session_output.clone_from(config.output_root.as_ref().unwrap_or(&self.dir));
         self.extension = config.container.as_deref().unwrap_or("mp4").into();
         actual.output_root = Some(self.session_output.clone());
         actual.container = Some(self.extension.clone());
@@ -143,6 +177,7 @@ impl CaptureBackend for MockBackend {
         if config.source.is_some() && actual.source != config.source { adjusted.push("capture_source"); }
         if config.fps.is_some_and(|v| v != fps) { adjusted.push("fps"); }
         if config.size_limit_mb.is_some_and(|v| v > 0) { adjusted.push("size_limit_mb"); }
+        self.start_mode(mode)?;
         Ok(Some(EffectiveCapture { config: actual, adjusted }))
     }
 
@@ -160,12 +195,27 @@ impl CaptureBackend for MockBackend {
         Ok(())
     }
 
+    fn recording_position(&mut self) -> Result<Option<contracts::RecordingPosition>, BackendError> {
+        Ok(self.recording.as_ref().map(|file| contracts::RecordingPosition {
+            path: file.path.clone(),
+            elapsed: file.elapsed + file.resumed.map_or(Duration::ZERO, |start| start.elapsed()),
+        }))
+    }
+
     fn set_recording(&mut self, on: bool) -> Result<(), BackendError> {
         if !self.running {
             return Err(BackendError::NotRunning);
         }
         if self.mode != CaptureMode::RecordingWithReplay {
             return Err(BackendError::Unsupported);
+        }
+        if on == self.recording.is_some() {
+            return Ok(());
+        }
+        if on {
+            self.start_file()?;
+        } else {
+            self.recording = None;
         }
         if let Some(events) = &self.events {
             events(Event::RecordingChanged(on));
@@ -180,6 +230,14 @@ impl CaptureBackend for MockBackend {
         if self.mode != CaptureMode::Recording {
             return Err(BackendError::Unsupported);
         }
+        let file = self.recording.as_mut().ok_or(BackendError::NotRunning)?;
+        if paused {
+            if let Some(start) = file.resumed.take() {
+                file.elapsed += start.elapsed();
+            }
+        } else {
+            file.resumed.get_or_insert_with(Instant::now);
+        }
         if let Some(events) = &self.events {
             events(Event::PauseChanged(paused));
         }
@@ -188,6 +246,7 @@ impl CaptureBackend for MockBackend {
 
     fn stop(&mut self) {
         self.running = false;
+        self.recording = None;
     }
 
     fn events(&mut self, sink: EventSink) {

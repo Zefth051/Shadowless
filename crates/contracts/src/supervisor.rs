@@ -1,7 +1,7 @@
 use crate::{
     AudioApplyError, AudioCapabilities, AudioCommit, AudioConfig, AudioDegradation, AudioEntry,
     AudioPlan, AudioStatus, EffectiveAudio, BackendError, Capabilities, CaptureBackend, CaptureMode, Event,
-    CaptureCapabilities, CaptureConfig, EffectiveCapture, State,
+    CaptureCapabilities, CaptureConfig, CaptureState, EffectiveCapture, RecordingPosition, State,
 };
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,8 @@ type Reply<T = ()> = Sender<Result<T, BackendError>>;
 enum Message {
     Start(CaptureMode, AudioPlan, Option<Box<CaptureConfig>>, Reply),
     SaveClip(Reply),
+    CaptureState(Reply<CaptureState>),
+    RecordingPosition(Reply<Option<RecordingPosition>>),
     Control(Control, Reply),
     Stop(Reply),
     Capabilities(Reply<Capabilities>),
@@ -59,6 +61,7 @@ impl Supervisor {
             state: Arc::clone(&state),
             subscribers: Vec::new(),
             session: None,
+            capture_state: CaptureState::default(),
             effective_capture: None,
             effective_audio: None,
             generation: 0,
@@ -125,6 +128,14 @@ impl Supervisor {
         self.inbox.send(Message::AudioApply(Box::new(requested), commit, reply))
             .map_err(|_| disconnected())?;
         result.recv().map_err(|_| disconnected())?
+    }
+
+    pub fn capture_state(&self) -> Result<CaptureState, BackendError> {
+        self.request(Message::CaptureState)
+    }
+
+    pub fn recording_position(&self) -> Result<Option<RecordingPosition>, BackendError> {
+        self.request(Message::RecordingPosition)
     }
 
     pub fn save_clip(&self) -> Result<(), BackendError> {
@@ -194,6 +205,7 @@ struct Worker<B> {
     state: Arc<Mutex<State>>,
     subscribers: Vec<Sender<Event>>,
     session: Option<Session>,
+    capture_state: CaptureState,
     effective_capture: Option<Box<EffectiveCapture>>,
     effective_audio: Option<Box<EffectiveAudio>>,
     generation: u64,
@@ -220,6 +232,19 @@ impl<B: CaptureBackend> Worker<B> {
             match received {
                 Ok(Message::Start(mode, audio, config, reply)) => {
                     let _ = reply.send(self.start(mode, audio, config));
+                }
+                Ok(Message::CaptureState(reply)) => {
+                    let _ = reply.send(Ok(self.capture_state));
+                }
+                Ok(Message::RecordingPosition(reply)) => {
+                    let position = if !self.capture_state.recording_active {
+                        Ok(None)
+                    } else if self.capture_state.paused {
+                        Err(BackendError::RecordingPaused)
+                    } else {
+                        self.backend.recording_position()
+                    };
+                    let _ = reply.send(position);
                 }
                 Ok(Message::SaveClip(reply)) => {
                     let _ = reply.send(self.save_clip());
@@ -348,8 +373,8 @@ impl<B: CaptureBackend> Worker<B> {
         };
 
         let state = match session.mode {
-            CaptureMode::Replay => State::Replaying,
-            CaptureMode::Recording | CaptureMode::RecordingWithReplay => State::Recording,
+            CaptureMode::Replay | CaptureMode::RecordingWithReplay => State::Replaying,
+            CaptureMode::Recording => State::Recording,
         };
         let previous = std::mem::replace(&mut session.reported_degradation, degradation);
         if let Some(reason) = degradation.filter(|&reason| Some(reason) != previous) {
@@ -386,7 +411,17 @@ impl<B: CaptureBackend> Worker<B> {
             Control::Recording(on) => self.backend.set_recording(on),
             Control::Paused(paused) => self.backend.set_paused(paused),
         };
-        if let Err(error @ BackendError::EngineCrashed { .. }) = &result {
+        if result.is_ok() {
+            match control {
+                Control::Recording(on) => {
+                    self.capture_state.recording_active = on;
+                    if !on {
+                        self.capture_state.paused = false;
+                    }
+                }
+                Control::Paused(paused) => self.capture_state.paused = paused,
+            }
+        } else if let Err(error @ BackendError::EngineCrashed { .. }) = &result {
             self.handle_failure(error.clone());
         }
         result
@@ -464,6 +499,17 @@ impl<B: CaptureBackend> Worker<B> {
             Event::Failed(error) => self.handle_failure(error),
             Event::StateChanged(state) if state.is_capturing() => self.set_state(state),
             Event::StateChanged(_) => {}
+            Event::RecordingChanged(on) => {
+                self.capture_state.recording_active = on;
+                if !on {
+                    self.capture_state.paused = false;
+                }
+                self.broadcast(Event::RecordingChanged(on));
+            }
+            Event::PauseChanged(on) => {
+                self.capture_state.paused = on && self.capture_state.recording_active;
+                self.broadcast(Event::PauseChanged(on));
+            }
             Event::AudioPlanChanged { plan, fallback } => {
                 if let Some(effective) = &mut self.effective_audio {
                     let mut changed = effective.config.plan != plan;
@@ -521,6 +567,11 @@ impl<B: CaptureBackend> Worker<B> {
             self.broadcast(Event::AudioMeters(Vec::new()));
         }
         if previous != state {
+            self.capture_state = CaptureState {
+                replay_active: state == State::Replaying,
+                recording_active: state == State::Recording,
+                paused: false,
+            };
             self.broadcast(Event::StateChanged(state));
         }
     }

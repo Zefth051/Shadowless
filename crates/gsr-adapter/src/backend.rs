@@ -24,6 +24,7 @@ type Reply = Sender<Result<(), BackendError>>;
 enum Job {
     Save(Reply),
     Send(Request, Reply),
+    RecordingPosition(Sender<Result<Option<contracts::RecordingPosition>, BackendError>>),
 }
 
 /// A restartable backend. The factory builds a fresh recorder command for the
@@ -357,6 +358,13 @@ impl CaptureBackend for GsrBackend {
         self.job(|reply| Job::Save(reply))
     }
 
+    fn recording_position(&mut self) -> Result<Option<contracts::RecordingPosition>, BackendError> {
+        let session = self.session.as_ref().ok_or(BackendError::NotRunning)?;
+        let (reply, result) = mpsc::channel();
+        session.requests.send(Job::RecordingPosition(reply)).map_err(|_| BackendError::NotRunning)?;
+        result.recv().map_err(|_| BackendError::NotRunning)?
+    }
+
     fn set_recording(&mut self, on: bool) -> Result<(), BackendError> {
         self.job(|reply| {
             Job::Send(
@@ -405,14 +413,13 @@ fn run_session(
 ) {
     loop {
         match inbox.recv_timeout(Duration::from_millis(25)) {
-            Ok(job) => {
-                let (request, reply) = match job {
-                    Job::Save(reply) => (
-                        Request::SaveReplay { seconds: None, restart_replay: None },
-                        reply,
-                    ),
-                    Job::Send(request, reply) => (request, reply),
-                };
+            Ok(Job::RecordingPosition(reply)) => {
+                let _ = reply.send(adapter.recording_position());
+            }
+            Ok(Job::Save(reply)) => {
+                let _ = reply.send(adapter.send(Request::SaveReplay { seconds: None, restart_replay: None }));
+            }
+            Ok(Job::Send(request, reply)) => {
                 let _ = reply.send(adapter.send(request));
             }
             Err(RecvTimeoutError::Timeout) => {}

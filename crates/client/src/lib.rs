@@ -3,6 +3,8 @@
 mod audio;
 mod capture;
 mod event;
+mod markers;
+mod recovery;
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod transport;
@@ -14,8 +16,10 @@ pub use audio::{
     AudioCapabilities, AudioCatalogEntry, AudioCatalogPage, AudioEntryKind, AudioEvent, AudioMeter,
     AudioPlan, AudioState, AudioTrack, AudioTrackSource, EffectiveAudio,
 };
-pub use capture::{ApplyError, CaptureCapabilities, CaptureCatalogEntry, CaptureCatalogPage, CaptureStorage, EffectiveCapture};
+pub use capture::{ApplyError, CaptureCapabilities, CaptureCatalogEntry, CaptureCatalogPage, CaptureStorage, CaptureState, EffectiveCapture};
 pub use event::CoreEvent;
+pub use markers::MarkerAdded;
+pub use recovery::{InsufficientSpace, RecoveryEntry, RecoveryPage, RecoveryUsage, Retention};
 
 /// Options of [Client::export]. `video_codec`: `h264|hevc`; `audio_codec`: `aac|opus`; empty = keep the original streams.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,7 +32,7 @@ pub struct ExportOptions {
     pub max_height: Option<u32>,
     pub video_kbps: Option<u32>,
 }
-pub use shadowless_media::{ClipInfo, StreamInfo, StreamKind};
+pub use shadowless_media::{ClipInfo, Marker, MarkerFormat, StreamInfo, StreamKind};
 
 use event::EventDecoder;
 use std::fmt::Write as _;
@@ -456,7 +460,7 @@ impl Client {
     }
 
     /// The editor's export: [Self::trim_mode] plus output settings, one mixed audio track and replacing the original.
-    /// With `overwrite` the returned name is `name` itself and the original is untouched if anything fails.
+    /// With `overwrite` the returned name is `name` and the previous file is retained in recovery.
     pub fn export(
         &mut self,
         name: &str,
@@ -464,6 +468,30 @@ impl Client {
         end_ms: u64,
         tracks: Option<&[u32]>,
         options: &ExportOptions,
+    ) -> io::Result<String> {
+        self.export_to(name, start_ms, end_ms, tracks, options, options.overwrite.then_some("overwrite"))
+    }
+
+    /// Replace the source at its original path and keep its previous bytes in recovery.
+    pub fn replace(
+        &mut self,
+        name: &str,
+        start_ms: u64,
+        end_ms: u64,
+        tracks: Option<&[u32]>,
+        options: &ExportOptions,
+    ) -> io::Result<String> {
+        self.export_to(name, start_ms, end_ms, tracks, options, Some("replace"))
+    }
+
+    fn export_to(
+        &mut self,
+        name: &str,
+        start_ms: u64,
+        end_ms: u64,
+        tracks: Option<&[u32]>,
+        options: &ExportOptions,
+        destination: Option<&str>,
     ) -> io::Result<String> {
         let mut command = format!("trim {} {start_ms} {end_ms}", escape(name));
         match tracks {
@@ -479,8 +507,8 @@ impl Client {
         if options.merge_audio {
             command.push_str(" merge");
         }
-        if options.overwrite {
-            command.push_str(" overwrite");
+        if let Some(destination) = destination {
+            let _ = write!(command, " {destination}");
         }
         for (key, value) in [("vcodec", options.video_codec.clone()), ("acodec", options.audio_codec.clone()),
             ("height", options.max_height.map(|v| v.to_string())), ("kbps", options.video_kbps.map(|v| v.to_string()))] {
@@ -677,7 +705,10 @@ fn expect_ok(reply: String) -> io::Result<()> {
 
 fn check_error(reply: &str) -> io::Result<()> {
     match reply.strip_prefix("err ") {
-        Some(error) => Err(io::Error::other(error.to_owned())),
+        Some(error) => Err(match recovery::space_error(error) {
+            Some(space) => io::Error::new(ErrorKind::StorageFull, space),
+            None => io::Error::other(error.to_owned()),
+        }),
         None => Ok(()),
     }
 }

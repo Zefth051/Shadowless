@@ -160,6 +160,10 @@ impl<B: CaptureBackend> CaptureBackend for PortalBackend<B> {
         self.backend.save_clip()
     }
 
+    fn recording_position(&mut self) -> Result<Option<contracts::RecordingPosition>, BackendError> {
+        self.backend.recording_position()
+    }
+
     fn set_recording(&mut self, on: bool) -> Result<(), BackendError> {
         self.backend.set_recording(on)
     }

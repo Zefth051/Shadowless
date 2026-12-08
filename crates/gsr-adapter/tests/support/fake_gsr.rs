@@ -79,6 +79,7 @@ pub(super) fn run(scenario: &str, output: &Path, socket: &Path, use_socket: bool
             "markers" if count == 1 => r#""name":"start-replay-recording""#,
             "markers" => r#""name":"stop-replay-recording""#,
             "pause" => r#""name":"set-paused","data":true"#,
+            "position" => r#""name":"shadowless-recording-position""#,
             "stop" | "failed-stop" | "crash-stop" | "replay-stop" => r#""name":"stop""#,
             "backend" | "core-serve" if count == 2 => r#""name":"stop""#,
             "slow" => r#""name":"save-replay","data":{"seconds":12,"restart-replay":false}"#,
@@ -117,6 +118,16 @@ pub(super) fn run(scenario: &str, output: &Path, socket: &Path, use_socket: bool
                 drop(stream);
                 fs::write(&clip, b"late clip").unwrap();
                 println!("{}", clip.display());
+                continue;
+            }
+            "position" => {
+                let data = if count == 1 {
+                    fs::write(&clip, b"recording").unwrap();
+                    format!("1250000 {clip_json}")
+                } else {
+                    String::from("idle")
+                };
+                writeln!(stream, r#"{{"id":{id},"result":"ok","data":"{data}"}}"#).unwrap();
                 continue;
             }
             "markers" if count == 1 => {

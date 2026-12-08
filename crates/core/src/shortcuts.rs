@@ -2,11 +2,13 @@
 //! The platform workers (XDG GlobalShortcuts portal + Hyprland binds on Linux) live elsewhere.
 
 /// Action ids, in settings order. They are also the portal shortcut ids.
-pub const IDS: [&str; 4] = ["toggle-overlay", "save-replay", "toggle-capture", "pause-recording"];
+pub const COUNT: usize = 5;
+const MARKER_SLOT: usize = COUNT - 1;
+pub const IDS: [&str; COUNT] = ["toggle-overlay", "save-replay", "toggle-capture", "pause-recording", "marker"];
 /// Settings keys matching `IDS`.
-pub const KEYS: [&str; 4] = ["shortcut_overlay", "shortcut_save", "shortcut_capture", "shortcut_pause"];
+pub const KEYS: [&str; COUNT] = ["shortcut_overlay", "shortcut_save", "shortcut_capture", "shortcut_pause", "shortcut_marker"];
 /// Same defaults as the Qt client: overlay, save, capture, pause.
-pub const DEFAULTS: [&str; 4] = ["Alt+Z", "Ctrl+Shift+F10", "Alt+F10", "Alt+F9"];
+pub const DEFAULTS: [&str; COUNT] = ["Alt+Z", "Ctrl+Shift+F10", "Alt+F10", "Alt+F9", "Ctrl+Shift+F9"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
@@ -116,14 +118,23 @@ pub fn validate(value: &str) -> Result<Option<String>, String> {
     Trigger::parse(value).map(|t| Some(t.canonical()))
 }
 
-/// Effective triggers (stored or default) for the four actions.
-pub fn effective(stored: &[Option<String>; 4]) -> [String; 4] {
-    std::array::from_fn(|i| stored[i].clone().unwrap_or_else(|| DEFAULTS[i].to_owned()))
+/// Effective triggers, with an empty trigger for an unassigned marker default.
+pub fn effective(stored: &[Option<String>; COUNT]) -> [String; COUNT] {
+    let mut triggers = std::array::from_fn(|i| stored[i].clone().unwrap_or_else(|| DEFAULTS[i].to_owned()));
+    if stored[MARKER_SLOT].is_none()
+        && triggers[..MARKER_SLOT].iter().any(|trigger| trigger == DEFAULTS[MARKER_SLOT])
+    {
+        triggers[MARKER_SLOT].clear();
+    }
+    triggers
 }
 
 /// Index of an action already using `candidate`, ignoring slot `except`.
-pub fn conflict(stored: &[Option<String>; 4], except: usize, candidate: &str) -> Option<usize> {
-    effective(stored).iter().enumerate().position(|(i, t)| i != except && t == candidate)
+pub fn conflict(stored: &[Option<String>; COUNT], except: usize, candidate: &str) -> Option<usize> {
+    effective(stored).iter().enumerate().position(|(i, trigger)| {
+        let implicit_marker = i == MARKER_SLOT && stored[i].is_none();
+        i != except && !implicit_marker && trigger == candidate
+    })
 }
 
 /// Per-action outcome shown in Settings.
@@ -142,7 +153,7 @@ pub struct Status {
     /// `portal`, `portal+hyprland` or `none` (with `note` explaining why).
     pub backend: &'static str,
     pub note: String,
-    pub slots: [Slot; 4],
+    pub slots: [Slot; COUNT],
 }
 
 impl Status {
@@ -151,7 +162,7 @@ impl Status {
     }
 
     /// One whitespace-free reply line: `shortcuts <backend> <id>=<trigger>,<state>... note=<escaped>`.
-    pub fn line(&self, triggers: &[String; 4]) -> String {
+    pub fn line(&self, triggers: &[String; COUNT]) -> String {
         let mut out = format!("shortcuts {}", self.backend);
         for ((id, trigger), slot) in IDS.iter().zip(triggers).zip(&self.slots) {
             let state = match slot {
@@ -193,8 +204,21 @@ mod tests {
     }
 
     #[test]
+    fn marker_default_preserves_existing_shortcuts() {
+        let triggers = effective(&Default::default());
+        assert_eq!(triggers, ["Alt+Z", "Ctrl+Shift+F10", "Alt+F10", "Alt+F9", "Ctrl+Shift+F9"]);
+        assert_eq!(IDS[4], "marker");
+        assert_eq!(KEYS[4], "shortcut_marker");
+        let mut stored = <[Option<String>; COUNT]>::default();
+        stored[1] = Some("Ctrl+Shift+F9".into());
+        assert_eq!(effective(&stored)[1], "Ctrl+Shift+F9");
+        assert_eq!(effective(&stored)[4], "");
+        assert_eq!(conflict(&stored, 4, "Ctrl+Shift+F9"), Some(1));
+    }
+
+    #[test]
     fn detects_conflicts_between_actions() {
-        let mut stored: [Option<String>; 4] = Default::default();
+        let mut stored: [Option<String>; COUNT] = Default::default();
         assert_eq!(conflict(&stored, 1, "Alt+Z"), Some(0), "default of the overlay");
         assert_eq!(conflict(&stored, 1, "Alt+Q"), None);
         stored[2] = Some("Alt+Q".into());

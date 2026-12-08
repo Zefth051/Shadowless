@@ -388,3 +388,37 @@ fn capture_client_applies_raw_values_and_receives_effective_updates() {
     assert_eq!(client.request("quit").unwrap(), "bye");
     done.recv_timeout(WAIT).unwrap().unwrap();
 }
+
+#[test]
+fn markers_and_export_round_trip_with_escaped_paths() {
+    let Some(runtime) = Runtime::new() else { return; };
+    let endpoint = runtime.endpoint();
+    let listener = UnixListener::bind(&endpoint).unwrap();
+    let peer = thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let mut socket = BufReader::new(socket);
+        for (expected, reply) in [
+            ("marker", "err NotRecording"),
+            ("markers game%20folder%2Ffile.mp4 0", r#"markers {"markers":[{"t":0.417,"label":"Hit"}],"next":1}"#),
+            ("markers game%20folder%2Ffile.mp4 1", r#"markers {"markers":[{"t":1.25,"label":"End"}],"next":null}"#),
+            ("export-markers game%20folder%2Ffile.mp4 csv", "ok game%20folder%2Ffile.mp4.markers-export.csv"),
+        ] {
+            let mut command = String::new();
+            socket.read_line(&mut command).unwrap();
+            assert_eq!(command.trim_end(), expected);
+            writeln!(socket.get_mut(), "{reply}").unwrap();
+        }
+    });
+    let mut client = Client::connect(&endpoint).unwrap();
+    assert_eq!(client.marker(None).unwrap_err().to_string(), "NotRecording");
+    let rows = client.markers("game folder/file.mp4").unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].t, 0.417);
+    assert_eq!(rows[1].label, "End");
+    assert_eq!(
+        client.export_markers("game folder/file.mp4", shadowless_client::MarkerFormat::Csv).unwrap(),
+        "game folder/file.mp4.markers-export.csv"
+    );
+    peer.join().unwrap();
+}

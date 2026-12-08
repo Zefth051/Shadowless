@@ -14,7 +14,7 @@ pub use supervisor::{RecoveryPolicy, Supervisor};
 use std::num::NonZeroU8;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
@@ -39,6 +39,8 @@ pub enum PermissionKind {
 pub enum BackendError {
     Unsupported,
     NotRunning,
+    NotRecording,
+    RecordingPaused,
     PermissionRequired(PermissionKind),
     EngineCrashed {
         code: i32,
@@ -56,6 +58,8 @@ impl std::fmt::Display for BackendError {
         match self {
             Self::Unsupported => f.write_str("Command is unavailable in this capture mode"),
             Self::NotRunning => f.write_str("Recorder is no longer running"),
+            Self::NotRecording => f.write_str("No recording is active"),
+            Self::RecordingPaused => f.write_str("Recording paused"),
             Self::PermissionRequired(kind) => write!(f, "Recorder requires {kind:?} permission"),
             Self::EngineCrashed { code } => write!(f, "Recorder exited unexpectedly ({code})"),
             Self::Transient(message) => f.write_str(message),
@@ -109,10 +113,25 @@ pub enum CaptureMode {
     RecordingWithReplay,
 }
 
+/// Effective outputs, independent of the requested launch mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureState {
+    pub replay_active: bool,
+    pub recording_active: bool,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingPosition {
+    pub path: PathBuf,
+    pub elapsed: Duration,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     StateChanged(State),
     ClipSaved { path: PathBuf, ts: SystemTime },
+    MarkerAdded { position: RecordingPosition, label: String, index: usize },
     AudioDegraded { reason: AudioDegradation },
     AudioEffective(Option<Box<EffectiveAudio>>),
     /// A backend supplies a new readback, while the supervisor retains session preferences.
@@ -233,6 +252,10 @@ pub trait CaptureBackend: Send + 'static {
     }
     /// Returns once capture is ready. Receives the resolved runtime audio plan.
     fn start(&mut self, mode: CaptureMode, audio: &AudioPlan) -> Result<(), BackendError>;
+    /// Position on the active file's timeline. Paused time is excluded.
+    fn recording_position(&mut self) -> Result<Option<RecordingPosition>, BackendError> {
+        Err(BackendError::Unsupported)
+    }
     /// Saves a replay clip. Report completion through `Event::ClipSaved`.
     fn save_clip(&mut self) -> Result<(), BackendError>;
     /// Start or stop the regular recording inside `CaptureMode::RecordingWithReplay`.
@@ -292,6 +315,10 @@ impl<B: CaptureBackend + ?Sized> CaptureBackend for Box<B> {
 
     fn save_clip(&mut self) -> Result<(), BackendError> {
         (**self).save_clip()
+    }
+
+    fn recording_position(&mut self) -> Result<Option<RecordingPosition>, BackendError> {
+        (**self).recording_position()
     }
 
     fn set_recording(&mut self, on: bool) -> Result<(), BackendError> {

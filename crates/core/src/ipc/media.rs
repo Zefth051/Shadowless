@@ -2,11 +2,12 @@
 //! trim replies carry `ok <escaped-name>` after publication. Progress and terminal events
 //! go to control subscribers. One trim runs at a time and survives a requester disconnect.
 
+use super::recovery;
 use super::{ClientId, Core, Feed, Inbox, Message, LINE_LIMIT};
 use crate::library::{self, escape};
 use shadowless_media::{
     AudioCodec, AudioSelection, CancellationToken, Destination, ExportRequest, ExportSettings, MediaService, ToolPaths,
-    TrimMode, TrimRequest, VideoCodec,
+    MarkerFormat, TrimMode, TrimRequest, VideoCodec,
 };
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -18,6 +19,8 @@ pub(in crate::ipc) enum Kind {
     Trim,
     Thumb,
     Waveform,
+    Markers,
+    Recovery,
 }
 
 enum Operation {
@@ -25,6 +28,9 @@ enum Operation {
     Thumb { at: Duration, width: u32 },
     Waveform { stream: u32, width: u32, height: u32 },
     Merge(Vec<String>),
+    Markers { path: PathBuf, offset: usize },
+    ExportMarkers { path: PathBuf, format: MarkerFormat },
+    Recovery(recovery::Command),
     Trim {
         start: Duration,
         end: Duration,
@@ -40,6 +46,8 @@ impl Operation {
     fn parse(kind: Kind, mut fields: std::str::SplitAsciiWhitespace<'_>) -> Option<Self> {
         let operation = match kind {
             Kind::Probe => Self::Probe,
+            Kind::Markers => return None,
+            Kind::Recovery => return None,
             Kind::Thumb => {
                 let at = Duration::from_millis(fields.next()?.parse().ok()?);
                 let width = fields.next().map_or(Some(160), |w| w.parse().ok())?;
@@ -62,7 +70,7 @@ impl Operation {
                         "all" | "none" if tracks.is_none() => tracks = Some(if token == "none" { Some(Vec::new()) } else { None }),
                         "fast" | "precise" if mode.is_none() => mode = Some(if token == "fast" { TrimMode::Fast } else { TrimMode::Precise }),
                         "merge" if !merge_audio => merge_audio = true,
-                        "overwrite" if !overwrite => overwrite = true,
+                        "overwrite" | "replace" if !overwrite => overwrite = true,
                         _ => {
                             if let Some((key, value)) = token.split_once('=') {
                                 match key {
@@ -115,6 +123,8 @@ pub(super) struct Workers {
     trim: Option<Worker>,
     thumb: Option<Worker>,
     waveform: Option<Worker>,
+    markers: Option<Worker>,
+    recovery: Option<Worker>,
     pub(super) tools: ToolPaths,
 }
 
@@ -122,33 +132,35 @@ impl Workers {
     fn slot(&mut self, kind: Kind) -> &mut Option<Worker> {
         match kind {
             Kind::Probe => &mut self.probe,
+            Kind::Recovery => &mut self.recovery,
             Kind::Trim => &mut self.trim,
             Kind::Thumb => &mut self.thumb,
             Kind::Waveform => &mut self.waveform,
+            Kind::Markers => &mut self.markers,
         }
     }
 
     pub(super) fn pending(&self, client: ClientId) -> bool {
-        [&self.probe, &self.trim, &self.thumb, &self.waveform]
+        [&self.probe, &self.trim, &self.thumb, &self.waveform, &self.markers, &self.recovery]
             .into_iter()
             .flatten()
             .any(|job| job.owner == client)
     }
 
     pub(super) fn disconnected(&self, client: ClientId) {
-        for job in [&self.probe, &self.thumb, &self.waveform].into_iter().flatten().filter(|job| job.owner == client) {
+        for job in [&self.probe, &self.thumb, &self.waveform, &self.markers].into_iter().flatten().filter(|job| job.owner == client) {
             job.cancel.cancel();
         }
     }
 
     pub(super) fn cancel(&self) {
-        for job in [&self.probe, &self.trim, &self.thumb, &self.waveform].into_iter().flatten() {
+        for job in [&self.probe, &self.trim, &self.thumb, &self.waveform, &self.markers, &self.recovery].into_iter().flatten() {
             job.cancel.cancel();
         }
     }
 
     pub(super) fn join(self) {
-        for job in [self.probe, self.trim, self.thumb, self.waveform].into_iter().flatten() {
+        for job in [self.probe, self.trim, self.thumb, self.waveform, self.markers, self.recovery].into_iter().flatten() {
             let _ = job.thread.join();
         }
     }
@@ -158,8 +170,35 @@ impl Core {
     pub(super) fn media_input(&mut self, id: ClientId, line: &str) -> bool {
         let mut fields = line.split_ascii_whitespace();
         let kind = match fields.next() {
+            Some("markers" | "export-markers") => {
+                let (command, args) = line.split_once(' ').unwrap_or((line, ""));
+                let operation = if command == "markers" {
+                    self.marker_request(args).map(|(path, offset)| Operation::Markers { path, offset })
+                } else {
+                    (|| {
+                        let path = fields.next().and_then(library::decode_token);
+                        let format = fields.next().and_then(|fmt| fmt.parse().ok());
+                        match (path, format, fields.next()) {
+                            (Some(path), Some(format), None) => Ok(Operation::ExportMarkers {
+                                path: self.marker_media_path(&path)?,
+                                format,
+                            }),
+                            _ => Err(contracts::BackendError::Transient(
+                                "usage: export-markers <escaped path> <json|csv|edl>".into(),
+                            )),
+                        }
+                    })()
+                };
+                let result = operation.map_err(|e| e.to_string()).and_then(|op| {
+                    self.start_media(id, Kind::Markers, String::new(), op).map_err(str::to_owned)
+                });
+                if let Err(reason) = result {
+                    self.reply(id, format!("err {reason}"));
+                }
+                return true;
+            }
             Some("probe") => Kind::Probe,
-            Some("trim") => Kind::Trim,
+            Some("trim" | "export") => Kind::Trim,
             Some("thumb") => Kind::Thumb,
             Some("waveform") => Kind::Waveform,
             Some("cancel-trim") => {
@@ -196,9 +235,11 @@ impl Core {
                 .ok_or("Invalid clip name")?;
             let operation = Operation::parse(kind, fields).ok_or(match kind {
                 Kind::Probe => "usage: probe <escaped-name>",
-                Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise] [merge] [overwrite] [vcodec=h264|hevc] [acodec=aac|opus] [height=N] [kbps=N]",
+                Kind::Recovery => unreachable!(),
+                Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise] [merge] [overwrite|replace] [vcodec=h264|hevc] [acodec=aac|opus] [height=N] [kbps=N]",
                 Kind::Waveform => "usage: waveform <escaped-name> <audio_stream> <width> [height]",
                 Kind::Thumb => "usage: thumb <escaped-name> <at_ms> [width]",
+                Kind::Markers => unreachable!(),
             })?;
             self.start_media(id, kind, name, operation)
         })();
@@ -206,6 +247,10 @@ impl Core {
             self.reply(id, format!("err {reason}"));
         }
         true
+    }
+
+    pub(super) fn start_recovery_worker(&mut self, id: ClientId, command: recovery::Command) -> Result<(), &'static str> {
+        self.start_media(id, Kind::Recovery, String::new(), Operation::Recovery(command))
     }
 
     fn start_media(
@@ -217,13 +262,20 @@ impl Core {
     ) -> Result<(), &'static str> {
         let dir = self.clips_dir.clone().ok_or("Unsupported")?;
         let tools = self.media.tools.clone();
+        let recovery_config = matches!(operation, Operation::Recovery(_) | Operation::Trim { overwrite: true, .. })
+            .then(|| {
+                self.recovery_roots.insert(dir.clone());
+                self.recovery_config()
+            });
         let slot = self.media.slot(kind);
         if slot.is_some() {
             return Err(match kind {
                 Kind::Probe => "A probe is already running",
+                Kind::Recovery => "A recovery command is already running",
                 Kind::Trim => "A trim is already running",
                 Kind::Thumb => "A thumbnail is already being generated",
                 Kind::Waveform => "A waveform is already being generated",
+                Kind::Markers => "A marker request is already running",
             });
         }
         let cancel = CancellationToken::new();
@@ -232,8 +284,19 @@ impl Core {
         let thread = thread::Builder::new()
             .name("shadowless-core-media".into())
             .spawn(move || {
-                let result = run(dir, tools, &name, operation, &token, &inbox);
-                let _ = inbox.send(Message::MediaFinished(kind, result));
+                let restoring = matches!(&operation, Operation::Recovery(command) if command.is_restore());
+                let (result, recovery_changed, library_changed) = match recovery_config.map(|config| config.open(&dir)).transpose() {
+                    Ok(store) => {
+                        let result = run(dir, tools, &name, operation, &token, &inbox, store.as_ref());
+                        let recovery_changed = store.as_ref().is_some_and(|store| store.changed());
+                        let library_changed = (restoring && result.is_ok())
+                            || (result.is_err() || !matches!(kind, Kind::Trim))
+                                && store.as_ref().is_some_and(|store| store.repaired_clip());
+                        (result, recovery_changed, library_changed)
+                    }
+                    Err(error) => (Err(bounded_reason(&error.to_string())), false, false),
+                };
+                let _ = inbox.send(Message::MediaFinished { kind, result, recovery_changed, library_changed });
             })
             .map_err(|_| "Could not start media worker")?;
         *slot = Some(Worker {
@@ -247,12 +310,17 @@ impl Core {
         Ok(())
     }
 
-    pub(super) fn finish_media(&mut self, kind: Kind, result: Result<String, String>) -> ClientId {
+    pub(super) fn finish_media(
+        &mut self, kind: Kind, result: Result<String, String>, recovery_changed: bool, library_changed: bool,
+    ) -> ClientId {
         let job = self.media.slot(kind).take().expect("active media worker");
+        self.recovery_events(recovery_changed, library_changed);
         let reply = match (kind, result) {
+            (Kind::Recovery, Ok(reply)) => reply,
             (Kind::Probe, Ok(json)) => format!("probe {json}"),
             (Kind::Thumb, Ok(path)) => format!("thumb {path}"),
             (Kind::Waveform, Ok(path)) => format!("waveform {path}"),
+            (Kind::Markers, Ok(reply)) => reply,
             (Kind::Trim, Ok(name)) => {
                 self.broadcast(Feed::Control, "event trim-progress 100");
                 self.broadcast(Feed::Control, &format!("event trim-done {name}"));
@@ -293,10 +361,30 @@ fn run(
     operation: Operation,
     cancel: &CancellationToken,
     inbox: &Inbox,
+    store: Option<&shadowless_media::recovery::RecoveryStore>,
 ) -> Result<String, String> {
     let result = (|| -> Result<String, Box<dyn std::error::Error>> {
+        if let Operation::Recovery(command) = operation {
+            return Ok(command.run(store.ok_or("Recovery store is unavailable")?, cancel)?);
+        }
         let root = std::fs::canonicalize(dir)?;
-        let service = MediaService::new(&root, tools)?;
+        let mut service = MediaService::new(&root, tools)?;
+        if let Some(store) = store {
+            service = service.with_recovery(store.clone());
+        }
+        match &operation {
+            Operation::Markers { path, offset } => {
+                let rows = super::markers::read_rows(&service, path, cancel)?;
+                return Ok(super::markers::page(&rows, *offset)?);
+            }
+            Operation::ExportMarkers { path, format } => {
+                let rows = super::markers::read_rows(&service, path, cancel)?;
+                let output = service.export_markers(path, &rows, *format, cancel)?;
+                let name = export_name(&root, &output).ok_or("Invalid marker export name")?;
+                return Ok(format!("ok {name}"));
+            }
+            _ => {}
+        }
         if let Operation::Merge(names) = &operation {
             let resolved = names
                 .iter()
@@ -320,7 +408,7 @@ fn run(
         }
         let source = &library::resolve_clip(&root, name)?;
         match operation {
-            Operation::Merge(_) => unreachable!(),
+            Operation::Merge(_) | Operation::Recovery(_) | Operation::Markers { .. } | Operation::ExportMarkers { .. } => unreachable!(),
             Operation::Thumb { at, width } => {
                 let cache = thumbnail_cache().ok_or("No cache directory available")?;
                 let path = service.thumbnail(source, at, width, &cache, cancel)?;
@@ -372,7 +460,10 @@ fn run(
             }
         }
     })();
-    result.map_err(|error| bounded_reason(&error.to_string()))
+    result.map_err(|error| {
+        error.downcast_ref::<shadowless_media::MediaError>().and_then(recovery::space_reason)
+            .unwrap_or_else(|| bounded_reason(&error.to_string()))
+    })
 }
 
 /// `$XDG_CACHE_HOME/shadowless-dev/thumbs` (or `~/.cache/...`, `%LOCALAPPDATA%` on Windows), private.
@@ -451,7 +542,7 @@ mod tests {
         fs::copy(root.join(nested), root.join("flat.mp4")).unwrap();
         let cancel = CancellationToken::new();
         let (inbox, _messages) = std::sync::mpsc::sync_channel(8);
-        let run_operation = |operation| run(root.to_owned(), tools.clone(), nested, operation, &cancel, &inbox);
+        let run_operation = |operation| run(root.to_owned(), tools.clone(), nested, operation, &cancel, &inbox, None);
         let probe: shadowless_media::ClipInfo = serde_json::from_str(&run_operation(Operation::Probe).unwrap()).unwrap();
         assert_eq!(probe.duration, Duration::from_secs(2));
         let trimmed = run_operation(Operation::Trim {
@@ -519,7 +610,7 @@ mod tests {
         assert!(ok);
         let cancel = CancellationToken::new();
         let (inbox, _m) = std::sync::mpsc::sync_channel(8);
-        let go = |op| run(root.clone(), tools.clone(), "c.mp4", op, &cancel, &inbox);
+        let go = |op| run(root.clone(), tools.clone(), "c.mp4", op, &cancel, &inbox, None);
         let name = go(Operation::Trim {
             start: Duration::ZERO, end: Duration::from_secs(1), tracks: None, mode: TrimMode::Fast,
             settings: ExportSettings::default(), merge_audio: false, overwrite: true,
@@ -527,7 +618,8 @@ mod tests {
         assert_eq!(clip_name(&name).as_deref(), Some("c.mp4"));
         let info: shadowless_media::ClipInfo = serde_json::from_str(&go(Operation::Probe).unwrap()).unwrap();
         assert!(info.duration < Duration::from_secs(2));
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        assert!(root.join(".shadowless-recovery/index.json").is_file());
         let audio = info.streams.iter().find(|s| s.kind == shadowless_media::StreamKind::Audio).unwrap().index;
         let reply = go(Operation::Waveform { stream: audio, width: 200, height: 32 }).unwrap();
         assert!(reply.ends_with(".png") || reply.contains(".png"), "{reply}");

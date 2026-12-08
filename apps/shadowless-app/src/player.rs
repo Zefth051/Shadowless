@@ -143,7 +143,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
     let weak_ptr = Box::into_raw(Box::new(ui.as_weak())) as *mut c_void;
     {
         let mpv = mpv.clone();
-        let last_size = Cell::new((0u32, 0u32));
+        let last_size = Cell::new((0u32, 0u32, false));
         let gl_holder: RefCell<Option<Gl>> = RefCell::new(None);
         let w = ui.as_weak();
         ui.window().set_rendering_notifier(move |state, api| {
@@ -155,7 +155,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
                 slint::RenderingState::RenderingSetup => unsafe { *gl_holder.borrow_mut() = Some(Gl::load()); },
                 slint::RenderingState::BeforeRendering => unsafe {
                     let Some(ui) = w.upgrade() else { return };
-                    let on_player = ui.get_page() == "player";
+                    let page = ui.get_page(); let on_editor = page == "editor"; let on_player = page == "player" || on_editor;
                     {
                         let mut m = mpv.borrow_mut();
                         if m.ctx.is_null() {
@@ -169,12 +169,18 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
                     let glb = gl_holder.borrow();
                     if let (Some(gl), false, true) = (glb.as_ref(), m.ctx.is_null(), on_player) {
                         let size = ui.window().size();
-                        if last_size.get() != (size.width, size.height) {
-                            last_size.set((size.width, size.height));
-                            // Shell geometry: 80 px header + 44 px player header on top, 190 px transport + 52 px footer below; no sidebar.
+                        if last_size.get() != (size.width, size.height, on_editor) {
+                            last_size.set((size.width, size.height, on_editor));
                             m.set_str("video-margin-ratio-left", "0");
-                            m.set_str("video-margin-ratio-top", &format!("{}", (80.0 + 44.0) / size.height as f64));
-                            m.set_str("video-margin-ratio-bottom", &format!("{}", (190.0 + 52.0) / size.height as f64));
+                            if on_editor {
+                                // Editor: preview strip right under the 80 px shell header (EditorPage reserves 220 px); controls and tracks scroll below.
+                                m.set_str("video-margin-ratio-top", &format!("{}", 80.0 / size.height as f64));
+                                m.set_str("video-margin-ratio-bottom", &format!("{}", ((size.height as f64 - 80.0 - 220.0) / size.height as f64).max(0.0)));
+                            } else {
+                                // Shell geometry: 80 px header + 44 px player header on top, 190 px transport + 52 px footer below; no sidebar.
+                                m.set_str("video-margin-ratio-top", &format!("{}", (80.0 + 44.0) / size.height as f64));
+                                m.set_str("video-margin-ratio-bottom", &format!("{}", (190.0 + 52.0) / size.height as f64));
+                            }
                         }
                         gl.with_mpv_state(|cur_fb, _vp| {
                             let mut fbo = mpv_opengl_fbo { fbo: cur_fb, w: size.width as c_int, h: size.height as c_int, internal_format: 0 };
@@ -276,8 +282,39 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
     { let mpv = mpv.clone(); ui.on_set_player_volume(move |v| unsafe { mpv.borrow().set_str("volume", &format!("{}", v.clamp(0.0, 130.0))); }); }
     { let (mpv, w) = (mpv.clone(), ui.as_weak()); ui.on_toggle_player_mute(move || unsafe { if let Some(u) = w.upgrade() { let on = !u.get_player_muted(); u.set_player_muted(on); mpv.borrow().set_str("mute", if on { "yes" } else { "no" }); } }); }
     // Position/duration refresh only while the player page is visible.
+    // Editor preview: the same mpv, seek by milliseconds, play/pause and 5 s steps from the editor's keyboard map.
+    {
+        let (m1, w1) = (mpv.clone(), ui.as_weak());
+        // Seek coalescing: a drag emits a seek per mouse event; mpv gets at most one per 40 ms, always the latest target.
+        let pending: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+        let gate = Rc::new(slint::Timer::default());
+        let send: Rc<dyn Fn()> = {
+            let (pending, m1) = (pending.clone(), m1.clone());
+            Rc::new(move || { if let Some(t) = pending.take() { unsafe { m1.borrow().cmd(&["seek", &format!("{t}"), "absolute+exact"]); } } })
+        };
+        ui.on_seek_editor(move |ms| {
+            if w1.upgrade().is_none() { return; }
+            pending.set(Some(ms as f64 / 1000.0));
+            if gate.running() { return; } // the trailing seek is issued by the timer
+            send();
+            let again = send.clone();
+            gate.start(slint::TimerMode::SingleShot, Duration::from_millis(40), move || again());
+        });
+        let (m2, w2) = (mpv.clone(), ui.as_weak());
+        ui.on_toggle_play(move || unsafe { let m = m2.borrow(); m.pause(!m.is_paused()); if let Some(u) = w2.upgrade() { u.set_paused(m.is_paused()); } });
+        let (mpv, w) = (mpv.clone(), ui.as_weak());
+        ui.on_step_seek(move |delta| unsafe {
+            let Some(u) = w.upgrade() else { return };
+            let end = u.get_editor_duration_ms() as f32;
+            let to = (u.get_editor_playhead_ms() + delta).clamp(0.0, end);
+            u.set_editor_playhead_ms(to);
+            mpv.borrow().cmd(&["seek", &format!("{}", to as f64 / 1000.0), "absolute+exact"]);
+        });
+    }
     let tick = slint::Timer::default();
-    { let (mpv, w) = (mpv, ui.as_weak()); tick.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || if let Some(u) = w.upgrade() { if u.get_page() == "player" { unsafe {
+    { let (mpv, w) = (mpv, ui.as_weak()); tick.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || if let Some(u) = w.upgrade() {
+        if u.get_page() == "editor" { unsafe { let m = mpv.borrow(); let t = m.dbl("time-pos"); if t.is_finite() && !m.is_paused() { u.set_editor_playhead_ms((t * 1000.0) as f32); } u.set_paused(m.is_paused()); } }
+        if u.get_page() == "player" { unsafe {
         let mut m = mpv.borrow_mut();
         {
             let names: Vec<String> = u.get_clips().iter().map(|c| c.name.to_string()).collect();
@@ -290,7 +327,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
         if !m.file.is_empty() && !m.tracks_loaded && m.dbl("duration") > 0.0 && titles_ready {
             m.tracks_loaded = true;
             let tracks = m.audio_tracks();
-            u.set_player_tracks(ModelRc::new(VecModel::from(tracks.iter().map(|(id, label)| TrackRow { label: label.as_str().into(), index: *id as i32, on: true }).collect::<Vec<_>>())));
+            u.set_player_tracks(ModelRc::new(VecModel::from(tracks.iter().map(|(id, label)| TrackRow { label: label.as_str().into(), index: *id as i32, on: true, wave: slint::Image::default() }).collect::<Vec<_>>())));
             // Everything the clip recorded is audible by default (system + microphone + apps).
             // A "(all audio)" track already contains the "(app)" tracks: playing both would double them.
             let all_audio = tracks.iter().any(|t| t.1.contains("(all audio)"));

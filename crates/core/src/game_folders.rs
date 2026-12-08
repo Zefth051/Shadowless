@@ -69,11 +69,18 @@ pub fn file_into_game_folder(clips: &Path, saved: &Path, game: &str) -> io::Resu
         return Err(invalid("Saved clip must be a regular file"));
     }
 
+    let sidecar = shadowless_media::marker_sidecar_path(Path::new(source));
+    let has_markers = match fs::symlink_metadata(root.join(&sidecar)) {
+        Ok(meta) if meta.is_file() && !crate::library::is_link(&meta) => true,
+        Ok(_) => return Err(invalid("Marker sidecar must be a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
     let target = open_folder(&root, &folder)?;
     for index in 0.. {
         let filename = if index == 0 {
             source.to_os_string()
-        } else if source.len() + 21 <= 255 {
+        } else if (if has_markers { sidecar.as_os_str() } else { source }).len() + 21 <= 255 {
             let mut name = std::ffi::OsString::from(format!("{index}-"));
             name.push(source);
             name
@@ -85,10 +92,24 @@ pub fn file_into_game_folder(clips: &Path, saved: &Path, game: &str) -> io::Resu
             }
             name.into_os_string()
         };
+        let marker_target = shadowless_media::marker_sidecar_path(Path::new(&filename));
+        if has_markers {
+            match target.move_file(sidecar.as_os_str(), marker_target.as_os_str()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
         match target.move_file(source, &filename) {
             Ok(()) => return Ok(clips.join(&folder).join(filename)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                if has_markers {
+                    target.move_back(marker_target.as_os_str(), sidecar.as_os_str())?;
+                }
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error);
+                }
+            }
         }
     }
     unreachable!()
@@ -134,6 +155,11 @@ impl GameFolder {
     fn move_file(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         use std::os::fd::AsRawFd;
         rename_noreplace_at(self.root.as_raw_fd(), from, self.target.as_raw_fd(), to)
+    }
+
+    fn move_back(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        rename_noreplace_at(self.target.as_raw_fd(), from, self.root.as_raw_fd(), to)
     }
 }
 
@@ -213,6 +239,10 @@ impl GameFolder {
         let from = self.root.join(from);
         let to = self.target.join(to);
         move_noreplace(&from, &to)
+    }
+
+    fn move_back(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        move_noreplace(&self.target.join(from), &self.root.join(to))
     }
 }
 
@@ -308,10 +338,15 @@ mod tests {
             );
         }
         fs::write(&source, b"second").unwrap();
+        let markers = [shadowless_media::Marker { t: 2.0, label: "boss".into() }];
+        shadowless_media::write_markers(&source, &markers).unwrap();
         let second = file_into_game_folder(&clips, &source, "Arcade").unwrap();
         assert_ne!(second, first);
         assert_eq!(fs::read(&first).unwrap(), b"first");
-        assert_eq!(fs::read(second).unwrap(), b"second");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(shadowless_media::read_markers(&second), markers);
+        assert!(!shadowless_media::marker_sidecar_path(&source).exists());
+        assert!(!shadowless_media::marker_sidecar_path(&first).exists());
         let outside = tmp.path().join("outside.mp4");
         fs::write(&outside, b"outside").unwrap();
         for wrong in [&first, &outside] {

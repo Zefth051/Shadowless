@@ -2,12 +2,13 @@ use std::path::PathBuf;
 use std::str::Chars;
 
 /// An update from Core's control or overlay feed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CoreEvent {
     Replay(bool),
     Recording(bool),
     /// A recording session was paused (`true`) or resumed.
     Paused(bool),
+    MarkerAdded(crate::MarkerAdded),
     /// Control supplies the saved path, while overlay supplies the display text.
     ClipSaved {
         path: Option<PathBuf>,
@@ -25,6 +26,13 @@ pub enum CoreEvent {
     Error(String),
     /// An unrecognized or malformed line, with invalid UTF-8 replaced if present.
     Other(String),
+}
+
+impl CoreEvent {
+    /// Whether this control frame invalidates a cached recovery list or usage count.
+    pub fn is_recovery_changed(&self) -> bool {
+        matches!(self, Self::Other(line) if line == "event recovery-changed")
+    }
 }
 
 #[derive(Default)]
@@ -82,7 +90,10 @@ impl EventDecoder {
                 {
                     Error(error.into())
                 } else {
-                    trim_event(line)
+                    line.strip_prefix("event marker-added ")
+                        .and_then(crate::MarkerAdded::decode)
+                        .map(MarkerAdded)
+                        .or_else(|| trim_event(line))
                         .or_else(|| overlay_event(line))
                         .unwrap_or_else(|| Other(line.into()))
                 }
@@ -214,6 +225,22 @@ fn hex_quad(chars: &mut Chars<'_>) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::{CoreEvent::*, EventDecoder};
+
+    #[test]
+    fn marker_events_decode_path_timestamp_label_and_index() {
+        let mut decoder = EventDecoder::default();
+        let mut events = Vec::new();
+        for line in [
+            r#"event marker-added {"path":"/recordings/a b.mkv","t":3.125,"label":"first\n🔥","index":4}"#,
+            r#"event marker-added {"path":"/recordings/a b.mkv","t":-1,"label":"","index":5}"#,
+        ] {
+            decoder.emit(line, |event| { events.push(event); Ok::<_, ()>(()) }).unwrap();
+        }
+        assert_eq!(events[0], MarkerAdded(crate::MarkerAdded {
+            path: "/recordings/a b.mkv".into(), t: 3.125, label: "first\n🔥".into(), index: 4,
+        }));
+        assert!(matches!(&events[1], Other(_)));
+    }
 
     #[test]
     fn media_events_decode_progress_names_and_failures() {

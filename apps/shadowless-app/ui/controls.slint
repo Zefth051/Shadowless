@@ -265,3 +265,54 @@ export component AudioChip inherits Rectangle {
         }
     }
 }
+
+// Fixed-size SubtleButton for toolbars/rows (natural width).
+export component FitButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: b.natural-width;
+    height: 30px;
+    b := SubtleButton { text: root.text; enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Checkbox in the theme accent (std CheckBox ignores the Shadowless accent).
+export component AccentCheck inherits Rectangle {
+    in property <bool> checked;
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    height: 24px;
+    opacity: root.enabled ? 1.0 : 0.4;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checked: root.checked;
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            width: 18px; height: 18px; y: 3px; border-radius: 5px;
+            background: root.checked ? Theme.accent : Theme.control;
+            border-width: 1px; border-color: root.checked ? Theme.accent : Theme.border-control;
+            animate background { duration: 120ms; }
+            if root.checked : Path {
+                width: 18px; height: 18px; viewbox-width: 18; viewbox-height: 18;
+                commands: "M 4.5 9.5 L 7.8 12.5 L 13.5 5.8";
+                stroke: Theme.on-accent; stroke-width: 2px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+            }
+        }
+        Text { text: root.text; color: Theme.text; font-size: 12.5px; vertical-alignment: center; }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!root.checked); } }
+}
+
+// Switch with a label, using the themed ToggleSwitch.
+export component LabeledSwitch inherits HorizontalLayout {
+    in property <bool> checked;
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    spacing: 10px;
+    opacity: root.enabled ? 1.0 : 0.4;
+    ToggleSwitch { checked: root.checked; label: root.text; toggled(v) => { if (root.enabled) { root.toggled(v); } } }
+    Text { text: root.text; color: Theme.text; font-size: 12.5px; vertical-alignment: center; }
+}

@@ -3,7 +3,13 @@
 //! The tools and clips directory are configured by the host. The directory and
 //! its ancestors must be under the user's control while the service is running.
 
+mod chapters;
+mod markers;
 mod process;
+pub mod recovery;
+
+pub use chapters::embed_chapters;
+pub use markers::{append_marker, marker_sidecar_path, read_markers, write_markers, Marker, MarkerFormat, MAX_MARKER_LABEL_BYTES};
 
 use std::ffi::OsString;
 use std::fmt;
@@ -186,7 +192,7 @@ pub enum Destination {
     /// A new `<name>_trimmed` sibling; the original is never touched.
     #[default]
     NewFile,
-    /// The result replaces the original only after it was fully written; a failure leaves the original as it was.
+    /// Replace the original after verification and retain it in the recovery store.
     Overwrite,
 }
 
@@ -211,6 +217,8 @@ pub enum MediaError {
     MissingDuration,
     NoVideo,
     EmptyExport,
+    InvalidExport,
+    InsufficientSpace { needed: u64, available: u64 },
     Incompatible(&'static str),
     InvalidTool(PathBuf),
     StartTool {
@@ -242,6 +250,10 @@ impl fmt::Display for MediaError {
             Self::MissingDuration => f.write_str("Clip duration is unavailable"),
             Self::NoVideo => f.write_str("Clip has no video stream"),
             Self::EmptyExport => f.write_str("FFmpeg produced an empty clip"),
+            Self::InvalidExport => f.write_str("The exported clip has an unexpected duration or stream layout"),
+            Self::InsufficientSpace { needed, available } => recovery::InsufficientSpace {
+                needed: *needed, available: *available,
+            }.fmt(f),
             Self::Incompatible(reason) => write!(f, "Clips cannot be joined without re-encoding: {reason}"),
             Self::InvalidTool(tool) => {
                 write!(f, "Expected a native executable: {}", tool.display())
@@ -296,6 +308,7 @@ fn prune_cache(dir: &Path, keep: usize) {
 pub struct MediaService {
     clips_dir: PathBuf,
     tools: ToolPaths,
+    recovery: Option<recovery::RecoveryStore>,
 }
 
 impl MediaService {
@@ -304,7 +317,12 @@ impl MediaService {
         if !clips_dir.is_dir() {
             return Err(MediaError::InvalidSource("Clips path is not a directory"));
         }
-        Ok(Self { clips_dir, tools })
+        Ok(Self { clips_dir, tools, recovery: None })
+    }
+
+    pub fn with_recovery(mut self, store: recovery::RecoveryStore) -> Self {
+        self.recovery = Some(store);
+        self
     }
 
     /// Reads duration and stream metadata from a clip in the configured directory.
@@ -438,6 +456,9 @@ impl MediaService {
             return Err(MediaError::InvalidRange);
         }
         let (source, format) = self.resolve(request.source)?;
+        if full.destination == Destination::Overwrite && marker_sidecar_path(&source).exists() {
+            return Err(MediaError::InvalidSource("Recording chapters are awaiting finalization"));
+        }
         let info = self.probe_clip(&source, format, cancel)?;
         if request.end > info.duration {
             return Err(MediaError::InvalidRange);
@@ -482,10 +503,50 @@ impl MediaService {
         }
 
         let parent = source.parent().expect("resolved clip has a parent");
-        let temporary = tempfile::Builder::new()
-            .prefix(".shadowless-trim-")
-            .tempfile_in(parent)?
-            .into_temp_path();
+        let start_s = request.start.as_secs_f64();
+        let end_s = request.end.as_secs_f64();
+        let journal = read_markers(&source);
+        let rows = if journal.is_empty() {
+            self.probe_chapters(&source, format, cancel)?.chapters()
+        } else {
+            chapters::journal_chapters(&journal, info.duration.as_secs_f64(), format)?
+        };
+        let rows: Vec<_> = rows.into_iter()
+            .filter(|row| row.start >= start_s && row.start <= end_s)
+            .map(|row| chapters::Chapter {
+                start: row.start - start_s,
+                end: row.end.min(end_s) - start_s,
+                title: row.title,
+            })
+            .collect();
+        let metadata = chapters::metadata_file(parent, &rows, format)?;
+        let default_store;
+        let expected_audio = if full.merge_audio { 1 } else { selected.len() };
+        let replacement = if full.destination == Destination::Overwrite {
+            let store = match &self.recovery {
+                Some(store) => store,
+                None => {
+                    default_store = recovery::RecoveryStore::new(&self.clips_dir, None, Default::default())?;
+                    &default_store
+                }
+            };
+            let estimate = recovery::export_estimate(
+                fs::metadata(&source)?.len(), request.end - request.start,
+                settings.video_kbps, reencode_video, reencode_audio.then_some(expected_audio),
+            );
+            Some(store.begin_replace(&source, estimate)?)
+        } else {
+            None
+        };
+        let new_file = if replacement.is_none() {
+            Some(tempfile::Builder::new().prefix(".shadowless-trim-").tempfile_in(parent)?.into_temp_path())
+        } else {
+            None
+        };
+        let temporary = match &replacement {
+            Some(replacement) => replacement.path(),
+            None => new_file.as_deref().expect("new-file export has a temporary path"),
+        };
         let mut command = Command::new(&self.tools.ffmpeg);
         command
             .args([
@@ -503,9 +564,10 @@ impl MediaService {
             ])
             .arg(format!("{start}us"));
         input_options(&mut command, format);
+        command.arg("-i").arg(&source);
+        chapters::chapter_input(&mut command, metadata.as_ref());
+        chapters::chapter_map(&mut command, metadata.as_ref(), format);
         command
-            .arg("-i")
-            .arg(&source)
             .arg("-t")
             .arg(format!("{length}us"))
             .arg("-map")
@@ -552,7 +614,7 @@ impl MediaService {
         if format.input == "mov" {
             command.args(["-movflags", "+faststart"]);
         }
-        command.args(["-f", format.output, "-y"]).arg(&temporary);
+        command.args(["-f", format.output, "-y"]).arg(temporary);
 
         progress(0.0);
         let position = Arc::new(AtomicI64::new(0));
@@ -571,24 +633,15 @@ impl MediaService {
                 }
             },
         )?;
-        if fs::metadata(&temporary)?.len() == 0 {
+        if fs::metadata(temporary)?.len() == 0 {
             return Err(MediaError::EmptyExport);
         }
-        let destination = match full.destination {
-            Destination::NewFile => publish(temporary, &source, "_trimmed", cancel)?,
-            Destination::Overwrite => {
-                fs::File::open(&temporary)?.sync_all()?;
-                cancel.check()?;
-                // Same directory, so this is one atomic rename. On failure `temporary` is removed on drop.
-                temporary.persist(&source).map_err(|e| {
-                    if e.error.kind() == io::ErrorKind::PermissionDenied || e.error.raw_os_error() == Some(32) {
-                        MediaError::InUse
-                    } else {
-                        MediaError::Io(e.error)
-                    }
-                })?;
-                source.clone()
-            }
+        let destination = if let Some(replacement) = replacement {
+            let output = self.probe_clip(replacement.path(), format, cancel)?;
+            recovery::verify_export(&output, expected_audio, request.end - request.start, info.duration, reencode_video)?;
+            replacement.publish(cancel)?
+        } else {
+            publish(new_file.expect("new-file export has a temporary path"), &source, "_trimmed", cancel)?
         };
         progress(1.0);
         Ok(destination)
@@ -610,6 +663,8 @@ impl MediaService {
         let mut resolved = Vec::new();
         let mut layout: Option<(String, Vec<(StreamKind, Option<String>, Option<u32>, Option<u32>, Option<u32>)>)> = None;
         let mut total = Duration::ZERO;
+        let mut rows = Vec::new();
+        let mut chapter_tracks = Vec::new();
         for source in sources {
             let (path, format) = self.resolve(source)?;
             let info = self.probe_clip(&path, format, cancel)?;
@@ -630,27 +685,57 @@ impl MediaService {
                     }
                 }
             }
+            let journal = read_markers(&path);
+            let chapter_probe = self.probe_chapters(&path, format, cancel)?;
+            if resolved.is_empty() {
+                chapter_tracks = chapter_probe.streams.iter()
+                    .filter(|track| chapter_probe.is_chapter_track(track, format))
+                    .map(|track| track.index)
+                    .collect();
+            }
+            let offset = total.as_secs_f64();
+            let duration = info.duration.as_secs_f64();
+            let source_rows = if journal.is_empty() {
+                chapter_probe.chapters()
+            } else {
+                chapters::journal_chapters(&journal, duration, format)?
+            };
+            rows.extend(source_rows.into_iter()
+                .filter(|row| row.start <= duration)
+                .map(|row| chapters::Chapter {
+                    start: row.start + offset,
+                    end: row.end.min(duration) + offset,
+                    title: row.title,
+                }));
             total += info.duration;
-            resolved.push((path, format));
+            resolved.push((path, format, info.duration));
         }
         let format = resolved[0].1;
         let first = resolved[0].0.clone();
         let parent = first.parent().expect("resolved clip has a parent");
         let mut list = tempfile::Builder::new().prefix(".shadowless-merge-").suffix(".txt").tempfile_in(parent)?;
-        for (path, _) in &resolved {
+        for (path, _, duration) in &resolved {
             let text = path.to_str().ok_or(MediaError::InvalidSource("Clip path is not UTF-8"))?;
             if text.contains(['\n', '\r']) {
                 return Err(MediaError::InvalidSource("Clip name contains a line break"));
             }
             use std::io::Write as _;
             writeln!(list, "file '{}'", text.replace('\'', "'\\''"))?;
+            writeln!(list, "duration {}us", duration.as_micros())?;
         }
+        let metadata = chapters::metadata_file(parent, &rows, format)?;
         let temporary = tempfile::Builder::new().prefix(".shadowless-merge-").tempfile_in(parent)?.into_temp_path();
         let mut command = Command::new(&self.tools.ffmpeg);
         command
             .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-xerror", "-progress", "pipe:1", "-protocol_whitelist", "file", "-f", "concat", "-safe", "0", "-fflags", "+genpts+igndts", "-i"])
-            .arg(list.path())
-            .args(["-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-avoid_negative_ts", "make_zero"]);
+            .arg(list.path());
+        chapters::chapter_input(&mut command, metadata.as_ref());
+        chapters::chapter_map(&mut command, metadata.as_ref(), format);
+        command.args(["-map", "0"]);
+        for index in chapter_tracks {
+            command.args(["-map", &format!("-0:{index}")]);
+        }
+        command.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-avoid_negative_ts", "make_zero"]);
         if format.input == "mov" {
             command.args(["-movflags", "+faststart"]);
         }
@@ -787,6 +872,16 @@ fn input_options(command: &mut Command, format: Format) {
     if format.input == "mov" {
         command.args(["-enable_drefs", "0"]);
     }
+}
+
+fn replace_export(temporary: tempfile::TempPath, source: &Path) -> Result<(), MediaError> {
+    temporary.persist(source).map_err(|e| {
+        if e.error.kind() == io::ErrorKind::PermissionDenied || e.error.raw_os_error() == Some(32) {
+            MediaError::InUse
+        } else {
+            MediaError::Io(e.error)
+        }
+    })
 }
 
 fn publish(

@@ -3,7 +3,7 @@
 //! `global` binds (checked against `hyprctl -j binds` first, never overwriting a foreign bind).
 //! When the portal is missing the status says so and the Core CLI (`req <socket> <command>`)
 //! remains the compositor-bind fallback.
-use crate::shortcuts::{effective, Slot, Status, Trigger, IDS};
+use crate::shortcuts::{effective, Slot, Status, Trigger, COUNT, IDS};
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -16,21 +16,21 @@ use zbus::MatchRule;
 const SERVICE: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const IFACE: &str = "org.freedesktop.portal.GlobalShortcuts";
-const DESCRIPTIONS: [&str; 4] =
-    ["Show or hide the Shadowless overlay", "Save the replay", "Start or stop capture", "Pause or resume recording"];
+const DESCRIPTIONS: [&str; COUNT] =
+    ["Show or hide the Shadowless overlay", "Save the replay", "Start or stop capture", "Pause or resume recording", "Add a recording marker"];
 const LUA_TABLE: &str = "__shadowless_dev_bindings";
 
 pub struct Shortcuts {
     /// Activations received from the portal / executed by Core (tells where an event is lost).
     counters: Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>,
-    changes: Option<Sender<[String; 4]>>,
+    changes: Option<Sender<[String; COUNT]>>,
     worker: Option<std::thread::JoinHandle<()>>,
     status: Arc<Mutex<Status>>,
 }
 
 impl Shortcuts {
     /// Starts the worker. `activate` is called from a worker thread with an action id.
-    pub fn start(app_id: &str, stored: &[Option<String>; 4], activate: impl Fn(&str) + Send + Sync + 'static) -> Self {
+    pub fn start(app_id: &str, stored: &[Option<String>; COUNT], activate: impl Fn(&str) + Send + Sync + 'static) -> Self {
         let status = Arc::new(Mutex::new(Status::new("none", "starting", Slot::Pending)));
         let (changes, rx) = mpsc::channel();
         let (shared, app_id) = (status.clone(), app_id.to_owned());
@@ -50,7 +50,7 @@ impl Shortcuts {
     }
 
     /// Applies new effective triggers (rebinds the session).
-    pub fn set(&self, stored: &[Option<String>; 4]) {
+    pub fn set(&self, stored: &[Option<String>; COUNT]) {
         if let Some(changes) = &self.changes {
             let _ = changes.send(effective(stored));
         }
@@ -88,7 +88,7 @@ fn publish(status: &Mutex<Status>, value: Status) {
     *status.lock().unwrap_or_else(|e| e.into_inner()) = value;
 }
 
-fn run(app_id: &str, mut triggers: [String; 4], rx: Receiver<[String; 4]>, status: &Mutex<Status>, activate: Activate) {
+fn run(app_id: &str, mut triggers: [String; COUNT], rx: Receiver<[String; COUNT]>, status: &Mutex<Status>, activate: Activate) {
     let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
     let mut hypr = Hypr::default();
     loop {
@@ -134,7 +134,7 @@ impl Session {
 
 fn connect(
     app_id: &str,
-    triggers: &[String; 4],
+    triggers: &[String; COUNT],
     status: &Mutex<Status>,
     activate: &Activate,
     hyprland: bool,
@@ -190,6 +190,7 @@ fn connect(
         .iter()
         .zip(DESCRIPTIONS)
         .zip(triggers)
+        .filter(|(_, trigger)| !trigger.is_empty())
         .map(|((id, description), trigger)| {
             let mut props = HashMap::from([("description", Value::from(description))]);
             if let Ok(t) = Trigger::parse(trigger) {
@@ -213,7 +214,7 @@ fn connect(
             i == id && p.get("trigger_description").and_then(|v| <&str>::try_from(&**v).ok()).is_some_and(|s| !s.is_empty())
         })
     };
-    let mut slots: [Slot; 4] = std::array::from_fn(|i| if assigned(IDS[i]) { Slot::Active } else { Slot::Unassigned });
+    let mut slots: [Slot; COUNT] = std::array::from_fn(|i| if assigned(IDS[i]) { Slot::Active } else { Slot::Unassigned });
     let mut backend = "portal";
     if hyprland {
         // xdph never assigns keys: install native global binds (conflicts are reported, not overwritten).
@@ -269,10 +270,10 @@ fn hyprctl(args: &[&str]) -> Option<String> {
 }
 
 impl Hypr {
-    fn install(&mut self, app_id: &str, triggers: &[String; 4]) -> [Slot; 4] {
+    fn install(&mut self, app_id: &str, triggers: &[String; COUNT]) -> [Slot; COUNT] {
         let binds: Vec<serde_json::Value> =
             hyprctl(&["-j", "binds"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let mut slots: [Slot; 4] = std::array::from_fn(|_| Slot::Unassigned);
+        let mut slots: [Slot; COUNT] = std::array::from_fn(|_| Slot::Unassigned);
         // Binds left by a Core that died without cleaning up carry our description: drop them first.
         let (stale, binds): (Vec<_>, Vec<_>) = binds
             .into_iter()

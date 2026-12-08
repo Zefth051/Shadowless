@@ -337,6 +337,17 @@ fn clip_reply_requires_a_nonempty_file_contained_in_the_output_directory() {
 }
 
 #[test]
+fn recording_position_uses_the_recorder_file_and_media_clock() {
+    let dir = TestDir::new();
+    let mut adapter = dir.launch("position", CaptureMode::RecordingWithReplay, TIMEOUT);
+    let position = adapter.recording_position().unwrap().unwrap();
+    assert_eq!(position.elapsed, Duration::from_millis(1250));
+    assert!(position.path.is_file());
+    assert_eq!(adapter.recording_position().unwrap(), None);
+    assert!(adapter.poll_events().unwrap().is_empty());
+}
+
+#[test]
 fn record_start_and_pause_acks_wait_for_log_markers_to_confirm_changes() {
     let dir = TestDir::new();
     let mut replay = dir.launch("markers", CaptureMode::RecordingWithReplay, TIMEOUT);

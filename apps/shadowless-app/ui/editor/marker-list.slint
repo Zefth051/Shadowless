@@ -1,0 +1,60 @@
+import { ListView } from "std-widgets.slint";
+import { FitButton } from "../controls.slint";
+import { Theme } from "../theme.slint";
+import { Tr } from "../tr.slint";
+import { EditorMarker } from "../types.slint";
+
+// Marker list for the editor: navigate (previous / next), add at the playhead, rename, delete, export, embedded-chapter badge.
+// Markers live in the clip (container chapters, readable by DaVinci Resolve without Shadowless); this list edits a working copy.
+export component MarkerList inherits VerticalLayout {
+    in property <[EditorMarker]> markers;
+    in-out property <int> selected: -1;
+    in property <float> playhead-ms;
+    in property <int> embedded: -1;
+    in property <bool> enabled: true;
+    in-out property <int> renaming: -1;
+    callback seek(float);
+    callback add-requested(int);
+    callback rename-requested(int, string);
+    callback delete-requested(int);
+    callback export-requested();
+    spacing: 6px;
+    pure function format(ms: int) -> string {
+        return Math.floor(ms / 60000) + ":" + (Math.mod(Math.floor(ms / 1000), 60) < 10 ? "0" : "") + Math.mod(Math.floor(ms / 1000), 60);
+    }
+    callback navigate(int);
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: @tr("Markers") + " (" + root.markers.length + ")"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+        if root.embedded >= 0 : Rectangle {
+            background: Theme.accent-chip-bg; border-width: 1px; border-color: Theme.accent-chip-border; border-radius: 8px;
+            HorizontalLayout { padding-left: 8px; padding-right: 8px; padding-top: 2px; padding-bottom: 2px;
+                Text { text: "◆ " + root.embedded + " " + @tr("chapters in the file"); color: Theme.accent-hover; font-size: 11px; vertical-alignment: center; } }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        FitButton { text: "‹"; enabled: root.enabled; clicked => { root.navigate(-1); } }
+        FitButton { text: "›"; enabled: root.enabled; clicked => { root.navigate(1); } }
+        FitButton { text: @tr("Add at playhead"); enabled: root.enabled; clicked => { root.add-requested(Math.round(root.playhead-ms)); } }
+        FitButton { text: @tr("Export…"); enabled: root.markers.length > 0; clicked => { root.export-requested(); } }
+    }
+    ListView {
+        height: min(root.markers.length * 30px, 92px);
+    for m[i] in root.markers : Rectangle {
+        height: 30px;
+        background: i == root.selected ? Theme.accent-subtle : transparent;
+        border-radius: 6px;
+        TouchArea { clicked => { root.selected = i; root.seek(m.ms); } }
+        HorizontalLayout {
+            padding-left: 8px; padding-right: 4px; spacing: 10px;
+            Text { width: 54px; text: root.format(m.ms); color: m.auto ? Theme.text-secondary : Theme.accent-hover; vertical-alignment: center; font-size: 13px; }
+            if root.renaming == i : Rectangle {
+                horizontal-stretch: 1; height: 26px; background: Theme.control; border-width: 1px; border-color: Theme.accent-dim; border-radius: 7px;
+                TextInput { x: 8px; width: parent.width - 16px; vertical-alignment: center; text: m.label; color: Theme.text; font-size: 12.5px; accepted => { root.renaming = -1; root.rename-requested(i, self.text); } }
+            }
+            if root.renaming != i : Text { text: m.label == "" ? @tr("(no name)") : m.label; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            FitButton { text: @tr("Rename"); enabled: root.enabled; clicked => { root.renaming = i; } }
+            FitButton { text: "✕"; enabled: root.enabled; clicked => { root.delete-requested(i); } }
+        }
+    }
+    }
+}

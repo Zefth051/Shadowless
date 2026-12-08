@@ -152,6 +152,7 @@ fn request_json(id: i64, request: Request) -> String {
         Request::StopReplayRecording => ("stop-replay-recording", None),
         Request::SetPaused(paused) => ("set-paused", Some(paused.to_string())),
         Request::TogglePause => ("toggle-pause", None),
+        Request::RecordingPosition => ("shadowless-recording-position", None),
         Request::Stop => ("stop", None),
     };
     match data {

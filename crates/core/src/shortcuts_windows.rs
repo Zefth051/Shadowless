@@ -1,7 +1,7 @@
 //! Global shortcuts on Windows through `RegisterHotKey` (no hooks, no elevation). Registering a
 //! combination another program already owns fails with `ERROR_HOTKEY_ALREADY_REGISTERED`,
 //! which is reported as a conflict instead of being overridden.
-use crate::shortcuts::{effective, Slot, Status, Trigger, IDS};
+use crate::shortcuts::{effective, Slot, Status, Trigger, COUNT, IDS};
 use std::ptr::null_mut;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -15,14 +15,14 @@ const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
 const MOD_NOREPEAT: u32 = 0x4000;
 
 pub struct Shortcuts {
-    changes: Option<Sender<[String; 4]>>,
+    changes: Option<Sender<[String; COUNT]>>,
     worker: Option<std::thread::JoinHandle<()>>,
     status: Arc<Mutex<Status>>,
 }
 
 impl Shortcuts {
     /// Starts the worker. `activate` runs on the worker thread with an action id.
-    pub fn start(_app_id: &str, stored: &[Option<String>; 4], activate: impl Fn(&str) + Send + Sync + 'static) -> Self {
+    pub fn start(_app_id: &str, stored: &[Option<String>; COUNT], activate: impl Fn(&str) + Send + Sync + 'static) -> Self {
         let status = Arc::new(Mutex::new(Status::new("windows", "starting", Slot::Pending)));
         let (changes, rx) = mpsc::channel();
         let shared = status.clone();
@@ -34,7 +34,7 @@ impl Shortcuts {
         Self { changes: Some(changes), worker, status }
     }
 
-    pub fn set(&self, stored: &[Option<String>; 4]) {
+    pub fn set(&self, stored: &[Option<String>; COUNT]) {
         if let Some(changes) = &self.changes {
             let _ = changes.send(effective(stored));
         }
@@ -63,7 +63,7 @@ impl Drop for Shortcuts {
 
 /// Hotkeys belong to the thread that registered them, so this thread registers, pumps
 /// `WM_HOTKEY` and unregisters.
-fn run(mut triggers: [String; 4], rx: Receiver<[String; 4]>, status: &Mutex<Status>, activate: &dyn Fn(&str)) {
+fn run(mut triggers: [String; COUNT], rx: Receiver<[String; COUNT]>, status: &Mutex<Status>, activate: &dyn Fn(&str)) {
     let mut registered = bind(&triggers, status);
     loop {
         match rx.try_recv() {
@@ -93,9 +93,9 @@ fn run(mut triggers: [String; 4], rx: Receiver<[String; 4]>, status: &Mutex<Stat
     }
 }
 
-fn bind(triggers: &[String; 4], status: &Mutex<Status>) -> Vec<i32> {
+fn bind(triggers: &[String; COUNT], status: &Mutex<Status>) -> Vec<i32> {
     let mut registered = Vec::new();
-    let mut slots: [Slot; 4] = std::array::from_fn(|_| Slot::Unassigned);
+    let mut slots: [Slot; COUNT] = std::array::from_fn(|_| Slot::Unassigned);
     for (i, text) in triggers.iter().enumerate() {
         let Ok(t) = Trigger::parse(text) else { continue };
         let id = i as i32 + 1;

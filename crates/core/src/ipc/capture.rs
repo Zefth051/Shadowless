@@ -178,6 +178,7 @@ impl Core {
 
     pub(super) fn stop_capture(&mut self) -> Result<(), BackendError> {
         self.supervisor.stop()?;
+        self.finish_marked_recordings();
         self.refresh_clips_dir();
         Ok(())
     }

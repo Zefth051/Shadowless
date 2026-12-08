@@ -87,6 +87,7 @@ impl Dashboard {
                 self.last_event = Some(message.clone());
                 return Some(message);
             }
+            CoreEvent::MarkerAdded(marker) => format!("Marker added · {:.0} s", marker.t),
             CoreEvent::Error(error) => {
                 self.error = format!("Core reported an error: {error}");
                 self.error.clone()

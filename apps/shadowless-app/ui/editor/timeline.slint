@@ -1,0 +1,125 @@
+import { Theme } from "../theme.slint";
+import { EditorMarker } from "../types.slint";
+
+// Range timeline of the original editor (RangeTimeline, SettingsWindow/ClipEditorWindow.xaml:1654-1750) plus markers.
+// Thumbnail strip, shaded outside of the selection, start/end thumbs, playhead, click-to-seek, marker diamonds.
+// Contract: all positions in ms. Drag a thumb to trim, click/drag elsewhere to seek, click a diamond to jump to it.
+export component Timeline inherits Rectangle {
+    in property <int> duration-ms;
+    in property <[image]> thumbs;
+    in property <[EditorMarker]> markers;
+    in property <bool> enabled: true;
+    in-out property <float> start-ms;
+    in-out property <float> end-ms;
+    in-out property <float> playhead-ms;
+    in property <int> selected-marker: -1;
+    // Zoom: the lane shows [view-start-ms, view-start-ms + duration / zoom].
+    in-out property <float> zoom: 1;
+    in-out property <float> view-start-ms: 0;
+    callback seek(float);
+    callback marker-clicked(int);
+    callback range-changed();
+    out property <length> lane-w: root.width - 2 * 10px;
+    property <int> drag: 0; // 1 start, 2 end, 3 seek
+    property <float> min-span: 500;
+    out property <float> span-ms: root.duration-ms / max(1, root.zoom);
+    pure function px(ms: float) -> length { return 10px + root.lane-w * (root.duration-ms > 0 ? (ms - root.view-start-ms) / root.span-ms : 0); }
+    pure function ms-at(x: length) -> float { return max(0, min(root.duration-ms, root.view-start-ms + (x - 10px) / root.lane-w * root.span-ms)); }
+    pure function clamp-start(v: float, z: float) -> float { return max(0, min(root.duration-ms - root.duration-ms / max(1, z), v)); }
+    // Zoom keeping the time under `anchor-ms` at the same screen position.
+    public function zoom-by(factor: float, anchor-ms: float) {
+        let z = max(1, min(64, root.zoom * factor));
+        let rel = root.span-ms > 0 ? (anchor-ms - root.view-start-ms) / root.span-ms : 0.5;
+        root.zoom = z;
+        root.view-start-ms = root.clamp-start(anchor-ms - rel * root.duration-ms / z, z);
+    }
+    public function fit() { root.zoom = 1; root.view-start-ms = 0; }
+    // Keep the playhead visible while playing (not while dragging).
+    changed playhead-ms => {
+        if (root.zoom > 1 && root.drag == 0 && (root.playhead-ms < root.view-start-ms || root.playhead-ms > root.view-start-ms + root.span-ms)) {
+            root.view-start-ms = root.clamp-start(root.playhead-ms - root.span-ms * 0.1, root.zoom);
+        }
+    }
+    clip: true;
+    height: 92px;
+    background: Theme.control;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border-control;
+
+    // thumbnail strip
+    Rectangle {
+        x: 10px; y: 26px; width: root.lane-w; height: 48px; clip: true; border-radius: 6px; background: #0b0d0f;
+        Rectangle {
+            x: -root.view-start-ms / max(1, root.duration-ms) * root.lane-w * root.zoom; width: root.lane-w * root.zoom;
+            HorizontalLayout { for t in root.thumbs : Image { source: t; image-fit: cover; } }
+        }
+    }
+    // shade outside the selection
+    Rectangle { x: 10px; y: 26px; height: 48px; width: max(0px, min(root.lane-w, root.px(root.start-ms) - 10px)); background: #000000a0; }
+    Rectangle { x: max(10px, min(10px + root.lane-w, root.px(root.end-ms))); y: 26px; height: 48px; width: 10px + root.lane-w - max(10px, min(10px + root.lane-w, root.px(root.end-ms))); background: #000000a0; }
+    // selection border
+    Rectangle { x: root.px(root.start-ms); y: 26px; width: root.px(root.end-ms) - root.px(root.start-ms); height: 48px; border-width: 2px; border-color: Theme.accent; }
+    // markers: diamond on top of the lane + a hairline through it
+    for m[i] in root.markers : Rectangle {
+        x: root.px(m.ms) - 0.5px; y: 12px; width: 1px; height: 62px;
+        background: (m.auto ? Theme.text-secondary : Theme.accent-hover).with-alpha(i == root.selected-marker ? 1.0 : 0.55);
+        Rectangle {
+            x: -5.5px; y: -2px; width: 11px; height: 11px;
+            background: m.auto ? Theme.text-secondary : Theme.accent-hover;
+            border-radius: 2px; transform-rotation: 45deg; transform-scale: i == root.selected-marker ? 1.2 : 0.8;
+        }
+    }
+    // start / end thumbs
+    for h in [root.start-ms, root.end-ms] : Rectangle {
+        x: root.px(h) - 5px; y: 22px; width: 10px; height: 56px; border-radius: 4px; background: Theme.accent;
+        Rectangle { width: 2px; height: 20px; background: Theme.on-accent; border-radius: 1px; }
+    }
+    // playhead
+    Rectangle { x: root.px(root.playhead-ms) - 1px; y: 16px; width: 2px; height: 68px; background: Theme.text; }
+    Rectangle { x: root.px(root.playhead-ms) - 5px; y: 12px; width: 10px; height: 8px; background: Theme.text; border-radius: 2px; }
+    Text { x: 10px; y: 78px; text: root.format(root.view-start-ms); color: Theme.text-secondary; font-size: 11px; }
+    Text { x: root.width - 10px - self.width; y: 78px; text: root.format(root.view-start-ms + root.span-ms); color: Theme.text-secondary; font-size: 11px; }
+    if root.zoom > 1 : Text { x: (root.width - self.width) / 2; y: 78px; text: "×" + Math.round(root.zoom * 10) / 10; color: Theme.accent-hover; font-size: 11px; }
+
+    pure function format(ms: float) -> string {
+        return Math.floor(ms / 60000) + ":" + (Math.mod(Math.floor(ms / 1000), 60) < 10 ? "0" : "") + Math.mod(Math.floor(ms / 1000), 60);
+    }
+
+    TouchArea {
+        enabled: root.enabled && root.duration-ms > 0;
+        mouse-cursor: root.drag == 0 ? MouseCursor.pointer : MouseCursor.ew-resize;
+        pointer-event(e) => {
+            if (e.button != PointerEventButton.left) { return; }
+            if (e.kind == PointerEventKind.down) {
+                let x = self.mouse-x;
+                let near-start = abs(x - root.px(root.start-ms)) <= 9px;
+                let near-end = abs(x - root.px(root.end-ms)) <= 9px;
+                if (near-start && (!near-end || x <= root.px(root.start-ms))) { root.drag = 1; }
+                else if (near-end) { root.drag = 2; }
+                else { root.drag = 3; root.playhead-ms = root.ms-at(x); root.seek(root.playhead-ms); }
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                if (root.drag == 1 || root.drag == 2) { root.range-changed(); }
+                root.drag = 0;
+            }
+        }
+        scroll-event(e) => {
+            // Ctrl + wheel zooms around the pointer; wheel / horizontal scroll pans when zoomed.
+            if (e.modifiers.control) { root.zoom-by(e.delta-y > 0px ? 1.25 : 0.8, root.ms-at(self.mouse-x)); return accept; }
+            if (root.zoom > 1) { root.view-start-ms = root.clamp-start(root.view-start-ms - (e.delta-y + e.delta-x) / 120px * root.span-ms * 0.1, root.zoom); return accept; }
+            reject
+        }
+        moved => {
+            let ms = root.ms-at(self.mouse-x);
+            if (root.drag == 1) { root.start-ms = min(ms, root.end-ms - root.min-span); }
+            else if (root.drag == 2) { root.end-ms = max(ms, root.start-ms + root.min-span); }
+            else if (root.drag == 3) { root.playhead-ms = ms; root.seek(ms); }
+        }
+    }
+    // marker hit areas on top of the drag area: click = jump to the marker
+    for m[i] in root.markers : TouchArea {
+        x: root.px(m.ms) - 7px; y: 4px; width: 14px; height: 26px;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.marker-clicked(i); root.playhead-ms = m.ms; root.seek(m.ms); }
+    }
+}

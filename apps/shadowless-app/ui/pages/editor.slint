@@ -1,8 +1,14 @@
-import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { FitButton, AccentCheck, LabeledSwitch } from "../controls.slint";
+import { DarkCombo } from "../settings-controls.slint";
 import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
 import { Theme } from "../theme.slint";
 import { Tr } from "../tr.slint";
-import { ShortcutRow, TrackRow, Clip, Action } from "../types.slint";
+import { ShortcutRow, TrackRow, Clip, Action, EditorMarker, RecoveryEntry } from "../types.slint";
+import { Timeline } from "../editor/timeline.slint";
+import { SaveDialog } from "../editor/save-dialog.slint";
+import { RecoveryPanel } from "../recovery/recovery-panel.slint";
+import { MarkerList } from "../editor/marker-list.slint";
 
 // Editor page (extracted from main.slint). Owner of this file owns its Core API; properties/callbacks below are the page contract.
 export component EditorPage inherits VerticalLayout {
@@ -19,60 +25,180 @@ export component EditorPage inherits VerticalLayout {
     in property <[image]> editor-thumbs;
     in-out property <[TrackRow]> editor-tracks;
     in-out property <string> page;
+    in-out property <float> editor-playhead-ms: 0;
+    in property <[EditorMarker]> editor-markers;
+    in property <int> editor-embedded-chapters: -1; // -1 unknown/none, >=0 chapters found inside the file
+    in-out property <int> selected-marker: -1;
+    callback seek-editor(float);
+    callback navigate-marker(int);
+    callback add-marker(int);
+    callback rename-marker(int, string);
+    callback delete-marker(int);
+    callback export-markers();
+    callback request-save();
+    callback open-recovery();
+    in property <int> recovery-count: 0;
+    in property <string> editor-video-info;
+    // Markers belong to full Recordings (or to files that already carry chapters); hidden for plain Instant Replay clips.
+    in property <bool> markers-visible: false;
+    in-out property <int> editor-out-vcodec;
+    in-out property <int> editor-out-acodec;
+    in-out property <int> editor-out-height;
+    in-out property <string> editor-out-kbps;
+    in-out property <bool> editor-out-merge;
+    in-out property <bool> out-open: false;
     callback cancel-trim();
     callback export-trim(string, float, float, bool);
-        padding: 28px;
-        spacing: 16px;
+    callback toggle-play();
+    callback step-seek(float);
+    callback change-speed(int);
+    callback set-player-volume(float);
+    in property <bool> paused: true;
+    in property <string> speed-text: "1x";
+    in property <bool> speed-shown;
+    in-out property <float> player-volume: 100;
+    property <float> volume-before-mute: 100;
+    pure function fmt(ms: float) -> string {
+        return Math.floor(ms / 60000) + ":" + (Math.mod(Math.floor(ms / 1000), 60) < 10 ? "0" : "") + Math.mod(Math.floor(ms / 1000), 60) + "." + Math.floor(Math.mod(ms, 1000) / 100);
+    }
+    function bump-volume(d: float) { root.player-volume = max(0, min(100, root.player-volume + d)); root.set-player-volume(root.player-volume); }
+    // Keyboard map of the original (Window_PreviewKeyDown): Space play/pause, Left/Right 5 s, M add marker at playhead, [ and ] previous/next marker, Esc back.
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == " ") { root.toggle-play(); return accept; }
+            if (e.text == Key.LeftArrow) { root.step-seek(-5000); return accept; }
+            if (e.text == Key.RightArrow) { root.step-seek(5000); return accept; }
+            if ((e.text == "m" || e.text == "M") && root.markers-visible) { root.add-marker(Math.round(root.editor-playhead-ms)); return accept; }
+            if (e.text == "[" && root.markers-visible) { root.navigate-marker(-1); return accept; }
+            if (e.text == "]" && root.markers-visible) { root.navigate-marker(1); return accept; }
+            if (e.text == Key.UpArrow) { root.change-speed(1); return accept; }
+            if (e.text == Key.DownArrow) { root.change-speed(-1); return accept; }
+            if (e.text == "+" || e.text == "=") { root.bump-volume(5); return accept; }
+            if (e.text == "-") { root.bump-volume(-5); return accept; }
+            if (e.text == Key.Escape) { root.page = "library"; return accept; }
+            reject
+        }
+        Flickable {
+        viewport-height: content.preferred-height;
+        content := VerticalLayout {
+        width: parent.width;
+        padding: 20px;
+        spacing: 8px;
         alignment: start;
-        Heading { text: @tr("Trim clip"); }
-        Detail { text: root.editor-name; }
+        // Transparent preview strip: libmpv draws the video here (video-margin-ratio in player.rs). Click = play/pause.
+        Rectangle { height: 220px - 20px; TouchArea { clicked => { root.toggle-play(); } } }
+        Detail { text: @tr("Trim clip") + " · " + root.editor-name; font-weight: 700; }
         if root.editor-duration-ms > 0 : Card {
             VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                Detail { text: @tr("Start") + " · " + Math.round(root.editor-start-ms / 100) / 10 + " s"; }
-                Slider {
-                    minimum: 0; maximum: root.editor-duration-ms;
-                    value: root.editor-start-ms;
+                padding: 12px;
+                spacing: 8px;
+                tl := Timeline {
+                    duration-ms: root.editor-duration-ms;
+                    thumbs: root.editor-thumbs;
+                    markers: root.editor-markers;
                     enabled: !root.editor-busy;
-                    changed(v) => { root.editor-start-ms = Math.min(v, root.editor-end-ms - 500); }
+                    start-ms <=> root.editor-start-ms;
+                    end-ms <=> root.editor-end-ms;
+                    playhead-ms <=> root.editor-playhead-ms;
+                    selected-marker: root.selected-marker;
+                    seek(ms) => { root.seek-editor(ms); }
+                    marker-clicked(i) => { root.selected-marker = i; }
                 }
+                // Interval readout + playback controls (original: speed steps 0.25-2x, volume 0-100, zoom is new for long recordings).
                 HorizontalLayout {
-                    height: 54px;
-                    for thumb in root.editor-thumbs : Image {
-                        source: thumb;
-                        image-fit: cover;
+                    spacing: 10px;
+                    FitButton { text: root.paused ? @tr("Play") : @tr("Pause"); clicked => { root.toggle-play(); } }
+                    FitButton { text: root.speed-text; clicked => { root.change-speed(1); } }
+                    FitButton { text: root.player-volume <= 0 ? @tr("Unmute") : @tr("Mute"); clicked => { if (root.player-volume <= 0) { root.player-volume = root.volume-before-mute > 0 ? root.volume-before-mute : 100; } else { root.volume-before-mute = root.player-volume; root.player-volume = 0; } root.set-player-volume(root.player-volume); } }
+                    Rectangle {
+                        width: 110px; height: 30px;
+                        Rectangle { y: (parent.height - 4px) / 2; height: 4px; border-radius: 2px; background: Theme.toggle-off; }
+                        Rectangle { y: (parent.height - 4px) / 2; height: 4px; border-radius: 2px; width: parent.width * root.player-volume / 100; background: Theme.accent; }
+                        Rectangle { x: parent.width * root.player-volume / 100 - 6px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; border-radius: 6px; background: Theme.text; }
+                        TouchArea {
+                            pointer-event(e) => { if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.player-volume = max(0, min(100, self.mouse-x / self.width * 100)); root.set-player-volume(root.player-volume); } }
+                            moved => { if (self.pressed) { root.player-volume = max(0, min(100, self.mouse-x / self.width * 100)); root.set-player-volume(root.player-volume); } }
+                        }
                     }
+                    Text { text: Math.round(root.player-volume) + "%"; color: Theme.text-secondary; font-size: 11.5px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    FitButton { text: "−"; enabled: tl.zoom > 1; clicked => { tl.zoom-by(0.8, root.editor-playhead-ms); } }
+                    Text { text: tl.zoom > 1 ? "×" + Math.round(tl.zoom * 10) / 10 : @tr("Zoom"); color: Theme.text-secondary; font-size: 11.5px; vertical-alignment: center; horizontal-alignment: center; min-width: 40px; }
+                    FitButton { text: "+"; clicked => { tl.zoom-by(1.25, root.editor-playhead-ms); } }
+                    FitButton { text: @tr("Fit"); enabled: tl.zoom > 1; clicked => { tl.fit(); } }
                 }
-                Detail { text: @tr("End") + " · " + Math.round(root.editor-end-ms / 100) / 10 + " s"; }
-                Slider {
-                    minimum: 0; maximum: root.editor-duration-ms;
-                    value: root.editor-end-ms;
+                Detail {
+                    text: @tr("Start") + " " + root.fmt(root.editor-start-ms) + "   ·   " + @tr("End") + " " + root.fmt(root.editor-end-ms) + "   ·   " + @tr("Duration") + " " + root.fmt(root.editor-end-ms - root.editor-start-ms) + "   ·   " + @tr("Playhead") + " " + root.fmt(root.editor-playhead-ms);
+                    color: Theme.text-secondary;
+                }
+                if root.markers-visible : MarkerList {
+                    markers: root.editor-markers;
+                    selected <=> root.selected-marker;
+                    playhead-ms: root.editor-playhead-ms;
+                    embedded: root.editor-embedded-chapters;
                     enabled: !root.editor-busy;
-                    changed(v) => { root.editor-end-ms = Math.max(v, root.editor-start-ms + 500); }
+                    seek(ms) => { root.editor-playhead-ms = ms; root.seek-editor(ms); }
+                    navigate(d) => { root.navigate-marker(d); }
+                    add-requested(ms) => { root.add-marker(ms); }
+                    rename-requested(i, t) => { root.rename-marker(i, t); }
+                    delete-requested(i) => { root.delete-marker(i); }
+                    export-requested => { root.export-markers(); }
                 }
-                Switch {
+                LabeledSwitch {
                     text: @tr("Precise cut (re-encodes video, frame accurate)");
                     checked: root.editor-precise;
                     enabled: !root.editor-busy;
-                    toggled => { root.editor-precise = self.checked; }
+                    toggled(v) => { root.editor-precise = v; }
                 }
-                Detail { text: root.editor-precise ? @tr("Precise: slower, slight quality loss, exact cut") : @tr("Fast: no re-encode, cut starts at the previous keyframe"); }
-                Detail { text: root.editor-tracks.length == 0 ? @tr("This clip has no audio tracks") : @tr("Audio tracks to keep"); }
-                for track[i] in root.editor-tracks : CheckBox {
-                    text: track.label;
-                    checked: track.on;
-                    enabled: !root.editor-busy;
-                    toggled => { root.editor-tracks[i].on = self.checked; }
+                if root.editor-tracks.length == 0 : Detail { text: @tr("This clip has no audio tracks"); }
+                if root.editor-video-info != "" : Detail { text: root.editor-video-info; color: Theme.text-secondary; }
+                for track[i] in root.editor-tracks : Rectangle {
+                    height: 36px;
+                    background: Theme.control; border-radius: 8px; border-width: 1px; border-color: Theme.border-control;
+                    HorizontalLayout {
+                        padding: 6px; spacing: 10px;
+                        AccentCheck {
+                            width: 190px;
+                            text: track.label;
+                            checked: track.on;
+                            enabled: !root.editor-busy;
+                            toggled(v) => { root.editor-tracks[i].on = v; }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1; clip: true; border-radius: 4px; background: #0b0d0f;
+                            opacity: track.on ? 1.0 : 0.35;
+                            Image { source: track.wave; width: parent.width; height: parent.height; image-fit: fill; colorize: Theme.accent; }
+                            // selected range on the waveform
+                            Rectangle { x: 0; width: root.editor-duration-ms > 0 ? parent.width * root.editor-start-ms / root.editor-duration-ms : 0; background: #000000a0; }
+                            Rectangle { x: root.editor-duration-ms > 0 ? parent.width * root.editor-end-ms / root.editor-duration-ms : parent.width; width: parent.width - self.x; background: #000000a0; }
+                            Rectangle { x: root.editor-duration-ms > 0 ? parent.width * root.editor-playhead-ms / root.editor-duration-ms : 0; width: 2px; background: Theme.text; }
+                        }
+                    }
+                }
+                // Output settings (original OutputSettingsPopup): codec/resolution/bitrate; "Current" keeps the original stream (stream copy).
+                LabeledSwitch { text: @tr("Output settings"); checked: root.out-open; toggled(v) => { root.out-open = v; } }
+                if root.out-open : HorizontalLayout {
+                    spacing: 8px;
+                    DarkCombo { width: 130px; labels: [@tr("Video: current"), "H.264", "HEVC"]; values: ["0", "1", "2"]; current: "" + root.editor-out-vcodec; enabled: !root.editor-busy; picked(v) => { root.editor-out-vcodec = Math.round(v.to-float()); } }
+                    DarkCombo { width: 130px; labels: [@tr("Audio: current"), "AAC", "Opus"]; values: ["0", "1", "2"]; current: "" + root.editor-out-acodec; enabled: !root.editor-busy; picked(v) => { root.editor-out-acodec = Math.round(v.to-float()); } }
+                    DarkCombo { width: 150px; labels: [@tr("Resolution: current"), "1080p", "720p", "480p"]; values: ["0", "1", "2", "3"]; current: "" + root.editor-out-height; enabled: !root.editor-busy; picked(v) => { root.editor-out-height = Math.round(v.to-float()); } }
+                    Rectangle {
+                        width: 90px; height: 32px; background: Theme.control; border-width: 1px; border-color: Theme.border-control; border-radius: 9px;
+                        ti := TextInput { x: 10px; width: parent.width - 20px; vertical-alignment: center; color: Theme.text; font-size: 12px; text <=> root.editor-out-kbps; enabled: !root.editor-busy; input-type: number; }
+                        if ti.text == "" : Text { x: 10px; height: parent.height; text: @tr("kbps"); color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+                    }
+                    AccentCheck { text: @tr("Merge audio tracks"); checked: root.editor-out-merge; enabled: !root.editor-busy && root.editor-tracks.length >= 2; toggled(v) => { root.editor-out-merge = v; } }
+                    FitButton { text: @tr("Reset"); clicked => { root.editor-out-vcodec = 0; root.editor-out-acodec = 0; root.editor-out-height = 0; root.editor-out-kbps = ""; root.editor-out-merge = false; } }
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    Button {
-                        text: root.editor-precise ? @tr("Export (re-encode)") : @tr("Export (no re-encode)");
+                    FitButton {
+                        text: @tr("Save changes…");
                         enabled: !root.editor-busy && root.actions-enabled && root.editor-end-ms - root.editor-start-ms >= 500;
-                        clicked => { root.export-trim(root.editor-name, root.editor-start-ms, root.editor-end-ms, root.editor-precise); }
+                        clicked => { root.request-save(); }
                     }
-                    if root.editor-busy : Button {
+                    if root.editor-busy : FitButton {
                         text: @tr("Cancel");
                         clicked => { root.cancel-trim(); }
                     }
@@ -81,6 +207,9 @@ export component EditorPage inherits VerticalLayout {
             }
         }
         if root.editor-status != "" : Detail { text: root.editor-status; }
-        Detail { text: @tr("The original clip is never overwritten; the result is saved as a new file."); }
-        Button { text: @tr("Back to clips"); clicked => { root.page = "library"; } }
+        if root.recovery-count > 0 : FitButton { text: @tr("Previous versions") + " (" + root.recovery-count + ")"; clicked => { root.open-recovery(); } }
+        FitButton { text: @tr("Back to clips"); clicked => { root.page = "library"; } }
+        }
+        }
+    }
 }

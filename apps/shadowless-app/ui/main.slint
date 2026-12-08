@@ -2,7 +2,7 @@ import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "
 import { Chip, Card, KeyCapture, Heading, Detail } from "widgets.slint";
 import { Theme } from "theme.slint";
 import { Tr } from "tr.slint";
-import { ShortcutRow, TrackRow, Clip, Action } from "types.slint";
+import { ShortcutRow, TrackRow, Clip, Action, EditorMarker, RecoveryEntry } from "types.slint";
 import { DashboardPage } from "pages/dashboard.slint";
 import { LibraryPage } from "pages/library.slint";
 import { PlayerPage } from "pages/player.slint";
@@ -12,6 +12,8 @@ import { ShellFrame } from "shell.slint";
 import { ConfirmDialog, NoticeBanner } from "popups.slint";
 import { OverlaysPage, OverlayLayer } from "pages/overlays.slint";
 import { SavingOverlay } from "player-parts.slint";
+import { SaveDialog } from "editor/save-dialog.slint";
+import { RecoveryPanel } from "recovery/recovery-panel.slint";
 export { Tr, Theme, ShortcutRow, TrackRow, Clip, Action, OverlayLayer }
 
 export component MainWindow inherits Window {
@@ -65,6 +67,41 @@ export component MainWindow inherits Window {
     callback export-trim(string, float, float, bool);
     in-out property <[TrackRow]> editor-tracks: [];
     in-out property <[image]> editor-thumbs: [];
+    in-out property <[EditorMarker]> editor-markers: [];
+    in-out property <string> editor-video-info;
+    in-out property <bool> editor-markers-visible: false;
+    in-out property <int> editor-out-vcodec: 0;
+    in-out property <int> editor-out-acodec: 0;
+    in-out property <int> editor-out-height: 0;
+    in-out property <string> editor-out-kbps: "";
+    in-out property <bool> editor-out-merge: false;
+    in-out property <float> editor-playhead-ms: 0;
+    in-out property <int> editor-embedded-chapters: -1;
+    callback seek-editor(float);
+    callback add-marker(int);
+    in-out property <bool> save-dialog-open: false;
+    in-out property <bool> recovery-open: false;
+    in property <[RecoveryEntry]> recovery-entries;
+    in property <string> recovery-usage;
+    in property <string> recovery-retention;
+    in property <string> save-summary;
+    in property <string> save-chapters-note;
+    in property <bool> save-insufficient: false;
+    in property <bool> save-new-fits: true;
+    in property <string> save-new-space-text;
+    in property <string> save-space-text;
+    callback replace-original(string, float, float, bool);
+    callback recovery-refresh();
+    callback recovery-restore(string);
+    callback recovery-save-copy(string);
+    callback recovery-delete(string);
+    callback recovery-empty(string);
+    callback toggle-play();
+    callback step-seek(float);
+    callback navigate-marker(int);
+    callback rename-marker(int, string);
+    callback delete-marker(int);
+    callback export-markers();
     callback toggle-select(int);
     callback merge-selected();
     in-out property <int> selected-count: 0;
@@ -232,7 +269,34 @@ export component MainWindow inherits Window {
         editor-start-ms <=> root.editor-start-ms;
         editor-status: root.editor-status;
         editor-thumbs: root.editor-thumbs;
+        editor-markers: root.editor-markers;
+        editor-video-info: root.editor-video-info;
+        markers-visible: root.editor-markers-visible;
+        editor-out-vcodec <=> root.editor-out-vcodec;
+        editor-out-acodec <=> root.editor-out-acodec;
+        editor-out-height <=> root.editor-out-height;
+        editor-out-kbps <=> root.editor-out-kbps;
+        editor-out-merge <=> root.editor-out-merge;
+        editor-playhead-ms <=> root.editor-playhead-ms;
+        editor-embedded-chapters: root.editor-embedded-chapters;
+        seek-editor(a0) => { root.seek-editor(a0); }
+        add-marker(a0) => { root.add-marker(a0); }
+        change-speed(a0) => { root.change-speed(a0); }
+        set-player-volume(a0) => { root.set-player-volume(a0); }
+        paused: root.paused;
+        speed-text: root.speed-text;
+        speed-shown: root.speed-shown;
+        player-volume <=> root.player-volume;
+        toggle-play() => { root.toggle-play(); }
+        step-seek(a0) => { root.step-seek(a0); }
+        navigate-marker(a0) => { root.navigate-marker(a0); }
+        rename-marker(a0, a1) => { root.rename-marker(a0, a1); }
+        delete-marker(a0) => { root.delete-marker(a0); }
+        export-markers() => { root.export-markers(); }
         editor-tracks <=> root.editor-tracks;
+        request-save() => { root.save-dialog-open = true; }
+        open-recovery() => { root.recovery-open = true; root.recovery-refresh(); }
+        recovery-count: root.recovery-entries.length;
         export-trim(a0, a1, a2, a3) => { root.export-trim(a0, a1, a2, a3); }
         page <=> root.page;
     }
@@ -304,6 +368,40 @@ export component MainWindow inherits Window {
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
+        }
+    }
+
+    SaveDialog {
+        width: root.width;
+        height: root.height;
+        open: root.save-dialog-open;
+        subject: root.editor-name;
+        summary: root.save-summary;
+        chapters-note: root.save-chapters-note;
+        retention-text: root.recovery-retention;
+        insufficient: root.save-insufficient;
+        new-fits: root.save-new-fits;
+        new-space-text: root.save-new-space-text;
+        space-text: root.save-space-text;
+        busy: root.editor-busy;
+        cancelled() => { root.save-dialog-open = false; }
+        save-new() => { root.save-dialog-open = false; root.export-trim(root.editor-name, root.editor-start-ms, root.editor-end-ms, root.editor-precise); }
+        replace-original() => { root.save-dialog-open = false; root.replace-original(root.editor-name, root.editor-start-ms, root.editor-end-ms, root.editor-precise); }
+        open-recovery() => { root.save-dialog-open = false; root.recovery-open = true; root.recovery-refresh(); }
+    }
+
+    if root.recovery-open : Rectangle {
+        width: root.width; height: root.height; background: #00000099;
+        TouchArea { clicked => { root.recovery-open = false; } }
+        RecoveryPanel {
+            width: min(720px, root.width - 48px); height: min(480px, root.height - 48px);
+            x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+            entries: root.recovery-entries; usage-text: root.recovery-usage; retention-text: root.recovery-retention;
+            close() => { root.recovery-open = false; }
+            restore(id) => { root.recovery-restore(id); }
+            save-copy(id) => { root.recovery-save-copy(id); }
+            delete-version(id) => { root.recovery-delete(id); }
+            empty-store(t) => { root.recovery-empty(t); }
         }
     }
 

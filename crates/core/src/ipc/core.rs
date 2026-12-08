@@ -1,6 +1,6 @@
 use super::overlay::{self, Input, Overlay, CLIP_SAVED, TOAST_OFF};
 use crate::rss_kb;
-use crate::settings::Settings;
+use crate::settings::{ClipWhileRecording, Settings};
 #[cfg(target_os = "linux")]
 use crate::shortcuts_linux::Shortcuts;
 #[cfg(windows)]
@@ -9,10 +9,11 @@ use contracts::{
     AudioDegradation, AudioPlan, CaptureBackend, CaptureMode, Event, RecoveryPolicy, State,
     Supervisor, TrackRole,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,8 +27,14 @@ mod audio;
 #[path = "capture.rs"]
 mod capture;
 
+#[path = "markers.rs"]
+mod markers;
+
 #[path = "media.rs"]
 mod media;
+
+#[path = "recovery.rs"]
+mod recovery;
 
 pub(super) fn request_io(mut stream: impl Read + Write, line: &str) -> io::Result<String> {
     writeln!(stream, "{line}")?;
@@ -65,7 +72,13 @@ pub(super) enum Message {
     Line(ClientId, String),
     Backend(Event),
     TrimProgress(u8),
-    MediaFinished(media::Kind, Result<String, String>),
+    ChapterFailed(String),
+    MediaFinished {
+        kind: media::Kind,
+        result: Result<String, String>,
+        recovery_changed: bool,
+        library_changed: bool,
+    },
     ListenerFailed(io::Error),
     /// A global shortcut fired (action id).
     Shortcut(String),
@@ -159,6 +172,10 @@ pub(super) struct Core {
     sender: Inbox,
     clients: HashMap<ClientId, Client>,
     media: media::Workers,
+    chapters: Option<markers::ChapterWorker>,
+    marked_recordings: Arc<Mutex<HashSet<std::path::PathBuf>>>,
+    recovery_session: shadowless_media::recovery::RecoverySession,
+    recovery_roots: HashSet<std::path::PathBuf>,
     overlay: Overlay,
     published: u64,
 }
@@ -207,6 +224,10 @@ impl Core {
                 sender: inbox.clone(),
                 clients: HashMap::new(),
                 media: media::Workers::default(),
+                chapters: None,
+                marked_recordings: Arc::default(),
+                recovery_session: Default::default(),
+                recovery_roots: HashSet::new(),
                 overlay: Overlay::default(),
                 published: 0,
             },
@@ -312,6 +333,18 @@ impl Core {
 
     pub(super) fn run(mut self) -> io::Result<u64> {
         self.load_output_override();
+        match markers::ChapterWorker::start(self.media.tools.clone(), self.sender.clone(), Arc::clone(&self.marked_recordings)) {
+            Ok(worker) => {
+                for root in self.clips_dir.iter().chain(
+                    self.default_clips_dir.iter().filter(|root| Some(*root) != self.clips_dir.as_ref()),
+                ) {
+                    let _ = worker.jobs.send(markers::ChapterJob::Recover(root.clone()));
+                }
+                self.chapters = Some(worker);
+            }
+            Err(err) => eprintln!("Shadowless: could not start the chapter worker: {err}"),
+        }
+        self.sweep_recovery_on_start();
         if self.settings.replay_on_launch == Some(true) {
             if let Err(error) = self.start_capture(CaptureMode::Replay) {
                 self.overlay_toast("error", "Could not start Instant Replay", &error.to_string());
@@ -321,12 +354,21 @@ impl Core {
         let result = self.receive();
         self.media.cancel();
         let _ = self.supervisor.stop();
+        if let Some(worker) = &self.chapters {
+            worker.cancel.cancel();
+        }
         if let Ok(Some(id)) = result {
             self.reply(id, "bye".into());
         }
+        let recovery = self.recovery_config();
         // Release workers posting a completion before joining them at shutdown.
         drop(self.inbox);
         self.media.join();
+        if let Some(worker) = self.chapters.take() {
+            drop(worker.jobs);
+            let _ = worker.thread.join();
+        }
+        recovery.end_sessions(self.recovery_roots);
         result.map(|_| self.published)
     }
 
@@ -385,8 +427,12 @@ impl Core {
                 Message::TrimProgress(percent) => {
                     self.broadcast(Feed::Control, &format!("event trim-progress {percent}"));
                 }
-                Message::MediaFinished(kind, result) => {
-                    let id = self.finish_media(kind, result);
+                Message::ChapterFailed(reason) => self.broadcast(
+                    Feed::Control,
+                    &format!("event chapters-failed {}", reason.replace(['\r', '\n'], " ")),
+                ),
+                Message::MediaFinished { kind, result, recovery_changed, library_changed } => {
+                    let id = self.finish_media(kind, result, recovery_changed, library_changed);
                     while !self.media.pending(id) {
                         let Some(line) = self
                             .clients
@@ -408,6 +454,7 @@ impl Core {
     fn shortcut_action(&mut self, id: &str) {
         let result = match id {
             "save-replay" => self.request_save(),
+            "marker" => self.add_marker("").map(drop),
             "toggle-capture" if self.overlay.replay || self.overlay.recording => self.stop_capture(),
             "toggle-capture" => self.start_capture(CaptureMode::Replay),
             "pause-recording" => self.supervisor.set_paused(!self.paused),
@@ -428,6 +475,7 @@ impl Core {
         if let Err(err) = result {
             let operation = match id {
                 "save-replay" => "save the clip",
+                "marker" => "add the marker",
                 "toggle-capture" => "start or stop capture",
                 "pause-recording" => "pause or resume",
                 _ => "run the shortcut",
@@ -437,7 +485,7 @@ impl Core {
     }
 
     fn control_input(&mut self, id: ClientId, line: &str) {
-        if self.capture_input(id, line) || self.audio_input(id, line) || self.media_input(id, line) {
+        if self.capture_input(id, line) || self.audio_input(id, line) || self.media_input(id, line) || self.recovery_input(id, line) {
             return;
         }
         let reply = match line {
@@ -469,6 +517,16 @@ impl Core {
                 .map(|()| "ok".into()),
             "stop" => self.stop_capture().map(|()| "ok".into()),
             "save" => self.request_save().map(|()| "ok".into()),
+            "marker" => self.add_marker("").map(|json| format!("marker {json}")),
+            other if other.starts_with("marker ") => self.add_marker(&other["marker ".len()..])
+                .map(|json| format!("marker {json}")),
+            "capture-state" => self.supervisor.capture_state().map(|state| {
+                format!("capture-state {}", serde_json::json!({
+                    "replay_active": state.replay_active,
+                    "recording_active": state.recording_active,
+                    "paused": state.paused,
+                }))
+            }),
             "caps" => self.supervisor.capabilities().map(|c| {
                 let audio = match self.settings.requested_audio(&self.audio).plan.resolve(&c) {
                     Ok(plan) => format_audio_plan(&plan),
@@ -552,7 +610,10 @@ impl Core {
                 return;
             }
         };
-        self.reply(id, reply.unwrap_or_else(|err| format!("err {err:?}")));
+        self.reply(id, reply.unwrap_or_else(|err| match err {
+            contracts::BackendError::RecordingPaused => format!("err {err}"),
+            _ => format!("err {err:?}"),
+        }));
     }
 
     fn overlay_input(&mut self, line: &str) {
@@ -587,8 +648,25 @@ impl Core {
         }
     }
 
-    /// Saves the clip and lets the passive indicator show the saving state.
     fn request_save(&mut self) -> Result<(), contracts::BackendError> {
+        let policy = self.settings.clip_while_recording;
+        if policy != ClipWhileRecording::Clip {
+            // Sample the file timeline before issuing a potentially slow replay save.
+            let marker = match self.supervisor.recording_position() {
+                Ok(Some(position)) => Some(self.persist_marker(position, "clip")),
+                Ok(None) => None,
+                Err(err) if self.supervisor.capture_state()?.recording_active => Some(Err(err)),
+                Err(_) => None,
+            };
+            if let Some(result) = marker {
+                if policy == ClipWhileRecording::Marker {
+                    return result.map(drop);
+                }
+                if let Err(err) = result {
+                    self.broadcast(Feed::Control, &format!("event failed {}", explain("add the marker", &err)));
+                }
+            }
+        }
         let result = self.supervisor.save_clip();
         if result.is_ok() {
             self.broadcast(Feed::Overlay, r#"{"ev":"saving"}"#);
@@ -684,6 +762,8 @@ impl Core {
                 Event::StateChanged(State::Replaying) => presence.set_state(PresenceState::InstantClip),
                 Event::StateChanged(State::Recording) => presence.set_state(PresenceState::Recording),
                 Event::StateChanged(_) => presence.set_state(PresenceState::Idle),
+                Event::RecordingChanged(true) => presence.set_state(PresenceState::Recording),
+                Event::RecordingChanged(false) if self.overlay.replay => presence.set_state(PresenceState::InstantClip),
                 Event::PauseChanged(on) => presence.set_state(if *on { PresenceState::Paused } else { PresenceState::Recording }),
                 _ => {}
             }
@@ -694,6 +774,12 @@ impl Core {
                 let replay = state == State::Replaying;
                 let recording = state == State::Recording;
                 let changed = self.overlay.replay != replay || self.overlay.recording != recording;
+                if !recording && self.paused {
+                    self.paused = false;
+                    self.broadcast(Feed::Control, "event paused false");
+                    let config = self.overlay_config();
+                    self.broadcast(Feed::Overlay, &config);
+                }
                 if !changed {
                     return;
                 }
@@ -721,8 +807,15 @@ impl Core {
                 self.overlay_toast(if on { "rec-on" } else { "rec-off" }, if on { "Recording started" } else { "Recording stopped" }, "");
                 format!("event recording {on}")
             }
+            Event::MarkerAdded { position, label, index } => {
+                format!("event marker-added {}", markers::marker_json(&position, &label, index))
+            }
             Event::ClipSaved { path, .. } => {
+                let original = path.canonicalize().ok();
                 let path = self.file_clip(path);
+                if original.is_some_and(|name| self.marked_recordings.lock().unwrap().remove(&name)) {
+                    self.queue_recording_chapters(path.clone());
+                }
                 self.overlay.toast_until = Some(Instant::now() + TOAST_DURATION);
                 self.broadcast(Feed::Overlay, CLIP_SAVED);
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -783,6 +876,19 @@ impl Core {
         self.broadcast(Feed::Control, &control);
     }
 
+    pub(super) fn finish_marked_recordings(&mut self) {
+        let paths = std::mem::take(&mut *self.marked_recordings.lock().unwrap());
+        for path in paths {
+            self.queue_recording_chapters(path);
+        }
+    }
+
+    fn queue_recording_chapters(&self, path: std::path::PathBuf) {
+        if let Some(worker) = &self.chapters {
+            let _ = worker.jobs.send(markers::ChapterJob::Finish(path));
+        }
+    }
+
     fn set_interactive(&mut self, on: bool) {
         if self.overlay.interactive != on {
             self.overlay.interactive = on;
@@ -832,6 +938,7 @@ fn explain(operation: &str, err: &contracts::BackendError) -> String {
     let reason = match err {
         Unsupported => "not available in the current capture mode (for example, pause only works while recording)".to_owned(),
         NotRunning => "capture is not running".to_owned(),
+        NotRecording | RecordingPaused => err.to_string(),
         PermissionRequired(kind) => format!("permission required ({kind:?})"),
         EngineCrashed { code } => format!("the capture engine stopped (code {code})"),
         Transient(message) => message.clone(),

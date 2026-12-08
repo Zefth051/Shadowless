@@ -115,9 +115,12 @@ impl Drop for RunningChild {
 }
 
 pub(crate) fn read_probe(stdout: ChildStdout) -> io::Result<Vec<u8>> {
-    const LIMIT: u64 = 2 * 1024 * 1024;
+    read_probe_bounded(stdout, 2 * 1024 * 1024)
+}
+
+pub(crate) fn read_probe_bounded(stdout: ChildStdout, limit: u64) -> io::Result<Vec<u8>> {
     let mut metadata = Vec::new();
-    if stdout.take(LIMIT + 1).read_to_end(&mut metadata)? as u64 > LIMIT {
+    if stdout.take(limit + 1).read_to_end(&mut metadata)? as u64 > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "FFprobe metadata exceeded its size limit",

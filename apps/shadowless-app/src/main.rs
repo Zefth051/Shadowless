@@ -1,3 +1,5 @@
+mod editor_markers;
+mod recovery_ui;
 mod i18n;
 mod keys;
 mod launch;
@@ -61,7 +63,7 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     let window = MainWindow::new()?;
     // The bundle is registered by the first component, so select the language after creating it.
     select_language(&window);
-    // Development aid for screenshots in a headless compositor: `SHADOWLESS_DEBUG_PAGE=settings|overlays|player:<clip>`.
+    // Development aid for screenshots in a headless compositor: `SHADOWLESS_DEBUG_PAGE=settings|overlays|player:<clip>|editor:<clip>`.
     if let Ok(page) = std::env::var("SHADOWLESS_DEBUG_PAGE") {
         match page.split_once(':') {
             Some(("player", clip)) => {
@@ -69,6 +71,39 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
                 window.set_page("player".into());
                 let (weak, clip) = (window.as_weak(), clip.to_owned());
                 slint::Timer::single_shot(Duration::from_millis(800), move || if let Some(w) = weak.upgrade() { w.invoke_open_clip(clip.as_str().into()); });
+            }
+            Some(("editor", clip)) => {
+                let (weak, clip) = (window.as_weak(), clip.to_owned());
+                slint::Timer::single_shot(Duration::from_millis(800), move || if let Some(w) = weak.upgrade() { w.invoke_open_editor(clip.as_str().into()); });
+            }
+            Some(("editor-export", clip)) => {
+                // Capture aid: runs the editor export through the real UI callback (H.264, 720p, merged audio, 2 s to 9 s).
+                let (weak, clip) = (window.as_weak(), clip.to_owned());
+                slint::Timer::single_shot(Duration::from_millis(800), { let (weak, clip) = (weak.clone(), clip.clone()); move || if let Some(w) = weak.upgrade() { w.invoke_open_editor(clip.as_str().into()); } });
+                slint::Timer::single_shot(Duration::from_millis(5000), move || if let Some(w) = weak.upgrade() {
+                    w.set_editor_out_vcodec(1); w.set_editor_out_height(2); w.set_editor_out_merge(true); 
+                    w.invoke_export_trim(clip.as_str().into(), 2000.0, 9000.0, false);
+                });
+            }
+            Some((mode @ ("editor-save" | "editor-space" | "editor-recovery"), clip)) => {
+                // Layout capture aid: synthetic fixtures (NOT Core data) for the dialogs that Core does not serve yet.
+                let (weak, clip, mode) = (window.as_weak(), clip.to_owned(), mode.to_owned());
+                slint::Timer::single_shot(Duration::from_millis(800), { let (weak, clip) = (weak.clone(), clip.clone()); move || if let Some(w) = weak.upgrade() { w.invoke_open_editor(clip.as_str().into()); } });
+                slint::Timer::single_shot(Duration::from_millis(4500), move || if let Some(w) = weak.upgrade() {
+                    w.set_save_summary("0:02 → 0:09 · 3 audio tracks · synthetic fixture".into());
+                    w.set_save_chapters_note("2 of 3 chapters are kept".into());
+                    w.set_recovery_retention("Kept 24 h".into());
+                    w.set_recovery_usage("2 versions · 3.6 GB".into());
+                    w.set_recovery_entries(ModelRc::new(VecModel::from(vec![
+                        RecoveryEntry { id: "a".into(), name: "Recording_demo.mp4".into(), size: "1.8 GB".into(), when: "2 h ago".into(), expires: "expires in 22 h".into(), replaced_by: "Recording_demo.mp4".into() },
+                        RecoveryEntry { id: "b".into(), name: "Boss_fight.mp4".into(), size: "1.8 GB".into(), when: "yesterday".into(), expires: "expires in 3 h".into(), replaced_by: "".into() },
+                    ])));
+                    match mode.as_str() {
+                        "editor-recovery" => w.set_recovery_open(true),
+                        "editor-space" => { w.set_save_new_fits(false); w.set_save_new_space_text("Not even a new file fits: 1.8 GB needed, 1.1 GB free. Free space first.".into()); w.set_save_insufficient(true); w.set_save_space_text("3.6 GB needed, 2.1 GB free.".into()); w.set_save_dialog_open(true); }
+                        _ => w.set_save_dialog_open(true),
+                    }
+                });
             }
             _ => window.set_page(page.as_str().into()),
         }
@@ -166,7 +201,8 @@ fn apply_update(window: &MainWindow, update: Update) {
             });
         }
         Update::Editor(update) => match update {
-            EditorUpdate::Probed { duration_ms, audio } => {
+            EditorUpdate::Probed { duration_ms, audio, video } => {
+                window.set_editor_video_info(video.into());
                 window.set_editor_duration_ms(i32::try_from(duration_ms).unwrap_or(i32::MAX));
                 window.set_editor_start_ms(0.0);
                 window.set_editor_end_ms(duration_ms as f32);
@@ -175,7 +211,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                 window.set_editor_tracks(ModelRc::new(VecModel::from(
                     audio
                         .into_iter()
-                        .map(|(index, label)| TrackRow { label: label.into(), index: i32::try_from(index).unwrap_or(0), on: true })
+                        .map(|(index, label)| TrackRow { label: label.into(), index: i32::try_from(index).unwrap_or(0), on: true, wave: slint::Image::default() })
                         .collect::<Vec<_>>(),
                 )));
                 window.set_editor_status("".into());
@@ -189,9 +225,31 @@ fn apply_update(window: &MainWindow, update: Update) {
                     }
                 }
             }
+            EditorUpdate::Wave { pos, path } => {
+                if let Ok(image) = slint::Image::load_from_path(&path) {
+                    if let Some(model) = window.get_editor_tracks().as_any().downcast_ref::<VecModel<TrackRow>>() {
+                        if let Some(mut row) = model.row_data(pos) {
+                            row.wave = image;
+                            model.set_row_data(pos, row);
+                        }
+                    }
+                }
+            }
+            EditorUpdate::Markers(rows) => editor_markers::set_from_core(&window, rows),
             EditorUpdate::Progress(pct) => {
                 window.set_editor_busy(true);
                 window.set_editor_progress(i32::from(pct));
+            }
+            EditorUpdate::Insufficient { needed, available } => {
+                window.set_editor_busy(false);
+                window.set_editor_progress(0);
+                // Core's figure covers the original kept in recovery plus the result; a new file alone needs about the result part.
+                window.set_save_space_text(localize(window, &format!("{} needed, {} free.", human_bytes(needed), human_bytes(available))));
+                let new_needs = needed / 2;
+                window.set_save_new_fits(available >= new_needs);
+                window.set_save_new_space_text(localize(window, &format!("Not even a new file fits: about {} needed, {} free. Free space first.", human_bytes(new_needs), human_bytes(available))));
+                window.set_save_insufficient(true);
+                window.set_save_dialog_open(true);
             }
             EditorUpdate::Done(name) => {
                 window.set_editor_busy(false);
@@ -204,6 +262,8 @@ fn apply_update(window: &MainWindow, update: Update) {
                 window.set_editor_status(localize(window, &format!("Trim failed: {reason}")));
             }
         },
+        Update::Recovery(snapshot) => recovery_ui::apply(window, snapshot),
+        Update::RecoveryFailed(reason) => window.set_editor_status(localize(window, &format!("Recovery: {reason}"))),
         Update::Shortcuts(status) => {
             window.set_shortcut_backend(status.backend.as_str().into());
             window.set_shortcut_note(localize(window, &status.note));
@@ -230,6 +290,7 @@ fn apply_update(window: &MainWindow, update: Update) {
             for (key, value) in pairs {
                 match key.as_str() {
                     "isolate_apps" => window.set_setting_isolate(value == "on"),
+                    "recovery_retention" => window.set_recovery_retention(recovery_ui::retention_text(&value).into()),
                     "output_device" | "input_device" | "app_audio" => {
                         AUDIO.with(|a| {
                             let mut a = a.borrow_mut();
@@ -412,6 +473,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     let (probe_actions, trim_actions, cancel_actions, merge_actions) =
         (actions.clone(), actions.clone(), actions.clone(), actions.clone());
     let delete_actions = actions.clone();
+    let shared = actions.clone();
     let weak = window.as_weak();
     window.on_action(move |action| {
         if let Some(window) = weak.upgrade() {
@@ -428,6 +490,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             }
         }
     });
+    editor_markers::connect(&window);
     let weak = window.as_weak();
     window.on_open_editor(move |name| {
         if let Some(window) = weak.upgrade() {
@@ -436,7 +499,12 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             window.set_editor_progress(0);
             window.set_editor_busy(false);
             window.set_editor_status("".into());
+            editor_markers::clear(&window);
+            window.set_editor_markers_visible(name.starts_with("Recording_"));
+            window.set_editor_playhead_ms(0.0);
             window.set_page("editor".into());
+            window.set_current_name(name.clone());
+            window.invoke_open_clip(name.clone());
             if !window.get_action_pending() && window.get_connection() == "Connected" {
                 send_command(&window, &probe_actions, Command::Probe(name.to_string()));
             }
@@ -445,31 +513,35 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     let weak = window.as_weak();
     window.on_export_trim(move |name, start, end, precise| {
         if let Some(window) = weak.upgrade() {
-            if !window.get_action_pending() && window.get_connection() == "Connected" {
-                // All tracks selected = keep everything (None); otherwise exactly the checked ones.
-                let rows: Vec<_> = window.get_editor_tracks().iter().collect();
-                let tracks = if rows.iter().all(|r| r.on) {
-                    None
-                } else {
-                    Some(rows.iter().filter(|r| r.on).map(|r| r.index as u32).collect::<Vec<_>>())
-                };
-                window.set_editor_busy(true);
-                window.set_editor_progress(0);
-                window.set_editor_status("".into());
-                send_command(
-                    &window,
-                    &trim_actions,
-                    Command::Trim {
-                        name: name.to_string(),
-                        start_ms: start.max(0.0) as u64,
-                        end_ms: end.max(0.0) as u64,
-                        tracks,
-                        precise,
-                    },
-                );
+            if let Some(command) = export_command(&window, &name, start, end, precise, false) {
+                send_command(&window, &trim_actions, command);
             }
         }
     });
+    let weak = window.as_weak();
+    let replace_actions = shared.clone();
+    window.on_replace_original(move |name, start, end, precise| {
+        if let Some(window) = weak.upgrade() {
+            if let Some(command) = export_command(&window, &name, start, end, precise, true) {
+                send_command(&window, &replace_actions, command);
+            }
+        }
+    });
+    let weak = window.as_weak();
+    let recovery_actions = shared.clone();
+    window.on_recovery_restore(move |id| recovery_send(&weak, &recovery_actions, Command::RecoveryRestore(id.to_string())));
+    let weak = window.as_weak();
+    let recovery_actions = shared.clone();
+    window.on_recovery_save_copy(move |id| recovery_send(&weak, &recovery_actions, Command::RecoverySaveCopy(id.to_string())));
+    let weak = window.as_weak();
+    let recovery_actions = shared.clone();
+    window.on_recovery_delete(move |id| recovery_send(&weak, &recovery_actions, Command::RecoveryDelete(id.to_string())));
+    let weak = window.as_weak();
+    let recovery_actions = shared.clone();
+    window.on_recovery_empty(move |text| recovery_send(&weak, &recovery_actions, Command::RecoveryEmpty(text.to_string())));
+    let weak = window.as_weak();
+    let recovery_actions = shared.clone();
+    window.on_recovery_refresh(move || recovery_send(&weak, &recovery_actions, Command::RecoveryRefresh));
     let weak = window.as_weak();
     window.on_toggle_select(move |index| {
         let Some(window) = weak.upgrade() else { return };
@@ -594,6 +666,42 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             }
         }
     });
+}
+
+pub(crate) fn human_bytes(b: u64) -> String {
+    recovery_ui::human_bytes(b)
+}
+
+fn recovery_send(weak: &slint::Weak<MainWindow>, actions: &SyncSender<Command>, command: Command) {
+    if let Some(window) = weak.upgrade() {
+        if !window.get_action_pending() && window.get_connection() == "Connected" {
+            send_command(&window, actions, command);
+        }
+    }
+}
+
+/// The editor's Save request as a Core command (`replace`: Replace original, otherwise Save as new video).
+fn export_command(window: &MainWindow, name: &str, start: f32, end: f32, precise: bool, replace: bool) -> Option<Command> {
+    if window.get_action_pending() || window.get_connection() != "Connected" {
+        return None;
+    }
+    // All tracks selected = keep everything (None); otherwise exactly the checked ones.
+    let rows: Vec<_> = window.get_editor_tracks().iter().collect();
+    let tracks = if rows.iter().all(|r| r.on) { None } else { Some(rows.iter().filter(|r| r.on).map(|r| r.index as u32).collect::<Vec<_>>()) };
+    window.set_editor_busy(true);
+    window.set_editor_progress(0);
+    window.set_editor_status("".into());
+    let options = shadowless_client::ExportOptions {
+        precise,
+        merge_audio: window.get_editor_out_merge() && rows.iter().filter(|r| r.on).count() >= 2,
+        overwrite: replace,
+        video_codec: [None, Some("h264"), Some("hevc")].get(window.get_editor_out_vcodec() as usize).copied().flatten().map(str::to_owned),
+        audio_codec: [None, Some("aac"), Some("opus")].get(window.get_editor_out_acodec() as usize).copied().flatten().map(str::to_owned),
+        max_height: [None, Some(1080), Some(720), Some(480)].get(window.get_editor_out_height() as usize).copied().flatten(),
+        video_kbps: window.get_editor_out_kbps().trim().parse::<u32>().ok().filter(|k| *k > 0),
+    };
+    let (name, start_ms, end_ms) = (name.to_string(), start.max(0.0) as u64, end.max(0.0) as u64);
+    Some(if replace { Command::Replace { name, start_ms, end_ms, tracks, options } } else { Command::Trim { name, start_ms, end_ms, tracks, options } })
 }
 
 fn send_command(window: &MainWindow, actions: &SyncSender<Command>, command: Command) {

@@ -100,8 +100,8 @@ export component ConfirmDialog inherits Rectangle {
     in property <bool> open;
     callback confirmed();
     callback cancelled();
-    visible: open || scrim.opacity > 0.01;
-    background: #99000000;
+    visible: open || self.opacity > 0.01;
+    background: #00000099;
     opacity: open ? 1.0 : 0.0;
     animate opacity { duration: 140ms; easing: ease-out; }
     scrim := TouchArea { clicked => { root.cancelled(); } }

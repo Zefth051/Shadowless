@@ -45,6 +45,7 @@ pub enum Request {
     StopReplayRecording,
     SetPaused(bool),
     TogglePause,
+    RecordingPosition,
     Stop,
 }
 
@@ -217,7 +218,7 @@ impl Adapter {
             | Request::ToggleReplayRecording
             | Request::StopReplayRecording => self.mode == CaptureMode::RecordingWithReplay,
             Request::SetPaused(_) | Request::TogglePause => self.mode == CaptureMode::Recording,
-            Request::Stop => true,
+            Request::RecordingPosition | Request::Stop => true,
         };
         if !supported {
             return Err(BackendError::Unsupported);
@@ -234,6 +235,28 @@ impl Adapter {
             }
         }
         Ok(())
+    }
+
+    fn recording_position(&mut self) -> Result<Option<contracts::RecordingPosition>, BackendError> {
+        if self.mode == CaptureMode::Replay {
+            return Ok(None);
+        }
+        self.ensure_running()?;
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).unwrap_or(1);
+        // A failed read cannot leave a mutation pending or fence subsequent recording commands.
+        let reply = self.reply(id, Request::RecordingPosition)?;
+        if reply.as_deref() == Some("idle") {
+            return Ok(None);
+        }
+        let invalid = || BackendError::Transient("GSR did not report a valid recording position".into());
+        let (micros, path) = reply.as_deref().and_then(|line| line.split_once(' ')).ok_or_else(invalid)?;
+        let elapsed = Duration::from_micros(micros.parse().map_err(|_| invalid())?);
+        let path = fs::canonicalize(path).map_err(backend_io)?;
+        if !path.starts_with(&self.output) || !path.is_file() {
+            return Err(invalid());
+        }
+        Ok(Some(contracts::RecordingPosition { path, elapsed }))
     }
 
     fn send_request(&mut self, id: i64, request: Request) -> Result<(), BackendError> {

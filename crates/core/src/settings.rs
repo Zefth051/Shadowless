@@ -23,6 +23,7 @@ pub struct Settings {
     pub resolution: Option<Resolution>,
     pub native_resolution: bool,
     pub output_root: Option<PathBuf>,
+    pub recovery_retention: Option<shadowless_media::recovery::Retention>,
     pub replay_on_launch: Option<bool>,
     /// Start Core in the background at login (Linux XDG autostart entry).
     pub autostart: Option<bool>,
@@ -40,10 +41,29 @@ pub struct Settings {
     pub audio: audio::AudioPreferences,
     /// File each saved clip into a subfolder named after the focused known game (off by default).
     pub game_folders: Option<bool>,
+    pub(crate) clip_while_recording: ClipWhileRecording,
     /// Stored triggers in `shortcuts::IDS` order; `None` = default.
-    pub shortcuts: [Option<String>; 4],
+    pub shortcuts: [Option<String>; crate::shortcuts::COUNT],
     /// Look and feel of indicator, notifications and the overlay (see [`LOOK_KEYS`]); only explicit choices.
     pub look: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ClipWhileRecording {
+    #[default]
+    Clip,
+    Marker,
+    ClipAndMarker,
+}
+
+impl ClipWhileRecording {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Clip => "clip",
+            Self::Marker => "marker",
+            Self::ClipAndMarker => "clip+marker",
+        }
+    }
 }
 
 /// Appearance settings with their accepted values (`None` = free numeric range checked in `look_value`).
@@ -140,6 +160,12 @@ impl Settings {
             }
             "app_audio" => self.apps = apps(value)?,
             "isolate_apps" => self.isolate_apps = Some(parse_flag(value)?),
+            "clip_while_recording" => self.clip_while_recording = match value {
+                "clip" => ClipWhileRecording::Clip,
+                "marker" => ClipWhileRecording::Marker,
+                "clip+marker" => ClipWhileRecording::ClipAndMarker,
+                _ => return Err("clip_while_recording must be clip, marker or clip+marker".into()),
+            },
             "game_folders" => self.game_folders = Some(parse_flag(value)?),
             "presence" => self.presence = Some(parse_flag(value)?),
             "autostart" => self.autostart = Some(parse_flag(value)?),
@@ -173,6 +199,7 @@ impl Settings {
             }
             "replay_on_launch" => self.replay_on_launch = Some(parse_flag(value)?),
             "output_root" => self.output_root = parse_root(value)?,
+            "recovery_retention" => self.recovery_retention = Some(value.parse()?),
             "fps" => {
                 self.fps = Some(
                     value.parse::<u32>().ok().filter(|v| (24..=240).contains(v)).ok_or("fps must be 24..=240")?,
@@ -293,6 +320,9 @@ impl Settings {
         if !self.apps.is_empty() {
             out.push(format!("app_audio={}", format_groups(&self.apps)));
         }
+        if self.clip_while_recording != ClipWhileRecording::Clip {
+            out.push(format!("clip_while_recording={}", self.clip_while_recording.wire()));
+        }
         if let Some(g) = self.game_folders {
             out.push(format!("game_folders={}", if g { "on" } else { "off" }));
         }
@@ -304,6 +334,9 @@ impl Settings {
         }
         for (k, v) in &self.look {
             out.push(format!("{k}={v}"));
+        }
+        if let Some(retention) = self.recovery_retention {
+            out.push(format!("recovery_retention={}", retention.as_str()));
         }
         out.extend(self.capture_fields());
         out.extend(self.audio.fields());
@@ -321,6 +354,8 @@ impl Settings {
             if self.autostart.unwrap_or(false) { "on" } else { "off" },
             if self.presence.unwrap_or(false) { "on" } else { "off" }
         );
+        line.push_str(&format!(" clip_while_recording={}", self.clip_while_recording.wire()));
+        line.push_str(&format!(" recovery_retention={}", self.recovery_retention.unwrap_or_default().as_str()));
         // Audio choices appear only when stored: absent means "system default" / "none".
         for (key, value) in crate::shortcuts::KEYS.iter().zip(&self.shortcuts) {
             if let Some(v) = value {

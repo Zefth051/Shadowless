@@ -212,7 +212,7 @@ fn save_during_backoff_returns_not_running_before_the_retry() {
 }
 
 #[test]
-fn simultaneous_recording_still_allows_replay_saves() {
+fn combined_mode_starts_by_enabling_replay() {
     let obs = ObsLike::new(22631, "clips");
     let supervisor = Supervisor::new(obs, policy(3));
     let events = supervisor.subscribe();
@@ -221,7 +221,9 @@ fn simultaneous_recording_still_allows_replay_saves() {
         .unwrap();
     state(&events, State::Stopped);
     state(&events, State::Starting);
-    state(&events, State::Recording);
+    state(&events, State::Replaying);
+    assert!(supervisor.capture_state().unwrap().replay_active);
+    assert!(!supervisor.capture_state().unwrap().recording_active);
     assert_eq!(supervisor.save_clip(), Ok(()));
     assert!(matches!(next(&events), Event::ClipSaved { .. }));
 }

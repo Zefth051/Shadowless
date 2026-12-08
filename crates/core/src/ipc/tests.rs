@@ -189,7 +189,7 @@ fn settings_are_validated_applied_and_reported() {
     let server = thread::spawn(move || core.run().unwrap());
     let (mut control, _) = peer(Feed::Control, &inbox);
     send(&mut control, "settings");
-    assert_eq!(receive(&mut control), "settings mic=off replay_secs=30 codec=h264 fps=30 autostart=off presence=off");
+    assert_eq!(receive(&mut control), "settings mic=off replay_secs=30 codec=h264 fps=30 autostart=off presence=off clip_while_recording=clip recovery_retention=24h");
     send(&mut control, "set mic on");
     assert_eq!(receive(&mut control), "ok");
     send(&mut control, "caps");
@@ -333,7 +333,9 @@ exec ffmpeg "$@"
     }
     let name = "a%20clip%20%25%20%C3%A9.mp4";
     let command = format!("trim {name} 0 1000 2");
-    send(&mut trim, &command);
+    let replace = format!("trim {name} 0 1000 2 replace");
+    let original = fs::read(&source).unwrap();
+    send(&mut trim, &replace);
     send(&mut trim, "caps");
     assert_eq!(receive(&mut events), "event trim-progress 0");
     let started = directory.path().join("gated-ffmpeg.started");
@@ -361,11 +363,12 @@ exec ffmpeg "$@"
         "event trim-failed Media operation cancelled"
     );
     assert!(!clips.join("a clip % é_trimmed.mp4").exists());
+    assert_eq!(fs::read(&source).unwrap(), original);
     assert!(fs::read_dir(&clips).unwrap().all(|entry| !entry
         .unwrap()
         .file_name()
         .to_string_lossy()
-        .starts_with(".shadowless-trim-")));
+        .starts_with(".shadowless-recovery-")));
 
     fs::write(directory.path().join("gated-ffmpeg.go"), b"").unwrap();
     send(&mut trim, &command);
@@ -394,6 +397,56 @@ exec ffmpeg "$@"
         .collect();
     assert_eq!(audio.len(), 1);
     assert_eq!(audio[0].title(), Some("Mic"));
+
+    send(&mut other, "settings");
+    assert!(receive(&mut other).contains("recovery_retention=24h"));
+    send(&mut other, "set recovery_retention manual");
+    assert_eq!(receive(&mut other), "ok");
+    send(&mut other, "set recovery_retention immediate");
+    assert!(receive(&mut other).starts_with("err "));
+    send(&mut trim, &replace);
+    assert_eq!(receive(&mut trim), format!("ok {name}"));
+    let mut recovery_changed = false;
+    loop {
+        match receive(&mut events).as_str() {
+            "event recovery-changed" => recovery_changed = true,
+            "event library-changed" => break,
+            _ => {}
+        }
+    }
+    assert!(recovery_changed);
+    let edited = fs::read(&source).unwrap();
+    assert_ne!(edited, original);
+    let request_json = |other: &mut BufReader<File>, command| -> serde_json::Value {
+        send(other, command);
+        serde_json::from_str(receive(other).strip_prefix("recovery ").unwrap()).unwrap()
+    };
+    assert_eq!(request_json(&mut other, "recovery usage")["bytes"], original.len());
+    let list = request_json(&mut other, "recovery list");
+    let id = list["entries"][0]["version_id"].as_str().unwrap();
+    assert_eq!(list["entries"][0]["expires_at"], serde_json::Value::Null);
+    send(&mut other, "recovery empty");
+    assert!(receive(&mut other).starts_with("err "));
+    send(&mut other, &format!("recovery restore {id} --as-copy saved%20copy.mp4"));
+    assert_eq!(receive(&mut other), "ok");
+    assert_eq!(receive(&mut events), "event library-changed");
+    assert_eq!(fs::read(clips.join("saved copy.mp4")).unwrap(), original);
+    send(&mut other, &format!("recovery restore {id}"));
+    assert_eq!(receive(&mut other), "ok");
+    assert_eq!(receive(&mut events), "event recovery-changed");
+    assert_eq!(receive(&mut events), "event library-changed");
+    assert_eq!(fs::read(&source).unwrap(), original);
+    let list = request_json(&mut other, "recovery list");
+    let displaced = &list["entries"][0];
+    assert_eq!(displaced["reason"], "restore");
+    assert_eq!(displaced["size"], edited.len());
+    assert_eq!(request_json(&mut other, "recovery sweep"), 0);
+    send(&mut other, &format!("recovery delete {}", displaced["version_id"].as_str().unwrap()));
+    assert_eq!(receive(&mut other), "ok");
+    assert_eq!(receive(&mut events), "event recovery-changed");
+    send(&mut other, "recovery empty confirm=EMPTY");
+    assert_eq!(receive(&mut other), "ok");
+    assert_eq!(request_json(&mut other, "recovery usage")["count"], 0);
     send(&mut other, "quit");
     assert_eq!(receive(&mut other), "bye");
     server.join().unwrap();
@@ -738,4 +791,260 @@ fn audio_degradation_is_announced_once_per_distinct_condition() {
     // The same condition after it had cleared is news again; a different app set is news too.
     assert!(core.announce_audio_degradation(Some(&one)));
     assert!(core.announce_audio_degradation(Some(&degraded(&["Firefox", "Zen"], &["ApplicationAudioUnavailable"]))));
+}
+
+#[test]
+fn markers_use_the_recording_timeline_and_survive_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, inbox) =
+        Core::new(Box::new(MockBackend::new(dir.path().into())), AudioPlan::Mixed).unwrap();
+    let clips = dir.path().to_owned();
+    let server = thread::spawn(move || core.with_clips_dir(clips).run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    let req = |client: &mut BufReader<File>, command: &str| {
+        send(client, command);
+        receive(client)
+    };
+
+    assert_eq!(req(&mut control, "marker idle"), "err NotRecording");
+    inbox.send(Message::Shortcut("marker".into())).unwrap();
+    assert_eq!(req(&mut control, "capture-state").split_whitespace().next(), Some("capture-state"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(req(&mut control, "start"), "ok");
+    assert_eq!(req(&mut control, "marker replay"), "err NotRecording");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(req(&mut control, "stop"), "ok");
+    assert_eq!(req(&mut control, "start recording"), "ok");
+    let first = req(&mut control, "marker first");
+    let first: serde_json::Value = serde_json::from_str(first.strip_prefix("marker ").unwrap()).unwrap();
+    assert_eq!(req(&mut control, "pause on"), "ok");
+    assert_eq!(req(&mut control, "marker paused"), "err Recording paused");
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(req(&mut control, "set clip_while_recording marker"), "ok");
+    assert!(req(&mut control, "save").contains("Recording paused"));
+    assert_eq!(req(&mut control, "pause off"), "ok");
+    thread::sleep(Duration::from_millis(20));
+    let after = req(&mut control, "marker resumed");
+    let after: serde_json::Value = serde_json::from_str(after.strip_prefix("marker ").unwrap()).unwrap();
+    assert!(after["t"].as_f64().unwrap() > first["t"].as_f64().unwrap());
+    assert_eq!(req(&mut control, "stop"), "ok");
+    let path = std::path::Path::new(first["path"].as_str().unwrap());
+    let reply = req(&mut control, &format!("markers {}", crate::library::escape(path.file_name().unwrap().to_str().unwrap())));
+    let page: serde_json::Value = serde_json::from_str(reply.strip_prefix("markers ").unwrap()).unwrap();
+    assert_eq!(page["markers"][0]["label"], "first");
+    assert!(after["t"].as_f64().unwrap() - first["t"].as_f64().unwrap() < 0.14);
+    assert_eq!(page["markers"].as_array().unwrap().len(), 2);
+    assert_eq!(first["index"], 0);
+    assert_eq!(page["markers"][1]["label"], "resumed");
+    assert_eq!(page["markers"][1]["t"], after["t"]);
+
+    let rows: Vec<_> = (0..30).map(|i| shadowless_media::Marker {
+        t: f64::from(i),
+        label: "🎬".repeat(100),
+    }).collect();
+    shadowless_media::write_markers(path, &rows).unwrap();
+    let command = format!("markers {}", crate::library::escape(path.to_str().unwrap()));
+    let mut next = 0;
+    loop {
+        let reply = req(&mut control, &format!("{command} {next}"));
+        let page: serde_json::Value = serde_json::from_str(reply.strip_prefix("markers ").unwrap()).unwrap();
+        let received: Vec<shadowless_media::Marker> = serde_json::from_value(page["markers"].clone()).unwrap();
+        assert!(!received.is_empty());
+        assert_eq!(received, rows[next..next + received.len()]);
+        next += received.len();
+        if page["next"].is_null() { break; }
+        assert_eq!(page["next"], next);
+    }
+    assert_eq!(next, rows.len());
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
+}
+
+#[test]
+fn capture_state_and_save_policy_follow_both_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let clips = dir.path().to_owned();
+    let settings_path = clips.join("settings");
+    let (core, inbox) =
+        Core::new(Box::new(MockBackend::new(clips.clone())), AudioPlan::Mixed).unwrap();
+    let server_settings = settings_path.clone();
+    let server = thread::spawn(move || core.with_clips_dir(clips).with_settings_path(server_settings).run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    let (mut events, _) = peer(Feed::Control, &inbox);
+    let req = |client: &mut BufReader<File>, command: &str| {
+        send(client, command);
+        receive(client)
+    };
+    let state = |client: &mut BufReader<File>, replay: bool, recording: bool, paused: bool| {
+        let reply = req(client, "capture-state");
+        let status: serde_json::Value = serde_json::from_str(reply.strip_prefix("capture-state ").unwrap()).unwrap();
+        assert_eq!(status, serde_json::json!({
+            "replay_active": replay, "recording_active": recording, "paused": paused,
+        }));
+    };
+    assert_eq!(req(&mut events, "subscribe"), "ok");
+    assert_eq!(req(&mut control, "start both"), "ok");
+    assert_eq!(receive(&mut events), "event state replaying");
+    state(&mut control, true, false, false);
+    assert_eq!(req(&mut control, "marker"), "err NotRecording");
+    assert_eq!(req(&mut control, "record on"), "ok");
+    assert_eq!(receive(&mut events), "event recording true");
+    state(&mut control, true, true, false);
+    assert_eq!(req(&mut control, "save"), "ok");
+    assert!(receive(&mut events).starts_with("event clip "));
+    assert!(req(&mut control, "set clip_while_recording both").starts_with("err "));
+    assert_eq!(req(&mut control, "set clip_while_recording clip+marker"), "ok");
+    assert_eq!(crate::settings::Settings::load(&settings_path).clip_while_recording, ClipWhileRecording::ClipAndMarker);
+    assert_eq!(req(&mut control, "save"), "ok");
+    let event = receive(&mut events);
+    let marker: serde_json::Value = serde_json::from_str(event.strip_prefix("event marker-added ").unwrap()).unwrap();
+    assert_eq!(marker["label"], "clip");
+    assert_eq!(marker["index"], 0);
+    assert!(receive(&mut events).starts_with("event clip "));
+    inbox.send(Message::Shortcut("marker".into())).unwrap();
+    let event = receive(&mut events);
+    let marker: serde_json::Value = serde_json::from_str(event.strip_prefix("event marker-added ").unwrap()).unwrap();
+    assert_eq!(marker["label"], "");
+    assert_eq!(marker["index"], 1);
+    assert_eq!(req(&mut control, "record off"), "ok");
+    assert_eq!(receive(&mut events), "event recording false");
+    state(&mut control, true, false, false);
+    assert_eq!(req(&mut control, "set clip_while_recording marker"), "ok");
+    assert_eq!(req(&mut control, "save"), "ok");
+    assert!(receive(&mut events).starts_with("event clip "));
+    assert_eq!(req(&mut control, "stop"), "ok");
+    state(&mut control, false, false, false);
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
+}
+
+fn marker_video(path: &std::path::Path) -> bool {
+    use std::process::Command;
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        return false;
+    }
+    assert!(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=60000/1001",
+            "-t", "2", "-c:v", "libx264", "-threads", "1"])
+        .arg(path).status().unwrap().success());
+    true
+}
+
+fn wait_for_chapters(path: &std::path::Path) {
+    let journal = shadowless_media::marker_sidecar_path(path);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while journal.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!journal.exists(), "The journal was not finalized: {}", journal.display());
+}
+
+#[test]
+fn stop_and_recovery_embed_chapters_and_core_exports_them() {
+    use shadowless_media::{append_marker, Marker};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let recovery = root.join("game").join("Recovered.mp4");
+    std::fs::create_dir(recovery.parent().unwrap()).unwrap();
+    if !marker_video(&recovery) { return; }
+    let rows = [Marker { t: 0.417, label: "Hit \"two\"".into() }];
+    append_marker(&recovery, &rows[0]).unwrap();
+    let journal = shadowless_media::marker_sidecar_path(&recovery);
+    // Simulate a crash between appending a row and its terminating newline.
+    std::fs::OpenOptions::new().append(true).open(&journal).unwrap()
+        .write_all(b"{\"t\":0.9,\"la").unwrap();
+    let (core, inbox) = Core::new(Box::new(MockBackend::new(root.into())), AudioPlan::Mixed).unwrap();
+    let clips = root.to_owned();
+    let server = thread::spawn(move || core.with_clips_dir(clips).run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    let req = |client: &mut BufReader<File>, command: &str| {
+        send(client, command);
+        receive(client)
+    };
+
+    wait_for_chapters(&recovery);
+    let reply = req(&mut control, "markers game/Recovered.mp4");
+    let page: serde_json::Value = serde_json::from_str(reply.strip_prefix("markers ").unwrap()).unwrap();
+    assert_eq!(page["markers"], serde_json::to_value(&rows).unwrap());
+    for (format, expected) in [("json", "\"t\": 0.417"), ("csv", "0.417,\"Hit \"\"two\"\"\""), ("edl", "00:00:00:25")] {
+        let reply = req(&mut control, &format!("export-markers game/Recovered.mp4 {format}"));
+        let name = crate::library::unescape(reply.strip_prefix("ok ").unwrap()).unwrap();
+        let contents = std::fs::read_to_string(root.join(&name)).unwrap();
+        assert!(contents.contains(expected), "{format}: {contents}");
+    }
+    assert!(req(&mut control, "export-markers game/Recovered.mp4 invalid").starts_with("err "));
+    assert!(req(&mut control, "export-markers ../outside.mp4 json").starts_with("err "));
+
+    assert_eq!(req(&mut control, "start recording"), "ok");
+    let before = req(&mut control, "marker before");
+    let before: serde_json::Value = serde_json::from_str(before.strip_prefix("marker ").unwrap()).unwrap();
+    let recording = std::path::PathBuf::from(before["path"].as_str().unwrap());
+    assert_eq!(req(&mut control, "pause on"), "ok");
+    assert_eq!(req(&mut control, "marker paused"), "err Recording paused");
+    std::fs::copy(&recovery, &recording).unwrap();
+    thread::sleep(Duration::from_millis(170));
+    assert_eq!(req(&mut control, "pause off"), "ok");
+    thread::sleep(Duration::from_millis(30));
+    let after = req(&mut control, "marker resumed");
+    let after: serde_json::Value = serde_json::from_str(after.strip_prefix("marker ").unwrap()).unwrap();
+    assert_eq!(req(&mut control, "stop"), "ok");
+    wait_for_chapters(&recording);
+    let service = shadowless_media::MediaService::new(root, Default::default()).unwrap();
+    let chapters = service.chapters(&recording, &Default::default()).unwrap();
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(chapters[0].label, "before");
+    assert_eq!(chapters[1].label, "resumed");
+    assert!((chapters[1].t - after["t"].as_f64().unwrap()).abs() < 0.001);
+    assert!(chapters[1].t - chapters[0].t < 0.15);
+
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
+}
+
+#[test]
+fn replay_saved_during_recording_exports_without_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fixture = root.join("fixture.mp4");
+    if !marker_video(&fixture) { return; }
+    let (core, inbox) = Core::new(Box::new(MockBackend::new(root.into())), AudioPlan::Mixed).unwrap();
+    let clips = root.to_owned();
+    let server = thread::spawn(move || core.with_clips_dir(clips).run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    let (mut events, _) = peer(Feed::Control, &inbox);
+    let req = |client: &mut BufReader<File>, command: &str| {
+        send(client, command);
+        receive(client)
+    };
+
+    assert_eq!(req(&mut control, "start both"), "ok");
+    assert_eq!(req(&mut control, "record on"), "ok");
+    assert_eq!(req(&mut control, "set clip_while_recording clip+marker"), "ok");
+    assert_eq!(req(&mut events, "subscribe"), "ok");
+    assert_eq!(req(&mut control, "save"), "ok");
+    let marker = receive(&mut events);
+    let marker: serde_json::Value = serde_json::from_str(marker.strip_prefix("event marker-added ").unwrap()).unwrap();
+    let recording = std::path::Path::new(marker["path"].as_str().unwrap());
+    let clip = receive(&mut events);
+    let clip = std::path::Path::new(clip.strip_prefix("event clip ").unwrap());
+    assert_ne!(recording, clip);
+    std::fs::copy(&fixture, recording).unwrap();
+    std::fs::copy(&fixture, clip).unwrap();
+    assert!(!shadowless_media::marker_sidecar_path(clip).exists());
+
+    assert_eq!(req(&mut control, "record off"), "ok");
+    // The mock does not generate a save event for its placeholder recording file.
+    // Deliver the finalized paths in the same form as the GSR adapter.
+    inbox.send(Message::Backend(Event::ClipSaved { path: recording.into(), ts: std::time::SystemTime::now() })).unwrap();
+    wait_for_chapters(recording);
+    let service = shadowless_media::MediaService::new(root, Default::default()).unwrap();
+    assert_eq!(service.chapters(recording, &Default::default()).unwrap()[0].label, "clip");
+    let name = crate::library::escape(clip.file_name().unwrap().to_str().unwrap());
+    assert_eq!(req(&mut control, &format!("markers {name}")), r#"markers {"markers":[],"next":null}"#);
+    let export = req(&mut control, &format!("trim {name} 0 1000"));
+    let export = crate::library::unescape(export.strip_prefix("ok ").unwrap()).unwrap();
+    assert!(service.chapters(std::path::Path::new(&export), &Default::default()).unwrap().is_empty());
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
 }
