@@ -1,0 +1,237 @@
+use crate::model::{scan_clips, ClipFile, Connection, Dashboard};
+use crate::Action;
+use shadowless_client::{Capabilities, Client, CoreEvent, Receiver};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::Arc;
+use std::thread::{self, Thread};
+use std::time::Duration;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(30);
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+const EVENT_BATCH: usize = 32;
+
+pub enum Update {
+    Dashboard(Dashboard),
+    Connected(Dashboard, SyncSender<Action>),
+    ActionFinished(Dashboard),
+    Toast(String),
+    Clips(Vec<ClipFile>, String),
+}
+
+type Publish = dyn Fn(Update) -> bool;
+
+pub struct Worker {
+    stop: Arc<AtomicBool>,
+    thread: Thread,
+}
+
+impl Worker {
+    pub fn start(
+        endpoint: Result<PathBuf, String>,
+        clips_dir: Option<PathBuf>,
+        publish: impl Fn(Update) -> bool + Send + 'static,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let handle = thread::Builder::new()
+            .name("shadowless-app-io".into())
+            .spawn(move || {
+                run(endpoint, clips_dir.as_deref(), &worker_stop, &publish);
+            })?;
+        Ok(Self {
+            stop,
+            thread: handle.thread().clone(),
+        })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // A Core request can be in flight. Window shutdown never waits for its reply.
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.unpark();
+    }
+}
+
+fn run(
+    endpoint: Result<PathBuf, String>,
+    clips_dir: Option<&Path>,
+    stop: &AtomicBool,
+    publish: &Publish,
+) {
+    let mut dashboard = Dashboard::default();
+    if let Err(err) = &endpoint {
+        dashboard.error.clone_from(err);
+    }
+    if !publish(Update::Dashboard(dashboard.clone())) || !publish_clips(clips_dir, publish) {
+        return;
+    }
+    let Ok(endpoint) = endpoint else { return };
+
+    while !stop.load(Ordering::Relaxed) {
+        match Session::open(&endpoint) {
+            Ok(mut session) => {
+                dashboard.connected(session.caps, session.replay, session.recording);
+                match session.run(&mut dashboard, clips_dir, stop, publish) {
+                    Ok(()) => return,
+                    Err(err) => dashboard.disconnected(
+                        Connection::Reconnecting,
+                        format!("Connection to Core lost. Retrying. ({err})"),
+                    ),
+                }
+            }
+            Err(err) => dashboard.disconnected(
+                Connection::Offline,
+                format!("Core is unavailable. Retrying. ({err})"),
+            ),
+        }
+        if stop.load(Ordering::Relaxed) || !publish(Update::Dashboard(dashboard.clone())) {
+            break;
+        }
+        thread::park_timeout(RETRY_DELAY);
+    }
+}
+
+struct Session {
+    commands: Client,
+    control: Receiver<CoreEvent>,
+    overlay: Receiver<CoreEvent>,
+    caps: Capabilities,
+    replay: bool,
+    recording: bool,
+}
+
+impl Session {
+    fn open(endpoint: &Path) -> io::Result<Self> {
+        let mut commands = Client::reconnect(endpoint)?;
+        let caps = commands.caps()?;
+        let control = Client::connect(endpoint)?.subscribe()?;
+        let overlay = Client::connect_overlay(endpoint)?.subscribe()?;
+        // Core sends replay and recording first in every overlay snapshot.
+        let snapshot_timeout = Duration::from_secs(1);
+        let flags = (
+            overlay.recv_timeout(snapshot_timeout),
+            overlay.recv_timeout(snapshot_timeout),
+        );
+        let (Ok(CoreEvent::Replay(replay)), Ok(CoreEvent::Recording(recording))) = flags else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Missing Core capture state",
+            ));
+        };
+        Ok(Self {
+            commands,
+            control,
+            overlay,
+            caps,
+            replay,
+            recording,
+        })
+    }
+
+    fn run(
+        &mut self,
+        dashboard: &mut Dashboard,
+        clips_dir: Option<&Path>,
+        stop: &AtomicBool,
+        publish: &Publish,
+    ) -> io::Result<()> {
+        // A fresh channel per connection keeps queued commands on their original session.
+        let (send, actions) = mpsc::sync_channel(1);
+        if !publish(Update::Connected(dashboard.clone(), send))
+            || !publish_clips(clips_dir, publish)
+        {
+            return Ok(());
+        }
+
+        while !stop.load(Ordering::Relaxed) {
+            for _ in 0..EVENT_BATCH {
+                let Some(event) = next_event(&self.overlay, "capture state")? else {
+                    break;
+                };
+                if dashboard.capture_event(event) && !publish(Update::Dashboard(dashboard.clone()))
+                {
+                    return Ok(());
+                }
+            }
+            for _ in 0..EVENT_BATCH {
+                let Some(event) = next_event(&self.control, "control")? else {
+                    break;
+                };
+                let toast = dashboard.control_event(event);
+                if !publish(Update::Dashboard(dashboard.clone())) {
+                    return Ok(());
+                }
+                if let Some(toast) = toast {
+                    if !publish(Update::Toast(toast)) || !publish_clips(clips_dir, publish) {
+                        return Ok(());
+                    }
+                }
+            }
+
+            match actions.recv_timeout(POLL_INTERVAL) {
+                Ok(action) => {
+                    let (label, result) = match action {
+                        Action::StartReplay => ("start replay", self.commands.start()),
+                        Action::Stop => ("stop capture", self.commands.stop()),
+                        Action::SaveClip => ("save clip", self.commands.save()),
+                    };
+                    match result {
+                        Ok(()) => dashboard.error.clear(),
+                        // The client maps a rejected Core command to an Other error.
+                        Err(err)
+                            if err.kind() == io::ErrorKind::Other
+                                && err.raw_os_error().is_none() =>
+                        {
+                            dashboard.error = format!("Could not {label}: {err}");
+                        }
+                        Err(err) => {
+                            return Err(io::Error::new(
+                                err.kind(),
+                                format!("Could not {label}: {err}"),
+                            ))
+                        }
+                    }
+                    if !publish(Update::ActionFinished(dashboard.clone())) {
+                        return Ok(());
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn next_event(receiver: &Receiver<CoreEvent>, feed: &str) -> io::Result<Option<CoreEvent>> {
+    match receiver.try_recv() {
+        Ok(event) => Ok(Some(event)),
+        Err(TryRecvError::Empty) => Ok(None),
+        Err(TryRecvError::Disconnected) => Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("Core {feed} feed closed"),
+        )),
+    }
+}
+
+fn publish_clips(directory: Option<&Path>, publish: &Publish) -> bool {
+    let (clips, message) = match directory {
+        Some(path) => match scan_clips(path) {
+            Ok(clips) if clips.is_empty() => (clips, "No clips found".into()),
+            Ok(clips) => (clips, String::new()),
+            Err(err) => (
+                Vec::new(),
+                format!("Could not read clips from {}: {err}", path.display()),
+            ),
+        },
+        None => (
+            Vec::new(),
+            "No clips folder configured. Launch with --clips-dir to choose a folder.".into(),
+        ),
+    };
+    publish(Update::Clips(clips, message))
+}

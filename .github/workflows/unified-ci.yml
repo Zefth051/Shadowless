@@ -53,6 +53,7 @@ jobs:
           echo "rust=$(hit "^crates/|$ci")"           >> "$GITHUB_OUTPUT"
           echo "ui=$(hit "^prototypes/ui-slint/|$ci")" >> "$GITHUB_OUTPUT"
           echo "overlay=$(hit "^apps/overlay-win/|$ci")" >> "$GITHUB_OUTPUT"
+          echo "app=$(hit "^(apps/shadowless-app|crates/(client|core|contracts))/|$ci")" >> "$GITHUB_OUTPUT"
           echo "kit=$(hit "^tools/windows-kit/|$ci")"  >> "$GITHUB_OUTPUT"
           echo "obs=$(hit "^tools/(AcquireObsRuntime|AddVcRuntime)\.ps1|^tools/check_runtime_dependencies\.py|$ci")" >> "$GITHUB_OUTPUT"
           echo "engine=$(hit "^(src|native|tools/EngineHostQa|crates/core)/|^Shadowless\.sln|$ci")" >> "$GITHUB_OUTPUT"
@@ -85,6 +86,12 @@ jobs:
       - name: "[ran] permissions fixtures (negative tests; present only where the fixtures are published)"
         if: hashFiles('tools/perms-fixtures/**') != ''
         run: python3 -I -m unittest discover -s tools/perms-fixtures
+      - name: "[ran] shadowless-app unit tests + --selftest against the in-process Core (headless, software path; experimental: system libs may be missing)"
+        if: needs.changes.outputs.app == 'true'
+        continue-on-error: true
+        run: |
+          cargo test --manifest-path apps/shadowless-app/Cargo.toml
+          cargo run --manifest-path apps/shadowless-app/Cargo.toml -- --selftest
       - name: "[ran] restore-token store reference model"
         run: python3 -I tools/portal-lab/test_tokenstore.py
       - name: "[typecheck] shared crates still build for Windows (fast portability guard)"
@@ -104,7 +111,7 @@ jobs:
   windows:
     name: Windows - ${{ matrix.os }}
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true' || needs.changes.outputs.obs == 'true'
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.overlay == 'true' || needs.changes.outputs.app == 'true' || needs.changes.outputs.kit == 'true' || needs.changes.outputs.obs == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -129,6 +136,15 @@ jobs:
       - name: "[ran: window-API readback only] overlay-win --selftest (styles, layered paint call, size). NOT a visibility test"
         if: needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true'
         run: ./apps/overlay-win/target/release/overlay-win.exe --selftest
+      - name: "[compile] shadowless-app (Slint app, no libmpv) - release build"
+        if: needs.changes.outputs.app == 'true'
+        run: cargo build --release --manifest-path apps/shadowless-app/Cargo.toml
+      - name: "[ran] shadowless-app unit tests + --selftest (real client <-> in-process Core over a Windows named pipe, no window shown)"
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          cargo test --release --manifest-path apps/shadowless-app/Cargo.toml
+          ./apps/shadowless-app/target/release/shadowless-app.exe --selftest
+          if ($LASTEXITCODE) { throw "app selftest failed" }
       - name: "[syntax] kit and CI PowerShell scripts (parser + PSScriptAnalyzer errors), nothing executed"
         if: needs.changes.outputs.kit == 'true' && matrix.os == 'windows-2022'
         run: ./tools/ci/Test-RunKit.ps1

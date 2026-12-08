@@ -1,0 +1,229 @@
+import { Button, ListView } from "std-widgets.slint";
+
+export struct Clip { name: string, size: string, modified: string }
+export enum Action { start-replay, stop, save-clip }
+
+global Theme {
+    out property <color> accent: #7c5cff;
+    out property <color> bg: #0f1115;
+    out property <color> panel: #14171d;
+    out property <color> card: #1a1e26;
+    out property <color> chip: #1c2028;
+    out property <color> text: #c8cdd6;
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    height: 28px;
+    width: t.preferred-width + 24px;
+    border-radius: 14px;
+    background: active ? Theme.accent : Theme.chip;
+    animate background { duration: 120ms; }
+    t := Text { text: label; color: white; font-size: 12px; x: 12px; y: (parent.height - self.height) / 2; }
+}
+
+component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: 10px;
+    clip: true;
+}
+
+component Heading inherits Text {
+    color: white;
+    font-size: 22px;
+    font-weight: 700;
+}
+
+component Detail inherits Text {
+    color: Theme.text;
+    wrap: word-wrap;
+}
+
+export component MainWindow inherits Window {
+    title: "Shadowless";
+    preferred-width: 1100px;
+    preferred-height: 700px;
+    min-width: 760px;
+    min-height: 470px;
+    background: Theme.bg;
+
+    in property <[Clip]> clips;
+    in property <string> clips-message;
+    in property <string> connection: "Offline";
+    in property <string> caps-summary: "Core capabilities unavailable";
+    in property <string> error-text;
+    in property <string> last-event: "Waiting for Core events";
+    in property <bool> replay;
+    in property <bool> recording;
+    in-out property <bool> action-pending;
+    in-out property <string> toast;
+    in-out property <int> toast-generation;
+    callback action(Action);
+
+    property <string> page: "dashboard";
+    property <bool> connected: connection == "Connected";
+    property <bool> actions-enabled: connected && !action-pending;
+
+    if page == "dashboard" : VerticalLayout {
+        x: 200px;
+        width: root.width - 200px;
+        alignment: start;
+        padding: 28px;
+        spacing: 16px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Heading { text: "Dashboard"; horizontal-stretch: 1; }
+            Chip { label: root.connection; active: root.connected; }
+        }
+
+        Card {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Chip {
+                        label: !root.connected ? "Replay · Unknown" : root.replay ? "Replay · Running" : "Replay · Stopped";
+                        active: root.connected && root.replay;
+                    }
+                    Chip {
+                        label: !root.connected ? "Recording · Unknown" : root.recording ? "Recording · Running" : "Recording · Stopped";
+                        active: root.connected && root.recording;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Button {
+                        text: "Start replay";
+                        primary: true;
+                        enabled: root.actions-enabled && !root.replay && !root.recording;
+                        clicked => { root.action(Action.start-replay); }
+                    }
+                    Button {
+                        text: "Stop";
+                        enabled: root.actions-enabled && (root.replay || root.recording);
+                        clicked => { root.action(Action.stop); }
+                    }
+                    Button {
+                        text: "Save clip";
+                        enabled: root.actions-enabled && root.replay;
+                        clicked => { root.action(Action.save-clip); }
+                    }
+                }
+            }
+        }
+        if root.error-text != "" : Detail { text: root.error-text; color: #ffb5af; }
+        Detail { text: "Last event · " + root.last-event; }
+        Detail { text: root.caps-summary; }
+    }
+
+    if page == "library" : VerticalLayout {
+        x: 200px;
+        width: root.width - 200px;
+        height: root.height;
+        padding: 28px;
+        spacing: 16px;
+        alignment: start;
+
+        Heading { text: "Clips"; }
+        if root.clips-message != "" : Detail { text: root.clips-message; }
+        if root.clips.length > 0 : ListView {
+            vertical-stretch: 1;
+            // ListView only instantiates rows near the viewport.
+            for clip in root.clips : Rectangle {
+                height: 62px;
+                Card {
+                    width: parent.width;
+                    height: 54px;
+                    y: 0;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 12px;
+                        Text {
+                            text: clip.name;
+                            color: white;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: clip.size; color: Theme.text; vertical-alignment: center; }
+                        Text { text: clip.modified; color: Theme.text; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+
+    if page == "settings" : VerticalLayout {
+        x: 200px;
+        width: root.width - 200px;
+        padding: 28px;
+        spacing: 16px;
+        alignment: start;
+        Heading { text: "Settings"; }
+        Detail { text: root.caps-summary; }
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 200px;
+        height: parent.height;
+        background: Theme.panel;
+        Text { x: 16px; y: 16px; text: "Shadowless"; color: white; font-size: 20px; font-weight: 700; }
+        for item[i] in [{k: "dashboard", t: "Dashboard"}, {k: "library", t: "Clips"}, {k: "settings", t: "Settings"}] : Rectangle {
+            x: 16px;
+            y: 64px + i * 44px;
+            width: 168px;
+            height: 36px;
+            border-radius: 8px;
+            border-width: keys.has-focus ? 1px : 0px;
+            border-color: Theme.accent;
+            background: root.page == item.k ? #7c5cff40 : (nav.has-hover ? Theme.chip : transparent);
+            animate background { duration: 120ms; }
+            accessible-role: button;
+            accessible-label: item.t;
+            accessible-action-default => { root.page = item.k; }
+            Text { x: 12px; y: (parent.height - self.height) / 2; text: item.t; color: white; }
+            keys := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") {
+                        root.page = item.k;
+                        accept
+                    } else {
+                        reject
+                    }
+                }
+            }
+            nav := TouchArea { clicked => { keys.focus(); root.page = item.k; } }
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 300px;
+        y: root.toast == "" ? -64px : 20px;
+        width: 280px;
+        height: 56px;
+        border-radius: 12px;
+        background: #1e232d;
+        border-width: 1px;
+        border-color: Theme.accent;
+        animate y { duration: 220ms; easing: ease-out; }
+        Text {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: root.toast;
+            color: white;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}

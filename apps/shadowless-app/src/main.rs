@@ -1,0 +1,157 @@
+mod launch;
+mod model;
+mod selftest;
+mod worker;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use model::{ClipFile, Dashboard};
+use slint::{ComponentHandle, ModelRc, VecModel};
+use std::env;
+use std::error::Error;
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::mpsc::SyncSender;
+use std::time::{Duration, UNIX_EPOCH};
+use worker::{Update, Worker};
+
+slint::include_modules!();
+
+fn main() -> ExitCode {
+    let options = match launch::Options::parse(env::args_os().skip(1)) {
+        Ok(options) => options,
+        Err(err) => {
+            eprintln!("{err}\n{}", launch::USAGE);
+            return ExitCode::FAILURE;
+        }
+    };
+    if options.help {
+        println!("{}", launch::USAGE);
+        return ExitCode::SUCCESS;
+    }
+    if options.selftest {
+        return selftest::run();
+    }
+    match run(options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Shadowless: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
+    // Start and clean up the optional child outside the UI event loop.
+    let (endpoint, _child) = match options.launch() {
+        Ok((endpoint, child)) => (Ok(endpoint), child),
+        Err(err) => (Err(format!("Could not launch Core: {err}")), None),
+    };
+    let window = MainWindow::new()?;
+    let _worker = start_worker(&window, endpoint, options.clips_dir)?;
+    window.run()?;
+    Ok(())
+}
+
+fn start_worker(
+    window: &MainWindow,
+    endpoint: Result<PathBuf, String>,
+    clips_dir: Option<PathBuf>,
+) -> io::Result<Worker> {
+    let weak = window.as_weak();
+    Worker::start(endpoint, clips_dir, move |update| {
+        let weak = weak.clone();
+        slint::invoke_from_event_loop(move || {
+            if let Some(window) = weak.upgrade() {
+                apply_update(&window, update);
+            }
+        })
+        .is_ok()
+    })
+}
+
+fn apply_update(window: &MainWindow, update: Update) {
+    match update {
+        Update::Dashboard(dashboard) => apply_dashboard(window, dashboard),
+        Update::Connected(dashboard, actions) => {
+            bind_actions(window, actions);
+            apply_dashboard(window, dashboard);
+        }
+        Update::ActionFinished(dashboard) => {
+            apply_dashboard(window, dashboard);
+            window.set_action_pending(false);
+        }
+        Update::Toast(text) => {
+            let generation = window.get_toast_generation().wrapping_add(1);
+            window.set_toast_generation(generation);
+            window.set_toast(text.into());
+            let weak = window.as_weak();
+            slint::Timer::single_shot(Duration::from_secs(3), move || {
+                if let Some(window) = weak.upgrade() {
+                    if window.get_toast_generation() == generation {
+                        window.set_toast("".into());
+                    }
+                }
+            });
+        }
+        Update::Clips(clips, message) => {
+            window.set_clips(ModelRc::new(VecModel::from(
+                clips.into_iter().map(clip_row).collect::<Vec<_>>(),
+            )));
+            window.set_clips_message(message.into());
+        }
+    }
+}
+
+fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
+    if dashboard.connection != model::Connection::Connected {
+        window.set_action_pending(false);
+    }
+    window.set_connection(dashboard.connection.text().into());
+    window.set_replay(dashboard.replay);
+    window.set_recording(dashboard.recording);
+    window.set_caps_summary(dashboard.caps_summary().into());
+    window.set_error_text(dashboard.error.into());
+    window.set_last_event(
+        dashboard
+            .last_event
+            .as_deref()
+            .unwrap_or("Waiting for Core events")
+            .into(),
+    );
+}
+
+fn bind_actions(window: &MainWindow, actions: SyncSender<Action>) {
+    let weak = window.as_weak();
+    window.on_action(move |action| {
+        if let Some(window) = weak.upgrade() {
+            if !window.get_action_pending() && window.get_connection() == "Connected" {
+                match actions.try_send(action) {
+                    Ok(()) => window.set_action_pending(true),
+                    Err(err) => window
+                        .set_error_text(format!("Could not send command to Core: {err}").into()),
+                }
+            }
+        }
+    });
+}
+
+fn clip_row(file: ClipFile) -> Clip {
+    let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+    let delta = match file.modified.duration_since(UNIX_EPOCH) {
+        Ok(duration) => TimeDelta::from_std(duration),
+        Err(err) => TimeDelta::from_std(err.duration()).map(|delta| -delta),
+    };
+    let modified = delta
+        .ok()
+        .and_then(|delta| DateTime::<Utc>::UNIX_EPOCH.checked_add_signed(delta))
+        .map_or_else(
+            || "Unknown".into(),
+            |date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        );
+    Clip {
+        name: name.to_string_lossy().as_ref().into(),
+        size: format!("{} B", file.bytes).into(),
+        modified: modified.into(),
+    }
+}
