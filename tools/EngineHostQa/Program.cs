@@ -4,32 +4,76 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
-// Protocol/lifecycle QA for Shadowless.EngineHost against its FAKE engine. Runs the host as a real child process.
-// usage: EngineHostQa --host <path to Shadowless.EngineHost.dll>
-// Proves: hello/caps over a current-user-only named pipe, malformed/oversized handling, reconnect keeps state, single instance, DACL readback, clean shutdown.
-// Does NOT prove: anything about the real OBS engine (not linked yet).
-string host = args.Length >= 2 && args[0] == "--host" ? args[1] : Path.GetFullPath("src/Shadowless.EngineHost/bin/Release/net10.0-windows/Shadowless.EngineHost.dll");   // default: run from the repo root after `dotnet build src/Shadowless.EngineHost -c Release`
+// Runs the fake protocol suite and optionally the staged libobs lifecycle smoke test.
+// usage: EngineHostQa [--host <path to Shadowless.EngineHost.dll>] [--obs-runtime <directory containing obs.dll>]
+string host = Path.GetFullPath("src/Shadowless.EngineHost/bin/Release/net10.0-windows/Shadowless.EngineHost.dll");
+string? runtimeDirectory = null;
+for (int i = 0; i < args.Length; i++)
+{
+    string option = args[i];
+    if (option != "--host" && option != "--obs-runtime") continue;
+    if (i + 1 == args.Length || string.IsNullOrWhiteSpace(args[i + 1]) ||
+        args[i + 1].StartsWith("--", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine($"{option} requires a path");
+        return 2;
+    }
+    if (option == "--host") host = args[++i];
+    else runtimeDirectory = args[++i];
+}
 if (!File.Exists(host)) { Console.Error.WriteLine("host dll not found: " + host); return 2; }
 string pipe = "shadowless-qa-" + Guid.NewGuid().ToString("N");
 int failures = 0;
 void Check(string name, bool ok, string detail = "") { Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {name} {detail}"); if (!ok) failures++; }
 
-Process Start(string name) => Process.Start(new ProcessStartInfo("dotnet", $"\"{host}\" --pipe {name}") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false })!;
-async Task<(NamedPipeClientStream s, StreamReader r)> Connect()
+Process Start(string name, string? obsRuntime = null)
 {
-    var s = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-    await s.ConnectAsync(15000);
-    return (s, new StreamReader(s, Encoding.UTF8));
+    ProcessStartInfo startInfo = new ProcessStartInfo("dotnet")
+    {
+        RedirectStandardError = true,
+        RedirectStandardOutput = true,
+        UseShellExecute = false,
+    };
+    startInfo.ArgumentList.Add(host);
+    startInfo.ArgumentList.Add("--pipe");
+    startInfo.ArgumentList.Add(name);
+    if (obsRuntime is not null)
+    {
+        startInfo.ArgumentList.Add("--obs-runtime");
+        startInfo.ArgumentList.Add(obsRuntime);
+    }
+    return Process.Start(startInfo)!;
 }
-async Task<JsonElement> Ask(NamedPipeClientStream s, StreamReader r, string json)
+
+async Task<(NamedPipeClientStream s, StreamReader r)> Connect(string? name = null)
 {
-    await s.WriteAsync(Encoding.UTF8.GetBytes(json + "\n")); await s.FlushAsync();
-    string? line = await r.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
-    return JsonDocument.Parse(line ?? throw new IOException("closed")).RootElement.Clone();
+    NamedPipeClientStream s = new NamedPipeClientStream(".", name ?? pipe, PipeDirection.InOut,
+        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    try
+    {
+        await s.ConnectAsync(15000);
+        return (s, new StreamReader(s, Encoding.UTF8));
+    }
+    catch
+    {
+        s.Dispose();
+        throw;
+    }
+}
+
+async Task<JsonElement> Ask(NamedPipeClientStream s, StreamReader r, string json, CancellationToken cancellationToken = default)
+{
+    using CancellationTokenSource? timeout = cancellationToken.CanBeCanceled ? null : new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    CancellationToken token = timeout?.Token ?? cancellationToken;
+    await s.WriteAsync(Encoding.UTF8.GetBytes(json + "\n"), token);
+    await s.FlushAsync(token);
+    string? line = await r.ReadLineAsync(token);
+    using JsonDocument reply = JsonDocument.Parse(line ?? throw new IOException("closed"));
+    return reply.RootElement.Clone();
 }
 
 using var overall = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-overall.Token.Register(() => { Console.WriteLine("FAIL overall QA timeout"); Environment.Exit(1); });
+using CancellationTokenRegistration watchdog = overall.Token.Register(() => { Console.WriteLine("FAIL fake protocol QA timeout"); Environment.Exit(1); });
 using Process child = Start(pipe);
 try
 {
@@ -41,6 +85,9 @@ try
     Check("malformed json answered, session survives", (await Ask(c1, r1, "{not json")).GetProperty("code").GetString() == "malformed"
         && (await Ask(c1, r1, "{\"cmd\":\"status\"}")).GetProperty("ev").GetString() == "status");
     Check("unknown command rejected", (await Ask(c1, r1, "{\"cmd\":\"rm-rf\"}")).GetProperty("code").GetString() == "unknown-command");
+    JsonElement unavailable = await Ask(c1, r1, "{\"cmd\":\"engine-start\"}");
+    Check("engine lifecycle rejected in fake mode", unavailable.GetProperty("ev").GetString() == "error"
+        && unavailable.GetProperty("code").GetString() == "bad-state");
     Check("wrong protocol version rejected", (await Ask(c1, r1, "{\"cmd\":\"hello\",\"v\":99}")).GetProperty("code").GetString() == "version");
     var acl = await Ask(c1, r1, "{\"cmd\":\"acl\"}");
     string me = WindowsIdentity.GetCurrent().User!.Value;
@@ -88,5 +135,104 @@ foreach (var (ver, wgc, avail) in new[] { ("10.0.17763", false, "UnsupportedWind
     Check("clean shutdown", (await Ask(c3, r3, "{\"cmd\":\"shutdown\"}")).GetProperty("ev").GetString() == "bye" && child.WaitForExit(15000) && child.ExitCode == 0, $"exit {(child.HasExited ? child.ExitCode : -1)}");
 }
 catch (Exception ex) { Check("no unexpected exception", false, ex.GetType().Name + ": " + ex.Message); if (!child.HasExited) child.Kill(); }
+watchdog.Dispose();
+
+if (!Directory.Exists(runtimeDirectory))
+{
+    Console.WriteLine("NOT RUN real libobs version and startup (no OBS runtime directory)");
+    Console.WriteLine("NOT RUN real libobs idempotent start and stop/restart cycles");
+    Console.WriteLine("NOT RUN real libobs cleanup on disconnect and shutdown");
+}
+else
+{
+    await CheckObsLifecycle(runtimeDirectory!);
+}
+
 Console.WriteLine(failures == 0 ? "ENGINE HOST QA OK" : $"ENGINE HOST QA FAILED ({failures})");
 return failures == 0 ? 0 : 1;
+
+async Task CheckObsLifecycle(string directory)
+{
+    string name = pipe + "-obs";
+    using Process obs = Start(name, directory);
+    Task<string> stdout = obs.StandardOutput.ReadToEndAsync();
+    Task<string> stderr = obs.StandardError.ReadToEndAsync();
+    int previousFailures = failures;
+
+    async Task<JsonElement> ReadObsCaps(NamedPipeClientStream client, StreamReader reader)
+    {
+        JsonElement reply = await Ask(client, reader, "{\"cmd\":\"caps\"}");
+        return reply.GetProperty("caps").GetProperty("obs");
+    }
+
+    async Task<bool> SetRunning(NamedPipeClientStream client, StreamReader reader, string command)
+    {
+        JsonElement reply = await Ask(client, reader, JsonSerializer.Serialize(new { cmd = command }));
+        if (reply.GetProperty("ev").GetString() == command) return true;
+        Console.WriteLine(reply.GetRawText());
+        return false;
+    }
+
+    try
+    {
+        (NamedPipeClientStream first, StreamReader firstReader) = await Connect(name);
+        using (first)
+        using (firstReader)
+        {
+            JsonElement caps = await ReadObsCaps(first, firstReader);
+            string? version = caps.GetProperty("version").GetString();
+            Check("real libobs version starts with 32.2.2", version?.StartsWith("32.2.2", StringComparison.Ordinal) == true, caps.GetRawText());
+            Check("real libobs loaded and started at host startup", IsRunning(caps));
+
+            for (int cycle = 1; cycle <= 3; cycle++)
+            {
+                bool stopped = await SetRunning(first, firstReader, "engine-stop");
+                bool stoppedAgain = await SetRunning(first, firstReader, "engine-stop");
+                JsonElement stoppedCaps = await ReadObsCaps(first, firstReader);
+                Check($"real libobs cycle {cycle} stopped and unloaded", stopped && stoppedAgain && IsStopped(stoppedCaps), stoppedCaps.GetRawText());
+
+                bool started = await SetRunning(first, firstReader, "engine-start");
+                bool startedAgain = await SetRunning(first, firstReader, "engine-start");
+                JsonElement runningCaps = await ReadObsCaps(first, firstReader);
+                Check($"real libobs cycle {cycle} restarted and repeated start succeeded", started && startedAgain && IsRunning(runningCaps), runningCaps.GetRawText());
+            }
+        }
+
+        (NamedPipeClientStream second, StreamReader secondReader) = await Connect(name);
+        using (second)
+        using (secondReader)
+        {
+            JsonElement caps = await ReadObsCaps(second, secondReader);
+            Check("real libobs stopped and unloaded after client vanished", IsStopped(caps), caps.GetRawText());
+            bool started = await SetRunning(second, secondReader, "engine-start");
+            Check("real libobs active before shutdown", started && IsRunning(await ReadObsCaps(second, secondReader)));
+
+            using CancellationTokenSource shutdownTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            JsonElement bye = await Ask(second, secondReader, "{\"cmd\":\"shutdown\"}", shutdownTimeout.Token);
+            Check("real libobs shutdown acknowledged", bye.GetProperty("ev").GetString() == "bye");
+            await obs.WaitForExitAsync(shutdownTimeout.Token);
+            Check("real libobs shutdown exited 0 within 15 s with no leftover host", obs.HasExited && obs.ExitCode == 0, $"exit {obs.ExitCode}");
+        }
+    }
+    catch (Exception ex)
+    {
+        Check("real libobs lifecycle completed", false, $"{ex.GetType().Name}: {ex.Message}");
+    }
+    finally
+    {
+        if (!obs.HasExited)
+        {
+            obs.Kill(entireProcessTree: true);
+            Check("real libobs host required forced cleanup", false);
+            obs.WaitForExit(5000);
+        }
+        if (failures != previousFailures)
+        {
+            Console.WriteLine(await stdout.WaitAsync(TimeSpan.FromSeconds(5)));
+            Console.WriteLine(await stderr.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+    }
+}
+
+static bool IsRunning(JsonElement caps) => caps.GetProperty("loaded").GetBoolean() && caps.GetProperty("started").GetBoolean();
+static bool IsStopped(JsonElement caps) => !caps.GetProperty("loaded").GetBoolean() && !caps.GetProperty("started").GetBoolean();
