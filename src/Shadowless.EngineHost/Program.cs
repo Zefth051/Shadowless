@@ -46,7 +46,7 @@ public static class Program
             server = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous, 0, 0, security);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"engine host: pipe '{pipeName}' is already served ({ex.Message})");
             return 3;
