@@ -39,7 +39,7 @@ public static class Program
         try
         {
             // Explicit DACL: exactly the current user's SID. (PipeOptions.CurrentUserOnly alone grants the token OWNER, which is the
-            // Administrators group for an elevated user: CI showed S-1-5-32-544.) No Everyone/Users/Anonymous/network ACEs.
+            // Administrators group for an elevated user: CI showed S-1-5-32-544.) No no ACE for Everyone, the Users group, Anonymous or network principals.
             var security = new PipeSecurity();
             security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User!,
                 PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance, AccessControlType.Allow));

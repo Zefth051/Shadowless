@@ -46,7 +46,7 @@ try
     string me = WindowsIdentity.GetCurrent().User!.Value;
     var sids = acl.GetProperty("entries").EnumerateArray().Select(e => (sid: e.GetProperty("sid").GetString()!, type: e.GetProperty("type").GetString()!)).ToList();
     string[] broad = { "S-1-1-0", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-544", "S-1-5-7" };   // Everyone, Authenticated Users, Users, Administrators, Anonymous
-    Check("pipe DACL is exactly the current user (no Everyone/Users/Administrators/Anonymous)", sids.Count == 1 && sids[0].sid == me && sids[0].type == "Allow" && sids.All(x => !broad.Contains(x.sid)), string.Join(",", sids.Select(x => x.type + ":" + x.sid)));
+    Check("pipe DACL is exactly the current user (no broad principals)", sids.Count == 1 && sids[0].sid == me && sids[0].type == "Allow" && sids.All(x => !broad.Contains(x.sid)), string.Join(",", sids.Select(x => x.type + ":" + x.sid)));
     c1.Dispose();   // client vanishes without goodbye
     var (c2, r2) = await Connect();
     var hello2 = await Ask(c2, r2, "{\"cmd\":\"hello\",\"v\":1}");
