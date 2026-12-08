@@ -200,10 +200,13 @@ jobs:
       - name: "[compile] engine host"
         shell: pwsh
         run: dotnet build src/Shadowless.EngineHost -c Release
+      - name: Stage the pinned OBS runtime for the real-libobs lifecycle QA (stays in the runner)
+        shell: pwsh
+        run: ./tools/ci/Stage-ObsRuntime.ps1
       - name: "[ran] Rust Core <-> C# host IPC against a fake child (tests live with the host; see WINHOST_EXTRACTION.md step 3-4)"
         shell: pwsh
         run: |
-          if (Test-Path tools/EngineHostQa) { dotnet run --project tools/EngineHostQa -c Release; if ($LASTEXITCODE) { throw "engine host QA failed" } }
+          if (Test-Path tools/EngineHostQa) { dotnet run --project tools/EngineHostQa -c Release -- --obs-runtime $env:SHADOWLESS_OBS_RUNTIME; if ($LASTEXITCODE) { throw "engine host QA failed" } }
           else { throw "tools/EngineHostQa is required once the host exists" }
       - name: "[ran] REAL Rust Core supervisor <-> REAL C# host (spawn, hello, kill/restart, no orphans, single instance). Skips itself if the test file does not exist yet"
         shell: pwsh
