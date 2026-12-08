@@ -27,6 +27,10 @@ pub(crate) fn escape(name: &str) -> String {
 
 /// `library total=<n> next=<offset|end> <bytes>:<mtime-secs>:<escaped-name>...`
 pub fn page(dir: &Path, offset: usize) -> io::Result<String> {
+    page_with_metadata(dir, offset, false)
+}
+
+pub(crate) fn page_with_metadata(dir: &Path, offset: usize, metadata: bool) -> io::Result<String> {
     let mut clips = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -42,7 +46,17 @@ pub fn page(dir: &Path, offset: usize) -> io::Result<String> {
     let mut entries = String::new();
     let mut next = offset.min(total);
     for (secs, name, bytes) in clips.iter().skip(offset) {
-        let item = format!(" {bytes}:{secs}:{}", escape(name));
+        let mut item = format!(" {bytes}:{secs}:{}", escape(name));
+        if metadata {
+            // The game is the first path component: sending it again would double the row (frame limit on Windows).
+            let file = name.split_once('/').map_or(name.as_str(), |(_, file)| file);
+            let mode = match capture_prefix(file) {
+                "Recording_" => "recording",
+                "Replay_" => "replay",
+                _ => "clip",
+            };
+            let _ = write!(item, ":{mode}");
+        }
         if !entries.is_empty() && entries.len() + item.len() > PAGE_BUDGET {
             break;
         }
@@ -51,6 +65,13 @@ pub fn page(dir: &Path, offset: usize) -> io::Result<String> {
     }
     let next = if next >= total { "end".into() } else { next.to_string() };
     Ok(format!("library total={total} next={next}{entries}"))
+}
+
+pub(crate) fn capture_prefix(file: &str) -> &'static str {
+    ["Recording_", "Replay_"]
+        .into_iter()
+        .find(|prefix| file.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix)))
+        .unwrap_or("")
 }
 
 fn add_folder(clips: &mut Vec<(u64, String, u64)>, entry: &DirEntry, meta: &Metadata) {
@@ -134,11 +155,14 @@ fn valid_clip_name(name: &str) -> bool {
 }
 
 fn valid_platform_name(name: &str) -> bool {
-    !cfg!(windows) || name.split('/').all(|part| !part.contains(':') && !part.ends_with(['.', ' ']))
+    !cfg!(windows) || name.split('/').all(|part| {
+        !part.contains(|c: char| c < '\u{20}' || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            && !part.ends_with(['.', ' '])
+            && !crate::game_folders::is_reserved_device(part)
+    })
 }
 
-/// Resolve a decoded clip name under a canonical clips root.
-pub(crate) fn resolve_clip(root: &Path, name: &str) -> io::Result<PathBuf> {
+fn checked_clip_path(root: &Path, name: &str) -> io::Result<PathBuf> {
     if !valid_clip_name(name) || !valid_platform_name(name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid clip name"));
     }
@@ -148,7 +172,12 @@ pub(crate) fn resolve_clip(root: &Path, name: &str) -> io::Result<PathBuf> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid clip folder"));
         }
     }
-    let path = root.join(name);
+    Ok(root.join(name))
+}
+
+/// Resolve a decoded clip name under a canonical clips root.
+pub(crate) fn resolve_clip(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let path = checked_clip_path(root, name)?;
     let meta = fs::symlink_metadata(&path)?;
     if !meta.is_file() || is_link(&meta) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Source must be a clip file"));
@@ -158,6 +187,25 @@ pub(crate) fn resolve_clip(root: &Path, name: &str) -> io::Result<PathBuf> {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Clip path leaves the clips directory"));
     }
     Ok(path)
+}
+
+/// Check a recovery target before settling its journal. A missing folder may be
+/// recreated by Restore, but there is no journal there to settle.
+pub(crate) fn recovery_journal_target(root: &Path, original: &Path) -> io::Result<Option<PathBuf>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid recovery clip path");
+    let relative = original.strip_prefix(root).map_err(|_| invalid())?;
+    let parts: Option<Vec<_>> = relative.iter().map(|part| part.to_str()).collect();
+    let name = parts.ok_or_else(invalid)?.join("/");
+    let path = match checked_clip_path(root, &name) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match path.symlink_metadata() {
+        Ok(_) => resolve_clip(root, &name).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(path)),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -182,7 +230,7 @@ mod tests {
         }
         let mut offset = 0;
         loop {
-            let reply = page(dir, offset).unwrap();
+            let reply = page_with_metadata(dir, offset, true).unwrap();
             assert!(reply.len() < 4000);
             let mut fields = reply.split(' ');
             assert_eq!(fields.next(), Some("library"));
@@ -190,10 +238,12 @@ mod tests {
             let next = fields.next().unwrap().strip_prefix("next=").unwrap();
             for entry in fields {
                 let (bytes, rest) = entry.split_once(':').unwrap();
-                let (mtime, name) = rest.split_once(':').unwrap();
+                let (mtime, rest) = rest.split_once(':').unwrap();
+                let name = rest.strip_suffix(":clip").unwrap();
                 assert_eq!(bytes, "1");
                 assert!(mtime.parse::<u64>().is_ok());
-                assert!(expected.remove(&unescape(name).unwrap()), "{entry}");
+                let name = unescape(name).unwrap();
+                assert!(expected.remove(&name), "{entry}");
             }
             if next == "end" {
                 assert!(offset > 0);
@@ -222,6 +272,17 @@ mod tests {
             assert!(unescape(name).is_none(), "{name:?}");
             assert!(unescape(&escape(name)).is_none(), "{name:?}");
             assert!(resolve_clip(&root, name).is_err(), "{name:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_windows_device_and_stream_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in ["CON.mp4", "LPT²/clip.mp4", "Game/NUL .mp4", "Game/clip.mp4:stream", "Game./clip.mp4"] {
+            assert!(unescape(&escape(name)).is_none(), "{name}");
+            assert_eq!(resolve_clip(&root, name).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{name}");
         }
     }
 
@@ -396,7 +457,7 @@ fn local_timestamp() -> String {
 
 /// Inverse of the `%XX` escaping used in `library` replies.
 pub fn unescape(text: &str) -> Option<String> {
-    decode_token(text).filter(|name| valid_clip_name(name))
+    decode_token(text).filter(|name| valid_clip_name(name) && valid_platform_name(name))
 }
 
 pub(crate) fn decode_token(text: &str) -> Option<String> {

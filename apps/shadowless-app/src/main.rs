@@ -201,7 +201,9 @@ fn apply_update(window: &MainWindow, update: Update) {
             });
         }
         Update::Editor(update) => match update {
-            EditorUpdate::Probed { duration_ms, audio, video } => {
+            EditorUpdate::Probed { generation, duration_ms, audio, video } => {
+                if CLIP_GENERATION.with(|g| g.get()) != generation { return; }
+                window.set_editor_detail_span(0.0);
                 window.set_editor_video_info(video.into());
                 window.set_editor_duration_ms(i32::try_from(duration_ms).unwrap_or(i32::MAX));
                 window.set_editor_start_ms(0.0);
@@ -216,7 +218,8 @@ fn apply_update(window: &MainWindow, update: Update) {
                 )));
                 window.set_editor_status("".into());
             }
-            EditorUpdate::Thumb { index, path } => {
+            EditorUpdate::Thumb { generation, index, path } => {
+                if CLIP_GENERATION.with(|g| g.get()) != generation { return; }
                 if let Ok(image) = slint::Image::load_from_path(&path) {
                     if let Some(model) = window.get_editor_thumbs().as_any().downcast_ref::<VecModel<slint::Image>>() {
                         if index < model.row_count() {
@@ -225,14 +228,15 @@ fn apply_update(window: &MainWindow, update: Update) {
                     }
                 }
             }
-            EditorUpdate::DetailStart { generation, from_ms, to_ms, count } => {
+            EditorUpdate::DetailStart { clip, generation, from_ms, to_ms, count } => {
+                if CLIP_GENERATION.with(|g| g.get()) != clip { return; }
                 DETAIL_GENERATION.with(|g| g.set(generation));
                 window.set_editor_detail_from(from_ms as f32);
                 window.set_editor_detail_span((to_ms.saturating_sub(from_ms)) as f32);
                 window.set_editor_detail_thumbs(ModelRc::new(VecModel::from(vec![slint::Image::default(); count])));
             }
-            EditorUpdate::Detail { generation, index, path } => {
-                if DETAIL_GENERATION.with(|g| g.get()) == generation {
+            EditorUpdate::Detail { clip, generation, index, path } => {
+                if DETAIL_GENERATION.with(|g| g.get()) == generation && CLIP_GENERATION.with(|g| g.get()) == clip {
                     if let Ok(image) = slint::Image::load_from_path(&path) {
                         if let Some(model) = window.get_editor_detail_thumbs().as_any().downcast_ref::<VecModel<slint::Image>>() {
                             if index < model.row_count() {
@@ -242,7 +246,8 @@ fn apply_update(window: &MainWindow, update: Update) {
                     }
                 }
             }
-            EditorUpdate::Wave { pos, path } => {
+            EditorUpdate::Wave { generation, pos, path } => {
+                if CLIP_GENERATION.with(|g| g.get()) != generation { return; }
                 if let Ok(image) = slint::Image::load_from_path(&path) {
                     if let Some(model) = window.get_editor_tracks().as_any().downcast_ref::<VecModel<TrackRow>>() {
                         if let Some(mut row) = model.row_data(pos) {
@@ -252,7 +257,9 @@ fn apply_update(window: &MainWindow, update: Update) {
                     }
                 }
             }
-            EditorUpdate::Markers(rows) => editor_markers::set_from_core(&window, rows),
+            EditorUpdate::Markers { generation, rows } => {
+                if CLIP_GENERATION.with(|g| g.get()) == generation { editor_markers::set_from_core(&window, rows) }
+            }
             EditorUpdate::Progress(pct) => {
                 window.set_editor_busy(true);
                 window.set_editor_progress(i32::from(pct));
@@ -500,8 +507,7 @@ fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
 fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     staging::set_actions(actions.clone());
     let setting_actions = actions.clone();
-    let (probe_actions, trim_actions, cancel_actions, merge_actions) =
-        (actions.clone(), actions.clone(), actions.clone(), actions.clone());
+    let (trim_actions, cancel_actions, merge_actions) = (actions.clone(), actions.clone(), actions.clone());
     let delete_actions = actions.clone();
     let shared = actions.clone();
     let weak = window.as_weak();
@@ -524,6 +530,8 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     let weak = window.as_weak();
     window.on_open_editor(move |name| {
         if let Some(window) = weak.upgrade() {
+            let req = CLIP_GENERATION.with(|g| { g.set(g.get() + 1); g.get() });
+            window.set_editor_detail_span(0.0);
             window.set_editor_name(name.clone());
             window.set_editor_duration_ms(0);
             window.set_editor_progress(0);
@@ -535,16 +543,35 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             window.set_page("editor".into());
             window.set_current_name(name.clone());
             window.invoke_open_clip(name.clone());
-            if !window.get_action_pending() && window.get_connection() == "Connected" {
-                send_command(&window, &probe_actions, Command::Probe(name.to_string()));
+            // Probe now, or as soon as the worker is free (always through the CURRENT session's sender, which a
+            // reconnect replaces): a busy worker must not leave the editor showing the previous clip's data.
+            let try_probe = move |window: &MainWindow, name: &slint::SharedString| -> bool {
+                if window.get_connection() != "Connected" { return false; }
+                if window.get_action_pending() { return false; }
+                let Some(actions) = staging::current_actions() else { return false };
+                actions.try_send(Command::Probe { name: name.to_string(), req }).is_ok_and(|()| { window.set_action_pending(true); true })
+            };
+            if !try_probe(&window, &name) {
+                let weak = window.as_weak();
+                let name = name.clone();
+                PROBE_RETRY.with(|t| t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(100), move || {
+                    let Some(window) = weak.upgrade() else { return };
+                    // Stop when the selection changed (a newer open owns the retry) or the editor was left.
+                    if CLIP_GENERATION.with(|g| g.get()) != req || window.get_page() != "editor" || try_probe(&window, &name) {
+                        PROBE_RETRY.with(|t| t.stop());
+                    }
+                }));
+            } else {
+                PROBE_RETRY.with(|t| t.stop());
             }
         }
     });
     let weak = window.as_weak();
-    window.on_filter_changed(move |text, mode| {
+    window.on_filter_changed(move |text, mode, game| {
         if let Some(window) = weak.upgrade() {
             window.set_library_filter(text);
             window.set_library_mode(mode);
+            window.set_library_game(game);
             apply_clip_filter(&window);
         }
     });
@@ -567,7 +594,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             let tiles = (window.window().size().width as f32 / 100.0).ceil().clamp(6.0, 24.0) as usize;
             // Best effort: when the worker is busy the next settled view asks again; no error toast for pictures.
             let command = Command::DetailThumbs {
-                name: name.to_string(), from_ms: start.max(0.0) as u64, to_ms: (start + span).max(0.0) as u64, count: tiles,
+                name: name.to_string(), req: CLIP_GENERATION.with(|g| g.get()), from_ms: start.max(0.0) as u64, to_ms: (start + span).max(0.0) as u64, count: tiles,
             };
             if actions.try_send(command).is_ok() {
                 window.set_action_pending(true);
@@ -803,6 +830,8 @@ fn send_command(window: &MainWindow, actions: &SyncSender<Command>, command: Com
 }
 
 thread_local! {
+    static PROBE_RETRY: slint::Timer = slint::Timer::default();
+    static CLIP_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static DETAIL_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static ALL_CLIPS: std::cell::RefCell<Vec<Clip>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -811,9 +840,24 @@ thread_local! {
 fn apply_clip_filter(window: &MainWindow) {
     let text = window.get_library_filter().to_lowercase();
     let mode = window.get_library_mode();
+    // Game choices come from the clips themselves (folder names Core reported): All, each game, then Unknown for clips outside a folder.
+    let mut games: Vec<String> = ALL_CLIPS.with(|all| all.borrow().iter().map(|c| c.game.to_string()).filter(|g| !g.is_empty()).collect());
+    games.sort_unstable();
+    games.dedup();
+    let has_unknown = ALL_CLIPS.with(|all| all.borrow().iter().any(|c| c.game.is_empty()));
+    let mut names = vec![localize(window, "All games").to_string()];
+    names.extend(games.iter().cloned());
+    if has_unknown && !games.is_empty() { names.push(localize(window, "Unknown game").to_string()); }
+    let wanted = usize::try_from(window.get_library_game()).unwrap_or(0);
+    let wanted = if wanted < names.len() { wanted } else { 0 };
+    if wanted != usize::try_from(window.get_library_game()).unwrap_or(0) { window.set_library_game(0); }
+    window.set_library_games(ModelRc::new(VecModel::from(names.iter().map(|n| slint::SharedString::from(n.as_str())).collect::<Vec<_>>())));
+    let unknown_index = (has_unknown && !games.is_empty()).then(|| names.len() - 1);
+    let selected_game = (wanted > 0).then(|| if Some(wanted) == unknown_index { String::new() } else { names[wanted].clone() });
     let rows: Vec<Clip> = ALL_CLIPS.with(|all| {
         all.borrow().iter()
             .filter(|c| text.is_empty() || c.name.to_lowercase().contains(&text))
+            .filter(|c| selected_game.as_ref().is_none_or(|g| c.game.as_str() == g.as_str()))
             .filter(|c| match mode { 1 => c.mode == "Recording", 2 => c.mode == "Instant Replay", _ => true })
             .cloned().collect()
     });
@@ -821,12 +865,8 @@ fn apply_clip_filter(window: &MainWindow) {
     window.set_selected_count(0);
 }
 
-fn clip_mode(name: &str) -> &'static str {
-    if name.starts_with("Recording_") { "Recording" } else if name.starts_with("Replay_") || name.starts_with("Instant") { "Instant Replay" } else { "Clip" }
-}
-
 fn clip_row(file: ClipFile) -> Clip {
-    let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+    let name = std::ffi::OsString::from(&file.name);
     let delta = match file.modified.duration_since(UNIX_EPOCH) {
         Ok(duration) => TimeDelta::from_std(duration),
         Err(err) => TimeDelta::from_std(err.duration()).map(|delta| -delta),
@@ -843,7 +883,8 @@ fn clip_row(file: ClipFile) -> Clip {
         size: format!("{} B", file.bytes).into(),
         modified: modified.into(),
         selected: false,
-        mode: clip_mode(&name.to_string_lossy()).into(),
+        mode: file.mode.into(),
+        game: file.game.as_str().into(),
     }
 }
 

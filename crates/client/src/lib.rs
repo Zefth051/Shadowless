@@ -66,9 +66,20 @@ pub struct Capabilities {
 /// A clip in Core's library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryClip {
+    /// Path relative to the clips root, using `/` for game folders.
     pub name: String,
     pub bytes: u64,
     pub modified_secs: u64,
+    /// Folder name, or an empty string for a flat clip.
+    pub game: String,
+    pub mode: LibraryMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryMode {
+    Recording,
+    InstantReplay,
+    Clip,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -350,30 +361,7 @@ impl Client {
     /// One page of Core's clip library (newest first). `next` is the offset of the next
     /// page, or `None` after the last one.
     pub fn library_page(&mut self, offset: usize) -> io::Result<LibraryPage> {
-        let reply = self.request(&format!("library {offset}"))?;
-        check_error(&reply)?;
-        let invalid = || io::Error::new(ErrorKind::InvalidData, "Invalid Core library reply");
-        let mut fields = reply.split(' ');
-        if fields.next() != Some("library") {
-            return Err(invalid());
-        }
-        let total = fields.next().and_then(|f| f.strip_prefix("total=")?.parse().ok()).ok_or_else(invalid)?;
-        let next = match fields.next().and_then(|f| f.strip_prefix("next=")).ok_or_else(invalid)? {
-            "end" => None,
-            n => Some(n.parse().map_err(|_| invalid())?),
-        };
-        let mut clips = Vec::new();
-        for item in fields.filter(|f| !f.is_empty()) {
-            let mut parts = item.splitn(3, ':');
-            let (bytes, secs, name) = (parts.next(), parts.next(), parts.next());
-            let (Some(bytes), Some(secs), Some(name)) = (bytes, secs, name) else { return Err(invalid()) };
-            clips.push(LibraryClip {
-                bytes: bytes.parse().map_err(|_| invalid())?,
-                modified_secs: secs.parse().map_err(|_| invalid())?,
-                name: unescape(name).ok_or_else(invalid)?,
-            });
-        }
-        Ok(LibraryPage { total, next, clips })
+        request_library_page(offset, |command| self.request(command))
     }
 
     /// Move a clip from Core's library to the Trash. `name` is a file name from `library_page`.
@@ -727,6 +715,70 @@ fn expect_ok(reply: String) -> io::Result<()> {
     }
 }
 
+fn request_library_page(offset: usize, mut request: impl FnMut(&str) -> io::Result<String>) -> io::Result<LibraryPage> {
+    let command = format!("library-games {offset}");
+    let mut reply = request(&command)?;
+    if reply == format!("err Unsupported({:?})", format!("unknown command {command}")) {
+        reply = request(&format!("library {offset}"))?;
+    }
+    parse_library_page(&reply)
+}
+
+fn parse_library_page(reply: &str) -> io::Result<LibraryPage> {
+    check_error(reply)?;
+    let invalid = || io::Error::new(ErrorKind::InvalidData, "Invalid Core library reply");
+    let mut fields = reply.split(' ');
+    if fields.next() != Some("library") {
+        return Err(invalid());
+    }
+    let total = fields.next().and_then(|f| f.strip_prefix("total=")?.parse().ok()).ok_or_else(invalid)?;
+    let next = match fields.next().and_then(|f| f.strip_prefix("next=")).ok_or_else(invalid)? {
+        "end" => None,
+        n => Some(n.parse().map_err(|_| invalid())?),
+    };
+    let mut clips = Vec::new();
+    for item in fields.filter(|f| !f.is_empty()) {
+        let mut parts = item.split(':');
+        let bytes = parts.next().and_then(|part| part.parse().ok()).ok_or_else(invalid)?;
+        let modified_secs = parts.next().and_then(|part| part.parse().ok()).ok_or_else(invalid)?;
+        let name = parts.next().and_then(unescape).ok_or_else(invalid)?;
+        let (game, mode) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(mode), game, None) => {
+                let mode = match mode {
+                    "recording" => LibraryMode::Recording,
+                    "replay" => LibraryMode::InstantReplay,
+                    "clip" => LibraryMode::Clip,
+                    _ => return Err(invalid()),
+                };
+                // The game is the first component of the relative path; an explicit field (older Core) must agree.
+                let derived = name.split_once('/').map_or("", |(game, _)| game).to_owned();
+                let game = match game {
+                    Some(game) => unescape(game).ok_or_else(invalid)?,
+                    None => derived,
+                };
+                (game, mode)
+            }
+            (None, None, None) => {
+                let (game, file) = name.split_once('/').unwrap_or(("", &name));
+                let starts_with = |prefix: &str| {
+                    file.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                };
+                let mode = if starts_with("Recording_") {
+                    LibraryMode::Recording
+                } else if starts_with("Replay_") {
+                    LibraryMode::InstantReplay
+                } else {
+                    LibraryMode::Clip
+                };
+                (game.to_owned(), mode)
+            }
+            _ => return Err(invalid()),
+        };
+        clips.push(LibraryClip { name, bytes, modified_secs, game, mode });
+    }
+    Ok(LibraryPage { total, next, clips })
+}
+
 fn check_error(reply: &str) -> io::Result<()> {
     match reply.strip_prefix("err ") {
         Some(error) => Err(match recovery::space_error(error) {
@@ -761,6 +813,47 @@ fn read_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<bool
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn library_page_falls_back_to_the_same_offset_on_an_older_core() {
+        let mut commands = Vec::new();
+        let page = request_library_page(4, |command| {
+            commands.push(command.to_owned());
+            Ok(match command {
+                "library-games 4" => r#"err Unsupported("unknown command library-games 4")"#,
+                "library 4" => "library total=5 next=end 8:42:Arcade%2FReplay_x.mp4",
+                _ => panic!("Unexpected command {command}"),
+            }.to_owned())
+        }).unwrap();
+        assert_eq!(commands, ["library-games 4", "library 4"]);
+        assert_eq!((page.total, page.next), (5, None));
+        assert_eq!(page.clips[0].game, "Arcade");
+        assert_eq!(page.clips[0].mode, LibraryMode::InstantReplay);
+    }
+
+    #[test]
+    fn library_payloads_decode_with_or_without_metadata() {
+        let legacy = "library total=3 next=2 12:3:Replay_flat.mp4 24:5:%E6%98%9F%20%25%2FrEcOrDiNg_x.mp4";
+        let extended = "library total=3 next=2 12:3:Replay_flat.mp4:replay: 24:5:%E6%98%9F%20%25%2FrEcOrDiNg_x.mp4:recording:%E6%98%9F%20%25";
+        let page = parse_library_page(legacy).unwrap();
+        assert_eq!(page, parse_library_page(extended).unwrap());
+        assert_eq!((page.total, page.next), (3, Some(2)));
+        assert_eq!(page.clips[0].name, "Replay_flat.mp4");
+        assert_eq!(page.clips[0].mode, LibraryMode::InstantReplay);
+        assert!(page.clips[0].game.is_empty());
+        assert_eq!(page.clips[1].name, "星 %/rEcOrDiNg_x.mp4");
+        assert_eq!(page.clips[1].game, "星 %");
+        assert_eq!(page.clips[1].mode, LibraryMode::Recording);
+        assert_eq!(
+            parse_library_page("library total=1 next=end 1:2:Recording_Game%2FInstant.mp4").unwrap().clips[0].mode,
+            LibraryMode::Clip,
+        );
+        // `:clip` without a game is the compact form now; unknown modes and bad escapes stay invalid.
+        assert_eq!(parse_library_page("library total=1 next=end 1:2:odd.mp4:clip").unwrap().clips[0].game, "");
+        for row in ["1:2:odd.mp4:future:", "1:2:odd.mp4:clip:%GG", "1:2:odd.mp4:future"] {
+            assert!(parse_library_page(&format!("library total=1 next=end {row}")).is_err());
+        }
+    }
 
     #[test]
     fn framing_preserves_buffered_events_and_limits_reads() {

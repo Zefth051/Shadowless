@@ -176,6 +176,7 @@ pub(super) struct Core {
     marked_recordings: Arc<Mutex<HashSet<std::path::PathBuf>>>,
     recovery_session: shadowless_media::recovery::RecoverySession,
     recovery_roots: HashSet<std::path::PathBuf>,
+    filing_blockers: usize,
     overlay: Overlay,
     published: u64,
 }
@@ -228,6 +229,7 @@ impl Core {
                 marked_recordings: Arc::default(),
                 recovery_session: Default::default(),
                 recovery_roots: HashSet::new(),
+                filing_blockers: 0,
                 overlay: Overlay::default(),
                 published: 0,
             },
@@ -268,12 +270,22 @@ impl Core {
 
     /// With `game_folders` on, moves a just-saved clip into `<clips>/<game>/`; any failure keeps the clip where it is.
     fn file_clip(&self, path: std::path::PathBuf) -> std::path::PathBuf {
-        if self.settings.game_folders != Some(true) {
+        if self.settings.game_folders != Some(true) || self.filing_blockers != 0 {
             return path;
         }
         let (Some(detect), Some(clips)) = (&self.game_detector, &self.clips_dir) else { return path };
         let Some(game) = detect() else { return path };
-        match crate::game_folders::file_into_game_folder(clips, &path, &game) {
+        let result = (|| -> Result<_, shadowless_media::MediaError> {
+            let history = self.recovery_config().open(clips)?.list()?;
+            Ok(crate::game_folders::file_into_game_folder(clips, &path, &game, |candidate| {
+                history.iter().any(|entry| {
+                    // Case-insensitive everywhere: a case-insensitive volume (Windows, macOS-like Linux mounts) must not hand a new
+                    // save the name an older recovery version is bound to. Over-matching only skips a free name.
+                    entry.original_path.to_string_lossy().to_lowercase() == candidate.to_string_lossy().to_lowercase()
+                })
+            })?)
+        })();
+        match result {
             Ok(moved) => moved,
             Err(err) => {
                 eprintln!("Shadowless: could not file the clip under its game folder: {err}");
@@ -432,6 +444,9 @@ impl Core {
                     &format!("event chapters-failed {}", reason.replace(['\r', '\n'], " ")),
                 ),
                 Message::MediaFinished { kind, result, recovery_changed, library_changed } => {
+                    if matches!(kind, media::Kind::Trim | media::Kind::Recovery) {
+                        self.filing_blockers -= 1;
+                    }
                     let id = self.finish_media(kind, result, recovery_changed, library_changed);
                     while !self.media.pending(id) {
                         let Some(line) = self
@@ -485,7 +500,16 @@ impl Core {
     }
 
     fn control_input(&mut self, id: ClientId, line: &str) {
-        if self.capture_input(id, line) || self.audio_input(id, line) || self.media_input(id, line) || self.recovery_input(id, line) {
+        if self.capture_input(id, line) || self.audio_input(id, line) {
+            return;
+        }
+        if self.media_input(id, line) || self.recovery_input(id, line) {
+            // Keep paths still while an editor worker can create or consume a version.
+            if matches!(line.split_ascii_whitespace().next(), Some("trim" | "export" | "merge" | "recovery"))
+                && self.media.pending(id)
+            {
+                self.filing_blockers += 1;
+            }
             return;
         }
         let reply = match line {
@@ -549,10 +573,11 @@ impl Core {
                     c.per_app_audio, c.dynamic_audio_tracks, c.game_capture
                 )
             }),
-            other if other == "library" || other.starts_with("library ") => {
-                let offset = other[7.min(other.len())..].trim().parse().unwrap_or(0);
+            other if matches!(other.split(' ').next(), Some("library" | "library-games")) => {
+                let (command, args) = other.split_once(' ').unwrap_or((other, ""));
+                let offset = args.trim().parse().unwrap_or(0);
                 match &self.clips_dir {
-                    Some(dir) => crate::library::page(dir, offset)
+                    Some(dir) => crate::library::page_with_metadata(dir, offset, command == "library-games")
                         .map_err(|e| contracts::BackendError::Transient(e.to_string())),
                     None => Err(contracts::BackendError::Unsupported),
                 }

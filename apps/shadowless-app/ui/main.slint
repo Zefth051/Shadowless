@@ -21,9 +21,11 @@ export component MainWindow inherits Window {
     in-out property <bool> editor-fullscreen: false;
     full-screen: root.editor-fullscreen && root.page == "editor";
     callback step-clip(int);
-    callback filter-changed(string, int);
+    callback filter-changed(string, int, int);
     in-out property <string> library-filter;
     in-out property <int> library-mode: 0;
+    in-out property <int> library-game: 0;
+    in-out property <[string]> library-games: ["All games"];
     preferred-width: 1100px;
     preferred-height: 700px;
     min-width: 760px;
@@ -221,7 +223,9 @@ export component MainWindow inherits Window {
     if page == "library" : LibraryPage {
         filter-text <=> root.library-filter;
         mode-filter <=> root.library-mode;
-        filter-changed(t, m) => { root.filter-changed(t, m); }
+        game-filter <=> root.library-game;
+        game-names: root.library-games;
+        filter-changed(t, m, g) => { root.filter-changed(t, m, g); }
         width: parent.width;
         height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
         actions-enabled: root.actions-enabled;

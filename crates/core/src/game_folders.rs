@@ -20,33 +20,39 @@ pub fn folder_name(game: &str) -> Option<String> {
         name.pop();
     }
     let name = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
-    let stem = name.split('.').next()?.trim_end().to_ascii_uppercase();
-    let device_port = stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"));
-    if name.is_empty()
-        || matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        )
-        || matches!(
-            device_port,
-            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-        )
-    {
+    if name.is_empty() || is_reserved_device(name) {
         return None;
     }
     Some(name.to_owned())
 }
 
-/// Move a regular file from the clips root into its game folder without replacing another clip.
-pub fn file_into_game_folder(clips: &Path, saved: &Path, game: &str) -> io::Result<PathBuf> {
+pub(crate) fn is_reserved_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device_port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || matches!(
+        device_port,
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
+}
+
+/// File a new clip without replacing another clip or changing a path with recovery history.
+pub fn file_into_game_folder(
+    clips: &Path,
+    saved: &Path,
+    game: &str,
+    has_history: impl Fn(&Path) -> bool,
+) -> io::Result<PathBuf> {
     let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
     let folder = folder_name(game).ok_or_else(|| invalid("Invalid game folder name"))?;
     let source = saved
         .file_name()
         .ok_or_else(|| invalid("Missing clip filename"))?;
-    if cfg!(windows) && source.to_string_lossy().contains(':') {
+    if cfg!(windows) && (source.to_string_lossy().contains(':') || is_reserved_device(&source.to_string_lossy())) {
         return Err(invalid("Invalid clip filename"));
     }
     let parent = saved
@@ -68,6 +74,9 @@ pub fn file_into_game_folder(clips: &Path, saved: &Path, game: &str) -> io::Resu
     if !meta.is_file() || crate::library::is_link(&meta) {
         return Err(invalid("Saved clip must be a regular file"));
     }
+    if has_history(&fs::canonicalize(root.join(source))?) {
+        return Ok(saved.to_owned());
+    }
 
     let sidecar = shadowless_media::marker_sidecar_path(Path::new(source));
     let has_markers = match fs::symlink_metadata(root.join(&sidecar)) {
@@ -77,29 +86,35 @@ pub fn file_into_game_folder(clips: &Path, saved: &Path, game: &str) -> io::Resu
         Err(error) => return Err(error),
     };
     let target = open_folder(&root, &folder)?;
+    let destination = root.join(&folder);
     for index in 0.. {
         let filename = if index == 0 {
             source.to_os_string()
-        } else if (if has_markers { sidecar.as_os_str() } else { source }).len() + 21 <= 255 {
-            let mut name = std::ffi::OsString::from(format!("{index}-"));
-            name.push(source);
+        } else if sidecar.as_os_str().len() + 21 <= 255 {
+            let original = Path::new(source);
+            let mut name = original.file_stem().unwrap_or(source).to_os_string();
+            name.push(format!("-{index}"));
+            if let Some(ext) = original.extension() {
+                name.push(".");
+                name.push(ext);
+            }
             name
         } else {
             // Leave space for the suffix even when the original used the full name limit.
-            let mut name = PathBuf::from(format!("clip-{index}"));
+            let prefix = crate::library::capture_prefix(&source.to_string_lossy());
+            let mut name = PathBuf::from(format!("{prefix}clip-{index}"));
             if let Some(ext) = Path::new(source).extension().filter(|ext| ext.len() <= 32) {
                 name.set_extension(ext);
             }
             name.into_os_string()
         };
         let marker_target = shadowless_media::marker_sidecar_path(Path::new(&filename));
+        let occupied = |n: &Path| destination.join(n).symlink_metadata().is_ok();
+        // A journal or historical version can still exist after its clip disappears.
+        if occupied(Path::new(&filename)) || occupied(&marker_target) || has_history(&destination.join(&filename)) {
+            continue;
+        }
         if has_markers {
-            // Never let a journal sit beside a DIFFERENT existing clip, even briefly: startup recovery would
-            // embed these markers into it. Pick a name where both the clip and its journal are free.
-            let occupied = |n: &Path| clips.join(&folder).join(n).symlink_metadata().is_ok();
-            if occupied(Path::new(&filename)) || occupied(&marker_target) {
-                continue;
-            }
             match target.move_file(sidecar.as_os_str(), marker_target.as_os_str()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -324,7 +339,7 @@ mod tests {
         let first = clips.join("Arcade/clip.mp4");
         fs::write(&source, b"first").unwrap();
         assert_eq!(
-            file_into_game_folder(&clips, &source, "Arcade").unwrap(),
+            file_into_game_folder(&clips, &source, "Arcade", |_| false).unwrap(),
             first
         );
         assert!(!source.exists());
@@ -346,7 +361,7 @@ mod tests {
         fs::write(&source, b"second").unwrap();
         let markers = [shadowless_media::Marker { t: 2.0, label: "boss".into() }];
         shadowless_media::write_markers(&source, &markers).unwrap();
-        let second = file_into_game_folder(&clips, &source, "Arcade").unwrap();
+        let second = file_into_game_folder(&clips, &source, "Arcade", |_| false).unwrap();
         assert_ne!(second, first);
         assert_eq!(fs::read(&first).unwrap(), b"first");
         assert_eq!(fs::read(&second).unwrap(), b"second");
@@ -356,10 +371,29 @@ mod tests {
         let outside = tmp.path().join("outside.mp4");
         fs::write(&outside, b"outside").unwrap();
         for wrong in [&first, &outside] {
-            assert!(file_into_game_folder(&clips, wrong, "Another Game").is_err());
+            assert!(file_into_game_folder(&clips, wrong, "Another Game", |_| false).is_err());
             assert!(wrong.exists());
         }
         assert!(!clips.join("Another Game").exists());
+    }
+
+    #[test]
+    fn filing_avoids_orphan_journals_and_paths_reserved_by_recovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let game = root.join("Arcade");
+        fs::create_dir(&game).unwrap();
+        let source = root.join("Replay_same.mp4");
+        let orphan = shadowless_media::marker_sidecar_path(&game.join("Replay_same.mp4"));
+        fs::write(&orphan, b"journal").unwrap();
+        fs::write(&source, b"fresh clip").unwrap();
+        let historical = game.join("Replay_same-1.mp4");
+
+        let moved = file_into_game_folder(&root, &source, "Arcade", |candidate| candidate == historical).unwrap();
+        assert_eq!(moved, game.join("Replay_same-2.mp4"));
+        assert!(!historical.exists());
+        assert_eq!(fs::read(orphan).unwrap(), b"journal");
+        assert_eq!(fs::read(moved).unwrap(), b"fresh clip");
     }
 
     #[cfg(unix)]
@@ -374,12 +408,12 @@ mod tests {
         fs::write(&outside, b"outside").unwrap();
         let source = clips.join("clip.mp4");
         symlink(&outside, &source).unwrap();
-        assert!(file_into_game_folder(&clips, &source, "Arcade").is_err());
+        assert!(file_into_game_folder(&clips, &source, "Arcade", |_| false).is_err());
         assert!(!clips.join("Arcade").exists());
         fs::remove_file(&source).unwrap();
         fs::write(&source, b"clip").unwrap();
         symlink(tmp.path(), clips.join("Arcade")).unwrap();
-        assert!(file_into_game_folder(&clips, &source, "Arcade").is_err());
+        assert!(file_into_game_folder(&clips, &source, "Arcade", |_| false).is_err());
         assert!(!tmp.path().join("clip.mp4").exists());
         assert!(source.exists());
 
@@ -387,7 +421,7 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         let occupied = folder.join("clip.mp4");
         symlink(&outside, &occupied).unwrap();
-        let moved = file_into_game_folder(&clips, &source, "Other").unwrap();
+        let moved = file_into_game_folder(&clips, &source, "Other", |_| false).unwrap();
         assert_ne!(moved, occupied);
         assert!(occupied.is_symlink());
         assert_eq!(fs::read(outside).unwrap(), b"outside");

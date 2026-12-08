@@ -19,9 +19,11 @@ export component LibraryPage inherits VerticalLayout {
     callback open-clip(string);
     callback open-editor(string);
     callback toggle-select(int);
-    callback filter-changed(string, int);
+    callback filter-changed(string, int, int);
     in-out property <string> filter-text;
     in-out property <int> mode-filter: 0;
+    in property <[string]> game-names;
+    in-out property <int> game-filter: 0;
         padding: 28px;
         spacing: 16px;
         alignment: stretch;
@@ -42,13 +44,19 @@ export component LibraryPage inherits VerticalLayout {
                 horizontal-stretch: 1;
                 text <=> root.filter-text;
                 placeholder-text: @tr("Filter by name");
-                edited => { root.filter-changed(self.text, root.mode-filter); }
+                edited => { root.filter-changed(self.text, root.mode-filter, root.game-filter); }
+            }
+            ComboBox {
+                horizontal-stretch: 0;
+                model: root.game-names;
+                current-index: root.game-filter;
+                selected => { root.game-filter = self.current-index; root.filter-changed(root.filter-text, root.mode-filter, self.current-index); }
             }
             ComboBox {
                 horizontal-stretch: 0;
                 model: [@tr("All"), @tr("Recording"), @tr("Instant Replay")];
                 current-index: root.mode-filter;
-                selected => { root.mode-filter = self.current-index; root.filter-changed(root.filter-text, self.current-index); }
+                selected => { root.mode-filter = self.current-index; root.filter-changed(root.filter-text, self.current-index, root.game-filter); }
             }
         }
         if root.editor-status != "" : Detail { text: root.editor-status; }
@@ -82,6 +90,7 @@ export component LibraryPage inherits VerticalLayout {
                             min-width: 0px;
                             horizontal-stretch: 1;
                         }
+                        Text { text: clip.game == "" ? "—" : clip.game; color: Theme.text; vertical-alignment: center; overflow: elide; max-width: 140px; }
                         Text { text: clip.mode; color: Theme.text; vertical-alignment: center; }
                         Text { text: clip.size; color: Theme.text; vertical-alignment: center; }
                         Text { text: clip.modified; color: Theme.text; vertical-alignment: center; }

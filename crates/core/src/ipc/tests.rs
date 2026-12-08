@@ -453,6 +453,74 @@ exec ffmpeg "$@"
 }
 
 #[test]
+fn game_library_metadata_preserves_the_legacy_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("星 % Game")).unwrap();
+    for name in ["Replay_flat.mp4", "Instant-import.mp4", "星 % Game/rEcOrDiNg_1.MKV", "星 % Game/odd %.mp4"] {
+        std::fs::write(root.join(name), b"v").unwrap();
+    }
+    let (core, inbox) = Core::new(Box::new(MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
+    let server = thread::spawn(move || core.with_clips_dir(root).run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    let req = |client: &mut BufReader<File>, command: &str| {
+        send(client, command);
+        receive(client)
+    };
+    let legacy = req(&mut control, "library 0");
+    let details = req(&mut control, "library-games 0");
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
+    for reply in [&legacy, &details] {
+        assert!(reply.starts_with("library total=4 next=end "), "{reply}");
+    }
+    let expected = [
+        ("Replay_flat.mp4", ":replay"),
+        ("Instant-import.mp4", ":clip"),
+        ("%E6%98%9F%20%25%20Game%2FrEcOrDiNg_1.MKV", ":recording"),
+        ("%E6%98%9F%20%25%20Game%2Fodd%20%25.mp4", ":clip"),
+    ];
+    for (name, metadata) in expected {
+        assert!(legacy.split(' ').any(|token| token.ends_with(&format!(":{name}"))));
+        assert!(details.split(' ').any(|token| token.ends_with(&format!(":{name}{metadata}"))));
+    }
+}
+
+#[test]
+fn filing_keeps_recovery_history_at_its_original_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let flat = root.join("Recording_same.mp4");
+    if !marker_video(&flat) { return; }
+    let original = std::fs::read(&flat).unwrap();
+    let (mut core, inbox) = Core::new(Box::new(MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
+    core = core.with_clips_dir(root.clone()).with_game_detector(|| Some("A Game".into()));
+    core.settings.set("game_folders", "on").unwrap();
+    let server = thread::spawn(move || core.run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    let (mut events, _) = peer(Feed::Control, &inbox);
+    let req = |client: &mut BufReader<File>, command: &str| {
+        send(client, command);
+        receive(client)
+    };
+    assert_eq!(req(&mut events, "subscribe"), "ok");
+    let replace = req(&mut control, "trim Recording_same.mp4 0 1000 replace");
+    assert_eq!(replace, "ok Recording_same.mp4");
+    while receive(&mut events) != "event library-changed" {}
+    let reply = req(&mut control, "recovery list");
+    let list: serde_json::Value = serde_json::from_str(reply.strip_prefix("recovery ").unwrap()).unwrap();
+    let id = list["entries"][0]["version_id"].as_str().unwrap();
+
+    inbox.send(Message::Backend(Event::ClipSaved { path: flat.clone(), ts: std::time::SystemTime::now() })).unwrap();
+    assert_eq!(receive(&mut events), format!("event clip {}", flat.display()));
+    assert!(!root.join("A Game").exists());
+    assert_eq!(req(&mut control, &format!("recovery restore {id}")), "ok");
+    assert_eq!(std::fs::read(&flat).unwrap(), original);
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
+}
+
+#[test]
 fn saved_clip_is_filed_under_the_focused_game_only_when_enabled() {
     let dir = std::env::temp_dir().join(format!("shadowless-gamefold-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -471,7 +539,7 @@ fn saved_clip_is_filed_under_the_focused_game_only_when_enabled() {
     // no focused game: untouched
     let other = dir.join("clip-2.mp4");
     std::fs::write(&other, b"y").unwrap();
-    let mut core = core.with_game_detector(|| None);
+    let core = core.with_game_detector(|| None);
     assert_eq!(core.file_clip(other.clone()), other);
     // a path outside the clips dir is never moved
     let outside = std::env::temp_dir().join(format!("shadowless-outside-{}.mp4", std::process::id()));
@@ -964,6 +1032,11 @@ fn stop_and_recovery_embed_chapters_and_core_exports_them() {
     };
 
     wait_for_chapters(&recovery);
+    assert!(req(&mut control, "probe game%2FRecovered.mp4").starts_with("probe "));
+    let thumb = req(&mut control, "thumb game%2FRecovered.mp4 100 48");
+    let thumb = crate::library::decode_token(thumb.strip_prefix("thumb ").unwrap()).unwrap();
+    assert!(std::fs::read(&thumb).unwrap().starts_with(&[0xff, 0xd8]));
+    std::fs::remove_file(thumb).unwrap();
     let reply = req(&mut control, "markers game/Recovered.mp4");
     let page: serde_json::Value = serde_json::from_str(reply.strip_prefix("markers ").unwrap()).unwrap();
     assert_eq!(page["markers"], serde_json::to_value(&rows).unwrap());

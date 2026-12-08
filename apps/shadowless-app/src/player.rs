@@ -204,7 +204,8 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
         ui.on_open_clip(move |name| {
             let Some(dir) = clips_dir.as_ref() else { return };
             // Names come from the library list; never let one escape the clips folder.
-            if name.contains(['/', '\\']) || name.starts_with('.') { return; }
+            // At most one game-folder level (`Game/clip.mp4`, as Core lists it); no hidden, empty or parent components.
+            if name.contains('\\') || name.split('/').count() > 2 || name.split('/').any(|c| c.is_empty() || c.starts_with('.')) { return; }
             let file = dir.join(name.as_str()).to_string_lossy().into_owned();
             unsafe {
                 let mut m = mpv.borrow_mut();
@@ -313,6 +314,16 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
     }
     let tick = slint::Timer::default();
     { let (mpv, w) = (mpv, ui.as_weak()); tick.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || if let Some(u) = w.upgrade() {
+        if std::env::var_os("SHADOWLESS_TRACE_PLAYER").is_some() {
+            thread_local! { static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+            let n = N.with(|c| { c.set(c.get() + 1); c.get() });
+            if n % 10 == 0 { unsafe { let m = mpv.borrow(); eprintln!("player-trace page={} file={:?} paused={} time-pos={:.2}", u.get_page(), m.file, m.is_paused(), m.dbl("time-pos")); } }
+        }
+        // Playback belongs to the editor/player pages: any other page (Back, Esc, header close, settings...) must not keep
+        // audio running. Done here, not in each exit path, so no navigation route can forget it.
+        if !matches!(u.get_page().as_str(), "editor" | "player") {
+            unsafe { let mut m = mpv.borrow_mut(); if !m.file.is_empty() { m.cmd(&["stop"]); m.pending = None; m.release = true; m.file.clear(); m.tracks_loaded = false; u.window().request_redraw(); } }
+        }
         if u.get_page() == "editor" { unsafe { let m = mpv.borrow(); let t = m.dbl("time-pos"); if t.is_finite() && !m.is_paused() { u.set_editor_playhead_ms((t * 1000.0) as f32); } u.set_paused(m.is_paused()); } }
         if u.get_page() == "player" { unsafe {
         let mut m = mpv.borrow_mut();

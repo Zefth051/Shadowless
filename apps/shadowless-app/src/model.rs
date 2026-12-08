@@ -124,8 +124,19 @@ impl Dashboard {
 #[derive(Debug)]
 pub struct ClipFile {
     pub path: PathBuf,
+    /// Name Core's media commands accept: the path relative to the clips root (`Game/clip.mp4` for game folders).
+    pub name: String,
+    /// Game folder, empty when unknown/flat.
+    pub game: String,
+    /// `Recording`, `Instant Replay` or `Clip`.
+    pub mode: &'static str,
     pub bytes: u64,
     pub modified: SystemTime,
+}
+
+pub fn mode_of(file: &str) -> &'static str {
+    let starts = |p: &str| file.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
+    if starts("Recording_") { "Recording" } else if starts("Replay_") { "Instant Replay" } else { "Clip" }
 }
 
 pub fn scan_clips(directory: &Path) -> io::Result<Vec<ClipFile>> {
@@ -150,8 +161,13 @@ pub fn scan_clips(directory: &Path) -> io::Result<Vec<ClipFile>> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err),
         };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mode = mode_of(&name);
         clips.push(ClipFile {
             path,
+            name,
+            game: String::new(),
+            mode,
             bytes: metadata.len(),
             modified: metadata.modified()?,
         });

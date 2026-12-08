@@ -39,6 +39,11 @@ thread_local! {
     static BATCH: RefCell<bool> = const { RefCell::new(false) };
 }
 
+/// The sender of the CURRENT session (replaced on every reconnect).
+pub fn current_actions() -> Option<SyncSender<Command>> {
+    ACTIONS.with(|a| a.borrow().clone())
+}
+
 pub fn set_actions(actions: SyncSender<Command>) {
     ACTIONS.with(|a| *a.borrow_mut() = Some(actions));
 }

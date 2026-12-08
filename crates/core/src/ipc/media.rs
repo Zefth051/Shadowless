@@ -381,10 +381,12 @@ fn settle_before(
         Operation::Recovery(command) => {
             let Some(id) = command.restore_over_original() else { return Ok(()) };
             let Some(store) = store else { return Ok(()) };
-            match store.list().map_err(|e| e.to_string())?.into_iter().find(|e| e.version_id == id) {
-                Some(entry) => entry.original_path,
-                None => return Ok(()),
-            }
+            let Some(entry) = store.list().map_err(|e| e.to_string())?.into_iter().find(|e| e.version_id == id)
+                else { return Ok(()) };
+            let root = dir.canonicalize().map_err(|e| e.to_string())?;
+            let Some(path) = library::recovery_journal_target(&root, &entry.original_path)
+                .map_err(|e| e.to_string())? else { return Ok(()) };
+            path
         }
         _ => return Ok(()),
     };
@@ -568,9 +570,8 @@ mod tests {
         assert!(export_name(root, Path::new("outside/clip.mp4")).is_none());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn media_probe_trim_and_merge_use_nested_clips() {
+    fn editor_and_recovery_use_nested_clips() {
         use std::fs;
         use std::process::Command;
 
@@ -584,7 +585,7 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = dir.path().canonicalize().unwrap();
         fs::create_dir(root.join("A Game")).unwrap();
         let nested = "A Game/clip.mp4";
         let output = Command::new(&tools.ffmpeg)
@@ -600,27 +601,76 @@ mod tests {
         fs::copy(root.join(nested), root.join("flat.mp4")).unwrap();
         let cancel = CancellationToken::new();
         let (inbox, _messages) = std::sync::mpsc::sync_channel(8);
-        let run_operation = |operation| run(root.to_owned(), tools.clone(), nested, operation, &cancel, &inbox, None);
+        let service = MediaService::new(&root, tools.clone()).unwrap();
+        let source = root.join(nested);
+        let rows = [shadowless_media::Marker { t: 0.5, label: "Boss".into() }];
+        service.embed_chapters(&source, &rows, &cancel).unwrap();
+        let thumbnail = service.thumbnail(Path::new(nested), Duration::ZERO, 32, &root.join("cache"), &cancel).unwrap();
+        assert!(fs::read(thumbnail).unwrap().starts_with(&[0xff, 0xd8]));
+        let store = shadowless_media::recovery::RecoveryStore::new(
+            &root, None, shadowless_media::recovery::Retention::Day,
+        ).unwrap();
+        let run_operation = |operation| run(root.clone(), tools.clone(), nested, operation, &cancel, &inbox, Some(&store));
         let probe: shadowless_media::ClipInfo = serde_json::from_str(&run_operation(Operation::Probe).unwrap()).unwrap();
         assert_eq!(probe.duration, Duration::from_secs(2));
-        let trimmed = run_operation(Operation::Trim {
+        let markers = run_operation(Operation::Markers { path: source.clone(), offset: 0 }).unwrap();
+        assert!(markers.contains(r#""label":"Boss""#), "{markers}");
+        let trim = |overwrite| Operation::Trim {
             start: Duration::ZERO,
             end: Duration::from_secs(1),
             tracks: None,
             mode: TrimMode::Fast,
             settings: ExportSettings::default(),
             merge_audio: false,
-            overwrite: false,
-        }).unwrap();
+            overwrite,
+        };
+        let trimmed = run_operation(trim(false)).unwrap();
         assert_eq!(clip_name(&trimmed).as_deref(), Some("A Game/clip_trimmed.mp4"));
         let merged = run_operation(Operation::Merge(vec![nested.into(), "flat.mp4".into()])).unwrap();
         assert_eq!(clip_name(&merged).as_deref(), Some("A Game/clip_merged.mp4"));
         assert!(root.join("A Game/clip_trimmed.mp4").is_file());
         assert!(root.join("A Game/clip_merged.mp4").is_file());
 
-        std::os::unix::fs::symlink(root.join("flat.mp4"), root.join("A Game/link.mp4")).unwrap();
-        let failure = run_operation(Operation::Merge(vec![nested.into(), "A Game/link.mp4".into()]));
-        assert_eq!(failure.unwrap_err(), "Source must be a clip file");
+        let original = fs::read(&source).unwrap();
+        assert_eq!(clip_name(&run_operation(trim(true)).unwrap()).as_deref(), Some(nested));
+        assert_ne!(fs::read(&source).unwrap(), original);
+        let entry = store.list().unwrap().remove(0);
+        assert_eq!(entry.original_path, source);
+        let restore = || Operation::Recovery(recovery::Command::Restore(entry.version_id.clone(), None));
+        let live = Mutex::default();
+        let settle = || settle_before(&root, "", &restore(), Some(&store), &live, &tools, &cancel);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("flat.mp4"), root.join("A Game/link.mp4")).unwrap();
+            let failure = run_operation(Operation::Merge(vec![nested.into(), "A Game/link.mp4".into()]));
+            assert_eq!(failure.unwrap_err(), "Source must be a clip file");
+
+            let folder = root.join("A Game");
+            fs::rename(&folder, root.join("moved")).unwrap();
+            let external = tempfile::tempdir().unwrap();
+            let external_clip = external.path().join("clip.mp4");
+            fs::write(&external_clip, b"outside").unwrap();
+            let journal = shadowless_media::marker_sidecar_path(&external_clip);
+            fs::write(&journal, b"outside journal").unwrap();
+            symlink(external.path(), &folder).unwrap();
+            assert!(settle().is_err());
+            assert_eq!(fs::read(journal).unwrap(), b"outside journal");
+            fs::remove_file(&folder).unwrap();
+            fs::rename(root.join("moved"), &folder).unwrap();
+        }
+        settle().unwrap();
+        let copy = PathBuf::from("A Game/recovered.mp4");
+        let restore_copy = Operation::Recovery(recovery::Command::Restore(entry.version_id.clone(), Some(copy.clone())));
+        assert_eq!(run_operation(restore_copy).unwrap(), "ok");
+        assert_eq!(fs::read(root.join(copy)).unwrap(), original);
+        assert_eq!(run_operation(restore()).unwrap(), "ok");
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(service.chapters(&source, &cancel).unwrap(), rows);
+        let displaced = store.list().unwrap().remove(0);
+        assert_eq!(displaced.original_path, source);
+        assert_eq!(displaced.reason, "restore");
     }
 
     fn ffmpeg_tools() -> Option<ToolPaths> {
