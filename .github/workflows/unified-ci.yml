@@ -55,7 +55,7 @@ jobs:
           echo "overlay=$(hit "^apps/overlay-win/|$ci")" >> "$GITHUB_OUTPUT"
           echo "kit=$(hit "^tools/windows-kit/|$ci")"  >> "$GITHUB_OUTPUT"
           echo "obs=$(hit "^tools/(AcquireObsRuntime|AddVcRuntime)\.ps1|^tools/check_runtime_dependencies\.py|$ci")" >> "$GITHUB_OUTPUT"
-          echo "engine=$(hit "^(src|native)/|^Shadowless\.sln|$ci")" >> "$GITHUB_OUTPUT"
+          echo "engine=$(hit "^(src|native|tools/EngineHostQa|crates/core)/|^Shadowless\.sln|$ci")" >> "$GITHUB_OUTPUT"
           if ls src/Shadowless.EngineHost/*.csproj >/dev/null 2>&1; then echo "host=true" >> "$GITHUB_OUTPUT"; else echo "host=false" >> "$GITHUB_OUTPUT"; echo "::notice::C# engine host not extracted yet (WINHOST_EXTRACTION.md): engine-host job skipped, not passed"; fi
           echo "linuxpy=$(hit "^tools/(perms-fixtures|portal-lab)/|^linux/|$ci")" >> "$GITHUB_OUTPUT"
 
