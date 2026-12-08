@@ -1,8 +1,14 @@
 use super::*;
 
+/// Windows runners hand out 8.3 short temp paths (`RUNNER~1`) while the store works on canonical roots;
+/// absolute paths in these tests must live under the canonical form.
+fn canonical_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new().tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
+}
+
 #[test]
 fn interrupted_replace_moves_original_back_on_next_access() {
-    let clips = tempfile::tempdir().unwrap();
+    let clips = canonical_tempdir();
     let original = clips.path().join("clip.mp4");
     fs::write(&original, b"untouched").unwrap();
     let store = RecoveryStore::new(clips.path(), None, Retention::Manual).unwrap();
@@ -34,7 +40,7 @@ fn interrupted_replace_moves_original_back_on_next_access() {
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf, RecoveryStore) {
-    let clips = tempfile::tempdir().unwrap();
+    let clips = canonical_tempdir();
     let original = clips.path().join("clip.mp4");
     fs::write(&original, b"first").unwrap();
     let mut store = RecoveryStore::new(clips.path(), None, Retention::Manual)
