@@ -18,6 +18,12 @@ export { Tr, Theme, ShortcutRow, TrackRow, Clip, Action, OverlayLayer }
 
 export component MainWindow inherits Window {
     title: "Shadowless";
+    in-out property <bool> editor-fullscreen: false;
+    full-screen: root.editor-fullscreen && root.page == "editor";
+    callback step-clip(int);
+    callback filter-changed(string, int);
+    in-out property <string> library-filter;
+    in-out property <int> library-mode: 0;
     preferred-width: 1100px;
     preferred-height: 700px;
     min-width: 760px;
@@ -67,6 +73,10 @@ export component MainWindow inherits Window {
     callback export-trim(string, float, float, bool);
     in-out property <[TrackRow]> editor-tracks: [];
     in-out property <[image]> editor-thumbs: [];
+    in-out property <[image]> editor-detail-thumbs: [];
+    in-out property <float> editor-detail-from: 0;
+    in-out property <float> editor-detail-span: 0;
+    callback editor-view-changed(float, float, float);
     in-out property <[EditorMarker]> editor-markers: [];
     in-out property <string> editor-video-info;
     in-out property <bool> editor-markers-visible: false;
@@ -209,6 +219,9 @@ export component MainWindow inherits Window {
     }
 
     if page == "library" : LibraryPage {
+        filter-text <=> root.library-filter;
+        mode-filter <=> root.library-mode;
+        filter-changed(t, m) => { root.filter-changed(t, m); }
         width: parent.width;
         height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
         actions-enabled: root.actions-enabled;
@@ -260,6 +273,8 @@ export component MainWindow inherits Window {
         height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
         actions-enabled: root.actions-enabled;
         cancel-trim() => { root.cancel-trim(); }
+        step-clip(d) => { root.step-clip(d); }
+        fullscreen <=> root.editor-fullscreen;
         clips: root.clips;
         editor-busy: root.editor-busy;
         editor-duration-ms: root.editor-duration-ms;
@@ -270,6 +285,10 @@ export component MainWindow inherits Window {
         editor-start-ms <=> root.editor-start-ms;
         editor-status: root.editor-status;
         editor-thumbs: root.editor-thumbs;
+        editor-detail-thumbs: root.editor-detail-thumbs;
+        editor-detail-from: root.editor-detail-from;
+        editor-detail-span: root.editor-detail-span;
+        view-changed(a, b, c) => { root.editor-view-changed(a, b, c); }
         editor-markers: root.editor-markers;
         editor-video-info: root.editor-video-info;
         markers-visible: root.editor-markers-visible;

@@ -19,6 +19,9 @@ export component LibraryPage inherits VerticalLayout {
     callback open-clip(string);
     callback open-editor(string);
     callback toggle-select(int);
+    callback filter-changed(string, int);
+    in-out property <string> filter-text;
+    in-out property <int> mode-filter: 0;
         padding: 28px;
         spacing: 16px;
         alignment: stretch;
@@ -31,6 +34,21 @@ export component LibraryPage inherits VerticalLayout {
                 text: @tr("Merge selected");
                 enabled: root.actions-enabled;
                 clicked => { root.merge-selected(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.filter-text;
+                placeholder-text: @tr("Filter by name");
+                edited => { root.filter-changed(self.text, root.mode-filter); }
+            }
+            ComboBox {
+                horizontal-stretch: 0;
+                model: [@tr("All"), @tr("Recording"), @tr("Instant Replay")];
+                current-index: root.mode-filter;
+                selected => { root.mode-filter = self.current-index; root.filter-changed(root.filter-text, self.current-index); }
             }
         }
         if root.editor-status != "" : Detail { text: root.editor-status; }
@@ -64,6 +82,7 @@ export component LibraryPage inherits VerticalLayout {
                             min-width: 0px;
                             horizontal-stretch: 1;
                         }
+                        Text { text: clip.mode; color: Theme.text; vertical-alignment: center; }
                         Text { text: clip.size; color: Theme.text; vertical-alignment: center; }
                         Text { text: clip.modified; color: Theme.text; vertical-alignment: center; }
                         Button {

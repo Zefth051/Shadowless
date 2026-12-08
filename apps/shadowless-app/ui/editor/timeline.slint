@@ -7,6 +7,11 @@ import { EditorMarker } from "../types.slint";
 export component Timeline inherits Rectangle {
     in property <int> duration-ms;
     in property <[image]> thumbs;
+    // Zoom-aware pictures for the visible window (replaces the stretched overview strip while zoomed).
+    in property <[image]> detail-thumbs;
+    in property <float> detail-from;
+    in property <float> detail-span;
+    callback view-changed(float, float, float); // view-start-ms, span-ms, zoom
     in property <[EditorMarker]> markers;
     in property <bool> enabled: true;
     in-out property <float> start-ms;
@@ -17,6 +22,8 @@ export component Timeline inherits Rectangle {
     in-out property <float> zoom: 1;
     in-out property <float> view-start-ms: 0;
     callback seek(float);
+    changed zoom => { root.view-changed(root.view-start-ms, root.span-ms, root.zoom); }
+    changed view-start-ms => { root.view-changed(root.view-start-ms, root.span-ms, root.zoom); }
     callback marker-clicked(int);
     callback range-changed();
     out property <length> lane-w: root.width - 2 * 10px;
@@ -53,6 +60,11 @@ export component Timeline inherits Rectangle {
         Rectangle {
             x: -root.view-start-ms / max(1, root.duration-ms) * root.lane-w * root.zoom; width: root.lane-w * root.zoom;
             HorizontalLayout { for t in root.thumbs : Image { source: t; image-fit: cover; } }
+        }
+        // Detail pictures: positioned by the time window they were taken for, so they stay aligned while the view moves.
+        if root.zoom > 1.01 && root.detail-span > 0 && root.detail-thumbs.length > 0 : Rectangle {
+            x: root.px(root.detail-from) - 10px; width: root.lane-w * root.detail-span / max(1, root.span-ms);
+            HorizontalLayout { for t in root.detail-thumbs : Image { source: t; image-fit: cover; } }
         }
     }
     // shade outside the selection

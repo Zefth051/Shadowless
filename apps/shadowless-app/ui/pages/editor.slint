@@ -23,6 +23,10 @@ export component EditorPage inherits VerticalLayout {
     in-out property <float> editor-start-ms;
     in property <string> editor-status;
     in property <[image]> editor-thumbs;
+    in property <[image]> editor-detail-thumbs;
+    in property <float> editor-detail-from;
+    in property <float> editor-detail-span;
+    callback view-changed(float, float, float);
     in-out property <[TrackRow]> editor-tracks;
     in-out property <string> page;
     in-out property <float> editor-playhead-ms: 0;
@@ -50,6 +54,8 @@ export component EditorPage inherits VerticalLayout {
     callback cancel-trim();
     callback export-trim(string, float, float, bool);
     callback toggle-play();
+    callback step-clip(int);
+    in-out property <bool> fullscreen: false;
     callback step-seek(float);
     callback change-speed(int);
     callback set-player-volume(float);
@@ -67,6 +73,10 @@ export component EditorPage inherits VerticalLayout {
         init => { self.focus(); }
         key-pressed(e) => {
             if (e.text == " ") { root.toggle-play(); return accept; }
+            if (e.text == "f" || e.text == "F") { root.fullscreen = !root.fullscreen; return accept; }
+            if (e.text == Key.Escape && root.fullscreen) { root.fullscreen = false; return accept; }
+            if (e.text == Key.PageUp && !root.editor-busy) { root.step-clip(-1); return accept; }
+            if (e.text == Key.PageDown && !root.editor-busy) { root.step-clip(1); return accept; }
             if (e.text == Key.LeftArrow) { root.step-seek(-5000); return accept; }
             if (e.text == Key.RightArrow) { root.step-seek(5000); return accept; }
             if ((e.text == "m" || e.text == "M") && root.markers-visible) { root.add-marker(Math.round(root.editor-playhead-ms)); return accept; }
@@ -96,6 +106,10 @@ export component EditorPage inherits VerticalLayout {
                 tl := Timeline {
                     duration-ms: root.editor-duration-ms;
                     thumbs: root.editor-thumbs;
+                    detail-thumbs: root.editor-detail-thumbs;
+                    detail-from: root.editor-detail-from;
+                    detail-span: root.editor-detail-span;
+                    view-changed(a, b, c) => { root.view-changed(a, b, c); }
                     markers: root.editor-markers;
                     enabled: !root.editor-busy;
                     start-ms <=> root.editor-start-ms;
@@ -109,6 +123,9 @@ export component EditorPage inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 10px;
                     FitButton { text: root.paused ? @tr("Play") : @tr("Pause"); clicked => { root.toggle-play(); } }
+                    FitButton { text: "‹"; enabled: !root.editor-busy; clicked => { root.step-clip(-1); } }
+                    FitButton { text: "›"; enabled: !root.editor-busy; clicked => { root.step-clip(1); } }
+                    FitButton { text: root.fullscreen ? @tr("Exit full screen") : @tr("Full screen"); clicked => { root.fullscreen = !root.fullscreen; } }
                     FitButton { text: root.speed-text; clicked => { root.change-speed(1); } }
                     FitButton { text: root.player-volume <= 0 ? @tr("Unmute") : @tr("Mute"); clicked => { if (root.player-volume <= 0) { root.player-volume = root.volume-before-mute > 0 ? root.volume-before-mute : 100; } else { root.volume-before-mute = root.player-volume; root.player-volume = 0; } root.set-player-volume(root.player-volume); } }
                     Rectangle {

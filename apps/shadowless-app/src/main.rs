@@ -225,6 +225,23 @@ fn apply_update(window: &MainWindow, update: Update) {
                     }
                 }
             }
+            EditorUpdate::DetailStart { generation, from_ms, to_ms, count } => {
+                DETAIL_GENERATION.with(|g| g.set(generation));
+                window.set_editor_detail_from(from_ms as f32);
+                window.set_editor_detail_span((to_ms.saturating_sub(from_ms)) as f32);
+                window.set_editor_detail_thumbs(ModelRc::new(VecModel::from(vec![slint::Image::default(); count])));
+            }
+            EditorUpdate::Detail { generation, index, path } => {
+                if DETAIL_GENERATION.with(|g| g.get()) == generation {
+                    if let Ok(image) = slint::Image::load_from_path(&path) {
+                        if let Some(model) = window.get_editor_detail_thumbs().as_any().downcast_ref::<VecModel<slint::Image>>() {
+                            if index < model.row_count() {
+                                model.set_row_data(index, image);
+                            }
+                        }
+                    }
+                }
+            }
             EditorUpdate::Wave { pos, path } => {
                 if let Ok(image) = slint::Image::load_from_path(&path) {
                     if let Some(model) = window.get_editor_tracks().as_any().downcast_ref::<VecModel<TrackRow>>() {
@@ -350,9 +367,8 @@ fn apply_update(window: &MainWindow, update: Update) {
             }
         }
         Update::Clips(clips, message) => {
-            window.set_clips(ModelRc::new(VecModel::from(
-                clips.into_iter().map(clip_row).collect::<Vec<_>>(),
-            )));
+            ALL_CLIPS.with(|all| *all.borrow_mut() = clips.into_iter().map(clip_row).collect());
+            apply_clip_filter(window);
             window.set_clips_message(localize(window, &message));
             window.set_selected_count(0);
         }
@@ -521,6 +537,55 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             window.invoke_open_clip(name.clone());
             if !window.get_action_pending() && window.get_connection() == "Connected" {
                 send_command(&window, &probe_actions, Command::Probe(name.to_string()));
+            }
+        }
+    });
+    let weak = window.as_weak();
+    window.on_filter_changed(move |text, mode| {
+        if let Some(window) = weak.upgrade() {
+            window.set_library_filter(text);
+            window.set_library_mode(mode);
+            apply_clip_filter(&window);
+        }
+    });
+    let weak = window.as_weak();
+    let detail_actions = shared.clone();
+    let detail_timer = slint::Timer::default();
+    let detail_timer = std::rc::Rc::new(detail_timer);
+    window.on_editor_view_changed(move |start, span, zoom| {
+        // Debounced: wheel/drag emits many changes; only the settled view asks Core for pictures.
+        let weak = weak.clone();
+        let actions = detail_actions.clone();
+        detail_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(180), move || {
+            let Some(window) = weak.upgrade() else { return };
+            if zoom <= 1.01 {
+                window.set_editor_detail_span(0.0);
+                return;
+            }
+            let name = window.get_editor_name();
+            if name.is_empty() || window.get_connection() != "Connected" { return; }
+            let tiles = (window.window().size().width as f32 / 100.0).ceil().clamp(6.0, 24.0) as usize;
+            // Best effort: when the worker is busy the next settled view asks again; no error toast for pictures.
+            let command = Command::DetailThumbs {
+                name: name.to_string(), from_ms: start.max(0.0) as u64, to_ms: (start + span).max(0.0) as u64, count: tiles,
+            };
+            if actions.try_send(command).is_ok() {
+                window.set_action_pending(true);
+            }
+        });
+    });
+    let weak = window.as_weak();
+    window.on_step_clip(move |delta| {
+        // Previous/next clip in library order (the order of the list the user came from).
+        if let Some(window) = weak.upgrade() {
+            if window.get_editor_busy() { return; }
+            let current = window.get_editor_name();
+            let names: Vec<_> = window.get_clips().iter().map(|c| c.name).collect();
+            if let Some(i) = names.iter().position(|n| *n == current) {
+                let j = i as i64 + i64::from(delta);
+                if j >= 0 && (j as usize) < names.len() {
+                    window.invoke_open_editor(names[j as usize].clone());
+                }
             }
         }
     });
@@ -737,6 +802,29 @@ fn send_command(window: &MainWindow, actions: &SyncSender<Command>, command: Com
     }
 }
 
+thread_local! {
+    static DETAIL_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ALL_CLIPS: std::cell::RefCell<Vec<Clip>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Show the clips matching the library filter (name substring, case-insensitive; mode 0 all / 1 Recording / 2 Instant Replay).
+fn apply_clip_filter(window: &MainWindow) {
+    let text = window.get_library_filter().to_lowercase();
+    let mode = window.get_library_mode();
+    let rows: Vec<Clip> = ALL_CLIPS.with(|all| {
+        all.borrow().iter()
+            .filter(|c| text.is_empty() || c.name.to_lowercase().contains(&text))
+            .filter(|c| match mode { 1 => c.mode == "Recording", 2 => c.mode == "Instant Replay", _ => true })
+            .cloned().collect()
+    });
+    window.set_clips(ModelRc::new(VecModel::from(rows)));
+    window.set_selected_count(0);
+}
+
+fn clip_mode(name: &str) -> &'static str {
+    if name.starts_with("Recording_") { "Recording" } else if name.starts_with("Replay_") || name.starts_with("Instant") { "Instant Replay" } else { "Clip" }
+}
+
 fn clip_row(file: ClipFile) -> Clip {
     let name = file.path.file_name().unwrap_or(file.path.as_os_str());
     let delta = match file.modified.duration_since(UNIX_EPOCH) {
@@ -755,6 +843,7 @@ fn clip_row(file: ClipFile) -> Clip {
         size: format!("{} B", file.bytes).into(),
         modified: modified.into(),
         selected: false,
+        mode: clip_mode(&name.to_string_lossy()).into(),
     }
 }
 
