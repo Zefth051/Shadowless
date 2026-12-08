@@ -7,7 +7,7 @@ mod socket;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 use contracts::{AudioPlan, CaptureBackend};
 use std::io;
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 pub use unix::{request, serve_with_audio};
 #[cfg(windows)]
-pub use windows::{request, serve_with_audio};
+pub use windows::{request, serve_with_audio, serve_with_engine_host};
 
 /// The overlay reads immediately on connect, while control clients send a command first.
 /// The overlay endpoint appends `.overlay` on Unix and `-overlay` on Windows.

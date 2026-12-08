@@ -1,4 +1,6 @@
 //! Headless capture supervisor and local IPC for UI and overlay clients.
+#[cfg(any(windows, test))]
+mod engine_host;
 mod ipc;
 #[cfg(unix)]
 mod portal;
@@ -7,7 +9,13 @@ mod token_store;
 #[cfg(windows)]
 mod win_security;
 
-pub use contracts::{AudioPlan, BackendError, Capabilities, CaptureBackend, Event, State};
+pub use contracts::{
+    AudioPlan, BackendError, Capabilities, CaptureBackend, EngineHostState, Event, State,
+};
+#[cfg(windows)]
+pub use engine_host::{EngineHostConfig, EngineHostSupervisor};
+#[cfg(windows)]
+pub use ipc::serve_with_engine_host;
 pub use ipc::{overlay_socket_path, request, serve, serve_with_audio};
 #[cfg(unix)]
 pub use portal::PortalBackend;

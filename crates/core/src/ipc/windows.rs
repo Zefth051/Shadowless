@@ -1,6 +1,7 @@
 use super::core::{attach_io, request_io, Core, Feed, Inbox, Message};
 use super::overlay_socket_path;
 use crate::win_security::{current_user_sid, owned, verify_private, wide, PrivateAcl};
+use crate::{EngineHostConfig, EngineHostSupervisor};
 use contracts::{AudioPlan, CaptureBackend};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -12,8 +13,8 @@ use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, HANDLE, WAIT_FAILED,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -22,15 +23,16 @@ use windows_sys::Win32::Storage::FileSystem::{
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-const PIPE_PREFIX: &str = r"\\.\pipe\";
+pub(crate) const PIPE_PREFIX: &str = r"\\.\pipe\";
 const WRITE_TIMEOUT_MS: u32 = 1_000;
 const MAX_CLIENTS_PER_FEED: usize = 64;
 
@@ -40,6 +42,24 @@ pub fn serve_with_audio(
     backend: Box<dyn CaptureBackend>,
     audio: AudioPlan,
 ) -> io::Result<u64> {
+    serve_inner(socket, backend, audio, None)
+}
+
+/// Serve Core IPC while owning the configured EngineHost.
+pub fn serve_with_engine_host(
+    socket: &Path,
+    backend: Box<dyn CaptureBackend>,
+    config: EngineHostConfig,
+) -> io::Result<u64> {
+    serve_inner(socket, backend, AudioPlan::Mixed, Some(config))
+}
+
+fn serve_inner(
+    socket: &Path,
+    backend: Box<dyn CaptureBackend>,
+    audio: AudioPlan,
+    engine_host: Option<EngineHostConfig>,
+) -> io::Result<u64> {
     let control = pipe_name(socket)?;
     let overlay = pipe_name(&overlay_socket_path(socket))?;
     let sid = current_user_sid()?;
@@ -48,6 +68,7 @@ pub fn serve_with_audio(
     let overlay_pipe = create_pipe(&overlay, &acl, true)?;
     let stop = Signal::new()?;
     let (core, inbox) = Core::new(backend, audio)?;
+    let _engine_host = engine_host.map(EngineHostSupervisor::start).transpose()?;
 
     thread::scope(|scope| {
         let stop = &stop;
@@ -75,7 +96,7 @@ pub fn request(socket: &Path, line: &str) -> io::Result<String> {
     request_io(connect(socket)?, line)
 }
 
-fn pipe_name(path: &Path) -> io::Result<Vec<u16>> {
+pub(crate) fn pipe_name(path: &Path) -> io::Result<Vec<u16>> {
     let name = wide(path.as_os_str())?;
     let prefix: Vec<_> = PIPE_PREFIX.encode_utf16().collect();
     if name.len() <= prefix.len() + 1
@@ -128,26 +149,13 @@ fn connect(path: &Path) -> io::Result<PipeStream> {
     let sid = current_user_sid()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        // SAFETY: name is terminated. Identification lets the server inspect the client SID.
-        let pipe = unsafe {
-            owned(CreateFileW(
-                name.as_ptr(),
-                FILE_READ_DATA | FILE_WRITE_DATA | READ_CONTROL | SYNCHRONIZE,
-                0,
-                null(),
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                null_mut(),
-            ))
-        };
-        match pipe {
+        match open_client(
+            &name,
+            FILE_READ_DATA | FILE_WRITE_DATA | READ_CONTROL | SYNCHRONIZE,
+        ) {
             Ok(pipe) => {
                 verify_private(&pipe, SE_KERNEL_OBJECT, &sid)?;
-                return Ok(PipeStream {
-                    pipe: Arc::new(pipe),
-                    read_stop: None,
-                    read_timeout: INFINITE,
-                });
+                return Ok(PipeStream::new(pipe));
             }
             Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                 let remaining = deadline
@@ -164,6 +172,46 @@ fn connect(path: &Path) -> io::Result<PipeStream> {
             Err(err) => return Err(err),
         }
     }
+}
+
+fn open_client(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: callers pass a terminated name. Identification lets the server inspect the client SID.
+    unsafe {
+        owned(CreateFileW(
+            name.as_ptr(),
+            access,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            null_mut(),
+        ))
+    }
+}
+
+pub(crate) fn connect_to_child(name: &[u16], child_pid: u32) -> io::Result<PipeStream> {
+    // PeekNamedPipe requires GENERIC_READ. Keep the write grant to data only.
+    let pipe = open_client(name, GENERIC_READ | FILE_WRITE_DATA).map_err(|err| {
+        if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) {
+            io::Error::new(ErrorKind::WouldBlock, err)
+        } else {
+            err
+        }
+    })?;
+    // EngineHost uses .NET's CurrentUserOnly ACL. Authenticate the launched
+    // process using the kernel's server PID before sending any protocol data.
+    let mut server_pid = 0;
+    // SAFETY: the pipe handle and output pointer are valid for the call.
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server_pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if server_pid != child_pid {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "EngineHost pipe belongs to a different process",
+        ));
+    }
+    Ok(PipeStream::new(pipe))
 }
 
 fn listen(
@@ -203,11 +251,13 @@ fn listen(
                     pipe: pipe.clone(),
                     read_stop: Some(read_stop.clone()),
                     read_timeout: INFINITE,
+                    deadline: None,
                 };
                 let writer = PipeStream {
                     pipe,
                     read_stop: None,
                     read_timeout: INFINITE,
+                    deadline: None,
                 };
                 workers.extend(attach_io(reader, writer, feed, inbox.clone(), move |_| {
                     // Closing the last handle leaves buffered replies available to the client.
@@ -226,10 +276,79 @@ fn listen(
     }
 }
 
-struct PipeStream {
+pub(crate) struct PipeStream {
     pipe: Arc<OwnedHandle>,
     read_stop: Option<Arc<Signal>>,
     read_timeout: u32,
+    deadline: Option<Instant>,
+}
+
+impl PipeStream {
+    fn new(pipe: OwnedHandle) -> Self {
+        Self {
+            pipe: Arc::new(pipe),
+            read_stop: None,
+            read_timeout: INFINITE,
+            deadline: None,
+        }
+    }
+
+    pub(crate) fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
+    }
+
+    fn timeout(&self, per_io: u32) -> io::Result<u32> {
+        match self.deadline {
+            Some(deadline) => {
+                let remaining = millis_until(deadline);
+                if remaining == 0 {
+                    return Err(io::Error::new(
+                        ErrorKind::TimedOut,
+                        "Core pipe I/O timed out",
+                    ));
+                }
+                Ok(per_io.min(remaining))
+            }
+            None => Ok(per_io),
+        }
+    }
+
+    pub(crate) fn pending_bytes(&self) -> io::Result<u32> {
+        let mut available = 0;
+        // SAFETY: the overlapped pipe handle is live and only available bytes are requested.
+        if unsafe {
+            PeekNamedPipe(
+                self.pipe.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(available)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_fixture(&self) -> io::Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
+        // SAFETY: the server handle is live. The fixture's owning job bounds the wait.
+        if unsafe { FlushFileBuffers(self.pipe.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn millis_until(deadline: Instant) -> u32 {
+    deadline
+        .saturating_duration_since(Instant::now())
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .min(u128::from(INFINITE - 1)) as u32
 }
 
 impl Read for PipeStream {
@@ -238,7 +357,7 @@ impl Read for PipeStream {
         let result = io_operation(
             &self.pipe,
             self.read_stop.as_deref(),
-            self.read_timeout,
+            self.timeout(self.read_timeout)?,
             |handle, op| {
                 // SAFETY: buf and the overlapped state live until the operation completes.
                 unsafe { ReadFile(handle, buf.as_mut_ptr(), len, null_mut(), op) }
@@ -261,10 +380,15 @@ impl Read for PipeStream {
 impl Write for PipeStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
-        io_operation(&self.pipe, None, WRITE_TIMEOUT_MS, |handle, op| {
-            // SAFETY: buf and the overlapped state live until the operation completes.
-            unsafe { WriteFile(handle, buf.as_ptr(), len, null_mut(), op) }
-        })
+        io_operation(
+            &self.pipe,
+            None,
+            self.timeout(WRITE_TIMEOUT_MS)?,
+            |handle, op| {
+                // SAFETY: buf and the overlapped state live until the operation completes.
+                unsafe { WriteFile(handle, buf.as_ptr(), len, null_mut(), op) }
+            },
+        )
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -343,6 +467,25 @@ fn io_operation(
         GetOverlappedResult(handle, operation, &mut count, 1);
         Err(err)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn accept_engine_fixture(name: &str, deadline: Instant) -> io::Result<PipeStream> {
+    let endpoint = pipe_name(Path::new(&format!("{PIPE_PREFIX}{name}")))?;
+    let acl = PrivateAcl::new(&current_user_sid()?)?;
+    let pipe = create_pipe(&endpoint, &acl, true)?;
+    let connected = io_operation(&pipe, None, millis_until(deadline), |handle, op| {
+        // SAFETY: the pipe and operation remain live through completion.
+        unsafe { ConnectNamedPipe(handle, op) }
+    });
+    if let Err(err) = connected {
+        if err.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
+            return Err(err);
+        }
+    }
+    let mut pipe = PipeStream::new(pipe);
+    pipe.set_deadline(deadline);
+    Ok(pipe)
 }
 
 #[cfg(test)]

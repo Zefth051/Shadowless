@@ -176,6 +176,13 @@ jobs:
         run: |
           if (Test-Path tools/EngineHostQa) { dotnet run --project tools/EngineHostQa -c Release; if ($LASTEXITCODE) { throw "engine host QA failed" } }
           else { throw "tools/EngineHostQa is required once the host exists" }
+      - name: "[ran] REAL Rust Core supervisor <-> REAL C# host (spawn, hello, kill/restart, no orphans, single instance). Skips itself if the test file does not exist yet"
+        shell: pwsh
+        run: |
+          if (-not (Test-Path crates/core/tests/host_real.rs)) { Write-Host "::notice::crates/core/tests/host_real.rs not present: NOT RUN"; exit 0 }
+          $env:SHADOWLESS_ENGINE_HOST_DLL = (Resolve-Path src/Shadowless.EngineHost/bin/Release/net10.0-windows/Shadowless.EngineHost.dll).Path
+          cargo test -p shadowless-core-proto --test host_real -- --nocapture
+          if ($LASTEXITCODE) { throw "real host e2e failed" }
 
   package-dev:
     name: Dev package (first-party binaries only)

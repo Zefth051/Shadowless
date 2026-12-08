@@ -74,6 +74,24 @@ pub enum State {
     Recovering,
 }
 
+/// Connection lifecycle of a supervised engine host, independent of capture state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineHostState {
+    Starting,
+    Ready {
+        pid: u32,
+        engine: String,
+    },
+    /// Waiting to relaunch. The first restart is attempt 1.
+    Restarting {
+        attempt: u32,
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
 impl State {
     fn is_capturing(self) -> bool {
         matches!(self, Self::Replaying | Self::Recording)
