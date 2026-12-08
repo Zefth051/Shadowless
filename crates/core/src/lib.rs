@@ -1,15 +1,18 @@
 //! Headless capture supervisor and local IPC for UI and overlay clients.
 #[cfg(unix)]
 mod audio_devices;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod autostart;
 #[cfg(any(windows, test))]
 mod engine_host;
+pub mod game_folders;
+#[cfg(windows)]
+mod game_windows;
 mod ipc;
 mod library;
 #[cfg(unix)]
 mod portal;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod presence;
 mod private_fs;
 mod settings;
@@ -30,12 +33,16 @@ pub use contracts::{
 #[cfg(windows)]
 pub use engine_host::{EngineHostConfig, EngineHostSupervisor};
 #[cfg(windows)]
+pub use game_windows::foreground_game;
+#[cfg(windows)]
 pub use ipc::serve_with_engine_host;
 pub use ipc::{overlay_socket_path, request, serve, serve_with_audio};
 #[cfg(unix)]
 pub use ipc::{serve_full, serve_with_library};
 #[cfg(unix)]
 pub use portal::PortalBackend;
+#[cfg(windows)]
+pub use presence::Catalog;
 #[cfg(unix)]
 pub use private_fs::open_existing_private_directory;
 pub use settings::Settings;

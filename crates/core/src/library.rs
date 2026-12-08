@@ -1,17 +1,22 @@
 //! Clip library owned by Core: newest-first, paged so every reply fits one protocol line.
 use std::cmp::Reverse;
 use std::fmt::Write;
+use std::fs::{self, DirEntry, Metadata};
 use std::io;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const PAGE_BUDGET: usize = 3400; // bytes of entries; protocol lines are limited to 4096
 const VIDEO: [&str; 3] = ["mp4", "mkv", "webm"];
 
-fn escape(name: &str) -> String {
+pub(crate) fn token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+pub(crate) fn escape(name: &str) -> String {
     let mut out = String::new();
     for b in name.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+        if token_byte(b) {
             out.push(b as char);
         } else {
             let _ = write!(out, "%{b:02X}");
@@ -23,26 +28,14 @@ fn escape(name: &str) -> String {
 /// `library total=<n> next=<offset|end> <bytes>:<mtime-secs>:<escaped-name>...`
 pub fn page(dir: &Path, offset: usize) -> io::Result<String> {
     let mut clips = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let path = entry.path();
-        let is_video = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| VIDEO.iter().any(|v| e.eq_ignore_ascii_case(v)));
         let Ok(meta) = entry.metadata() else { continue };
-        if !is_video || !meta.is_file() {
-            continue;
+        if meta.is_dir() && !is_link(&meta) {
+            add_folder(&mut clips, &entry, &meta);
+        } else {
+            add_clip(&mut clips, &entry, &meta, None);
         }
-        let secs = meta
-            .modified()
-            .ok()
-            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
-        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
-            continue; // non-UTF-8 names cannot be carried on the text protocol
-        };
-        clips.push((secs, name, meta.len()));
     }
     clips.sort_unstable_by(|a, b| (Reverse(a.0), &a.1).cmp(&(Reverse(b.0), &b.1)));
     let total = clips.len();
@@ -60,9 +53,203 @@ pub fn page(dir: &Path, offset: usize) -> io::Result<String> {
     Ok(format!("library total={total} next={next}{entries}"))
 }
 
+fn add_folder(clips: &mut Vec<(u64, String, u64)>, entry: &DirEntry, meta: &Metadata) {
+    let folder = entry.file_name();
+    let Some(folder) = folder.to_str() else { return };
+    if !valid_clip_name(folder) || !valid_platform_name(folder) || hidden_dir(folder, meta) {
+        return;
+    }
+    let Ok(children) = fs::read_dir(entry.path()) else { return };
+    for child in children.flatten() {
+        if let Ok(meta) = child.metadata() {
+            add_clip(clips, &child, &meta, Some(folder));
+        }
+    }
+}
+
+fn add_clip(clips: &mut Vec<(u64, String, u64)>, entry: &DirEntry, meta: &Metadata, folder: Option<&str>) {
+    let file = entry.file_name();
+    let Some(file) = file.to_str() else { return };
+    if !meta.is_file() || is_link(meta) || !is_video(Path::new(file)) {
+        return;
+    }
+    let name = match folder {
+        Some(folder) => format!("{folder}/{file}"),
+        None => file.to_owned(),
+    };
+    if !valid_clip_name(&name) || !valid_platform_name(&name) {
+        return;
+    }
+    let secs = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    clips.push((secs, name, meta.len()));
+}
+
+fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| VIDEO.iter().any(|video| ext.eq_ignore_ascii_case(video)))
+}
+
+fn hidden_dir(name: &str, _meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+        if _meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0 {
+            return true;
+        }
+    }
+    name.starts_with('.')
+}
+
+pub(crate) fn is_link(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0; // Includes directory junctions.
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
+}
+
+fn valid_clip_name(name: &str) -> bool {
+    let mut parts = name.split('/');
+    let valid_component = |part: &str| {
+        !part.contains(['\\', '\0'])
+            && matches!(Path::new(part).components().next(), Some(Component::Normal(n)) if n == part)
+    };
+    let first = parts.next().unwrap_or_default();
+    valid_component(first)
+        && parts.next().is_none_or(|second| {
+            // Reject drive-rooted paths on Unix as well as Windows.
+            !(first.len() == 2 && first.as_bytes()[0].is_ascii_alphabetic() && first.ends_with(':'))
+                && valid_component(second)
+        })
+        && parts.next().is_none()
+}
+
+fn valid_platform_name(name: &str) -> bool {
+    !cfg!(windows) || name.split('/').all(|part| !part.contains(':') && !part.ends_with(['.', ' ']))
+}
+
+/// Resolve a decoded clip name under a canonical clips root.
+pub(crate) fn resolve_clip(root: &Path, name: &str) -> io::Result<PathBuf> {
+    if !valid_clip_name(name) || !valid_platform_name(name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid clip name"));
+    }
+    if let Some((folder, _)) = name.split_once('/') {
+        let meta = fs::symlink_metadata(root.join(folder))?;
+        if !meta.is_dir() || is_link(&meta) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid clip folder"));
+        }
+    }
+    let path = root.join(name);
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.is_file() || is_link(&meta) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Source must be a clip file"));
+    }
+    let path = fs::canonicalize(path)?;
+    if !path.starts_with(root) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Clip path leaves the clips directory"));
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_pages_cover_flat_and_nested_clips() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for folder in ["星 のゲーム", "星 のゲーム/deeper", ".hidden"] {
+            fs::create_dir(dir.join(folder)).unwrap();
+        }
+        fs::write(dir.join(".hidden/hidden.mp4"), b"").unwrap();
+        fs::write(dir.join("星 のゲーム/deeper/hidden.mp4"), b"").unwrap();
+        let mut expected = std::collections::BTreeSet::new();
+        for i in 0..140 {
+            let folder = if i % 2 == 0 { "星 のゲーム/" } else { "" };
+            let name = format!("{folder}{}{i}.mp4", "x".repeat(50));
+            fs::write(dir.join(&name), b"v").unwrap();
+            expected.insert(name);
+        }
+        let mut offset = 0;
+        loop {
+            let reply = page(dir, offset).unwrap();
+            assert!(reply.len() < 4000);
+            let mut fields = reply.split(' ');
+            assert_eq!(fields.next(), Some("library"));
+            assert_eq!(fields.next(), Some("total=140"));
+            let next = fields.next().unwrap().strip_prefix("next=").unwrap();
+            for entry in fields {
+                let (bytes, rest) = entry.split_once(':').unwrap();
+                let (mtime, name) = rest.split_once(':').unwrap();
+                assert_eq!(bytes, "1");
+                assert!(mtime.parse::<u64>().is_ok());
+                assert!(expected.remove(&unescape(name).unwrap()), "{entry}");
+            }
+            if next == "end" {
+                assert!(offset > 0);
+                assert!(expected.is_empty());
+                break;
+            }
+            let next = next.parse::<usize>().unwrap();
+            assert!(next > offset);
+            assert_eq!(next, 140 - expected.len());
+            offset = next;
+        }
+        assert_eq!(page(dir, 140).unwrap(), "library total=140 next=end");
+    }
+
+    #[test]
+    fn unescape_and_resolve_accept_only_flat_and_one_level_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir(root.join("A Game")).unwrap();
+        for name in ["flat.mp4", "A Game/clip %.mp4"] {
+            fs::write(root.join(name), b"").unwrap();
+            assert_eq!(unescape(&escape(name)).as_deref(), Some(name));
+            assert_eq!(resolve_clip(&root, name).unwrap(), fs::canonicalize(root.join(name)).unwrap());
+        }
+        for name in ["../x", "a/b/c", "/abs", "a\\b", "a//b", "a/", "a/..", "./a", "", "C:/abs", "a\0b"] {
+            assert!(unescape(name).is_none(), "{name:?}");
+            assert!(unescape(&escape(name)).is_none(), "{name:?}");
+            assert!(resolve_clip(&root, name).is_err(), "{name:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_and_resolver_refuse_symlinked_clips_and_folders() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("clips");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("Game")).unwrap();
+        let external = dir.path().join("escape.mp4");
+        fs::write(&external, b"").unwrap();
+        symlink(&external, root.join("flat-link.mp4")).unwrap();
+        symlink(&external, root.join("Game/nested-link.mp4")).unwrap();
+        symlink(dir.path(), root.join("link-folder")).unwrap();
+        fs::write(root.join("Game/inside.mp4"), b"").unwrap();
+        symlink(root.join("Game"), root.join("alias")).unwrap();
+        let page = page(&root, 0).unwrap();
+        assert!(page.starts_with("library total=1 next=end "));
+        assert!(page.ends_with(":Game%2Finside.mp4"));
+        for name in ["flat-link.mp4", "Game/nested-link.mp4", "link-folder/escape.mp4", "alias/inside.mp4"] {
+            assert!(resolve_clip(&root, name).is_err(), "{name}");
+            assert!(trash(&root, name).is_err(), "{name}");
+        }
+        assert!(external.exists());
+    }
 
     #[test]
     fn pages_cover_every_clip_once_and_fit_one_line() {
@@ -111,25 +298,24 @@ mod tests {
         std::fs::write(clips.join("a.mp4"), b"w").unwrap();
         trash(&clips, "a.mp4").unwrap();
         assert!(data.join("Trash/files/1-a.mp4").exists());
+        std::fs::create_dir(clips.join("A Game")).unwrap();
+        std::fs::write(clips.join("A Game/a.mp4"), b"nested").unwrap();
+        trash(&clips, "A Game/a.mp4").unwrap();
+        assert_eq!(std::fs::read(data.join("Trash/files/2-a.mp4")).unwrap(), b"nested");
+        let info = std::fs::read_to_string(data.join("Trash/info/2-a.mp4.trashinfo")).unwrap();
+        assert!(info.contains("/A%20Game/a.mp4\n"));
         std::fs::remove_dir_all(base).unwrap();
     }
 }
 
 /// Move one clip to the desktop Trash (XDG trash spec: `files/` + `info/*.trashinfo`), never delete it
-/// outright. `name` is a bare file name inside `dir`; anything else is rejected.
+/// outright. `name` is a decoded library name.
 #[cfg(unix)]
 pub fn trash(dir: &Path, name: &str) -> io::Result<()> {
     use std::io::{Error, ErrorKind::InvalidInput};
-    if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
-        return Err(Error::new(InvalidInput, "invalid clip name"));
-    }
-    let ext_ok = Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| VIDEO.iter().any(|v| e.eq_ignore_ascii_case(v)));
-    let source = dir.join(name);
-    let meta = std::fs::symlink_metadata(&source)?;
-    if !ext_ok || !meta.is_file() {
+    let source = resolve_clip(&fs::canonicalize(dir)?, name)?;
+    let name = name.rsplit('/').next().expect("validated clip name");
+    if name.starts_with('.') || !is_video(Path::new(name)) {
         return Err(Error::new(InvalidInput, "not a clip file"));
     }
     let data = std::env::var_os("XDG_DATA_HOME")
@@ -140,11 +326,10 @@ pub fn trash(dir: &Path, name: &str) -> io::Result<()> {
     let (files, info) = (data.join("Trash/files"), data.join("Trash/info"));
     std::fs::create_dir_all(&files)?;
     std::fs::create_dir_all(&info)?;
-    let abs = std::fs::canonicalize(&source)?;
     // Destination name: the clip's own name, bounded so `<name>.trashinfo` fits NAME_MAX; the original
     // path (and so the real name) is preserved in the metadata for restoring.
     let stem = if name.len() > 200 { format!("clip{}", Path::new(name).extension().and_then(|e| e.to_str()).map_or(String::new(), |e| format!(".{e}"))) } else { name.to_owned() };
-    let encoded = abs.to_string_lossy().bytes().map(|b| {
+    let encoded = source.to_string_lossy().bytes().map(|b| {
         if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }
     }).collect::<String>();
     let record = format!("[Trash Info]\nPath={encoded}\nDeletionDate={}\n", local_timestamp());
@@ -188,14 +373,7 @@ pub fn trash(dir: &Path, name: &str) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::other("NUL in path"));
-    let (from, to) = (c(from)?, c(to)?);
-    // SAFETY: both pointers are valid NUL-terminated strings for the duration of the call.
-    let rc = unsafe {
-        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE)
-    };
-    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    crate::game_folders::rename_noreplace_at(libc::AT_FDCWD, from.as_os_str(), libc::AT_FDCWD, to.as_os_str())
 }
 
 // Other Unixes have no portable no-replace rename here: refuse instead of risking an overwrite.
@@ -218,12 +396,20 @@ fn local_timestamp() -> String {
 
 /// Inverse of the `%XX` escaping used in `library` replies.
 pub fn unescape(text: &str) -> Option<String> {
+    decode_token(text).filter(|name| valid_clip_name(name))
+}
+
+pub(crate) fn decode_token(text: &str) -> Option<String> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            out.push(u8::from_str_radix(text.get(i + 1..i + 3)?, 16).ok()?);
+            let hex = text.get(i + 1..i + 3)?;
+            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
             out.push(bytes[i]);

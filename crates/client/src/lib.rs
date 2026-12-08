@@ -61,6 +61,9 @@ pub struct ShortcutStatus {
     pub backend: String,
     pub note: String,
     pub rows: Vec<ShortcutRow>,
+    /// Activations delivered by the desktop portal / executed by Core since Core started.
+    pub received: u64,
+    pub executed: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -484,7 +487,11 @@ impl Client {
         let mut out = ShortcutStatus { backend: parts.next().unwrap_or("none").into(), ..Default::default() };
         for field in parts {
             let Some((key, value)) = field.split_once('=') else { continue };
-            if key == "note" {
+            if key == "received" {
+                out.received = value.parse().unwrap_or(0);
+            } else if key == "executed" {
+                out.executed = value.parse().unwrap_or(0);
+            } else if key == "note" {
                 out.note = unescape(value).unwrap_or_default();
             } else if let Some((trigger, state)) = value.rsplit_once(',') {
                 out.rows.push(ShortcutRow {

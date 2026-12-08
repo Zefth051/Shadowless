@@ -40,6 +40,13 @@ impl Shortcuts {
         }
     }
 
+    /// Called by Core after it ran an action (Windows keeps no counters yet).
+    pub fn executed(&self) {}
+
+    pub fn activations(&self) -> (u64, u64) {
+        (0, 0)
+    }
+
     pub fn status(&self) -> Status {
         self.status.lock().map(|s| s.clone()).unwrap_or_else(|e| e.into_inner().clone())
     }

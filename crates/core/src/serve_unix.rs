@@ -397,7 +397,14 @@ fn gsr_command(
                     })
                     .collect();
                 // A named track with no sources preserves an otherwise empty slot.
-                let mut track_arg = format!("name:Track {number}");
+                // A system track that still contains the application audio is flagged in its name so
+                // players can avoid playing it together with the application tracks (doubled audio).
+                let here = |role: fn(&TrackRole) -> bool| tracks.iter().any(|t| t.number.get() == number && role(&t.role));
+                let system_all = app_count > 0 && sources.iter().any(|s| s == "default_output" || s.starts_with("device:")) && here(|r| matches!(r, TrackRole::System));
+                let system_all_exists = app_count > 0 && tracks.iter().any(|t| matches!(t.role, TrackRole::System))
+                    && !(devices.isolate && app_count == 1 && devices.output.is_none());
+                let suffix = if system_all { " (all audio)" } else if system_all_exists && here(|r| matches!(r, TrackRole::Application(_))) { " (app)" } else { "" };
+                let mut track_arg = format!("name:Track {number}{suffix}");
                 for source in sources {
                     track_arg.push('|');
                     track_arg.push_str(&source);

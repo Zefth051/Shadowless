@@ -3,9 +3,8 @@
 //! go to control subscribers. One trim runs at a time and survives a requester disconnect.
 
 use super::{ClientId, Core, Feed, Inbox, Message, LINE_LIMIT};
+use crate::library::{self, escape};
 use shadowless_media::{AudioSelection, CancellationToken, MediaService, ToolPaths, TrimMode, TrimRequest};
-use std::ffi::OsStr;
-use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -216,6 +215,7 @@ impl Core {
                 self.broadcast(Feed::Control, "event trim-progress 100");
                 self.broadcast(Feed::Control, &format!("event trim-done {name}"));
                 self.broadcast(Feed::Control, "event library-changed");
+                self.overlay_toast("export", "Export complete", &crate::library::unescape(&name).unwrap_or(name.clone()));
                 format!("ok {name}")
             }
             (kind, Err(reason)) => {
@@ -231,30 +231,17 @@ impl Core {
 }
 
 fn clip_name(escaped: &str) -> Option<String> {
-    if !escaped.bytes().all(|b| literal(b) || b == b'%') {
+    if !escaped.bytes().all(|b| library::token_byte(b) || matches!(b, b'%' | b'/')) {
         return None;
     }
-    let name = crate::library::unescape(escaped)?;
-    (Path::new(&name).file_name() == Some(OsStr::new(&name))
-        && !name.contains('\0')
-        && (!cfg!(windows) || !name.contains(':')))
-    .then_some(name)
+    library::unescape(escaped)
 }
 
-fn literal(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-}
-
-fn escape(name: &str) -> String {
-    let mut escaped = String::new();
-    for byte in name.bytes() {
-        if literal(byte) {
-            escaped.push(char::from(byte));
-        } else {
-            let _ = write!(escaped, "%{byte:02X}");
-        }
-    }
-    escaped
+fn export_name(root: &Path, output: &Path) -> Option<String> {
+    let relative = output.strip_prefix(root).ok()?;
+    let parts: Option<Vec<_>> = relative.iter().map(|part| part.to_str()).collect();
+    let name = parts?.join("/");
+    Some(escape(&name))
 }
 
 fn run(
@@ -266,13 +253,14 @@ fn run(
     inbox: &Inbox,
 ) -> Result<String, String> {
     let result = (|| -> Result<String, Box<dyn std::error::Error>> {
-        let source = Path::new(name);
-        let service = MediaService::new(&dir, tools)?;
-        if !dir.join(source).symlink_metadata()?.is_file() {
-            return Err("Source must be a clip file".into());
-        }
+        let root = std::fs::canonicalize(dir)?;
+        let service = MediaService::new(&root, tools)?;
         if let Operation::Merge(names) = &operation {
-            let paths: Vec<&Path> = names.iter().map(Path::new).collect();
+            let resolved = names
+                .iter()
+                .map(|name| library::resolve_clip(&root, name))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            let paths: Vec<_> = resolved.iter().map(PathBuf::as_path).collect();
             let mut last = 0;
             let mut reported = Instant::now();
             let output = service.merge(&paths, cancel, |fraction| {
@@ -286,9 +274,9 @@ fn run(
                     reported = Instant::now();
                 }
             })?;
-            let file = output.file_name().and_then(OsStr::to_str).ok_or("Invalid export name")?;
-            return Ok(escape(file));
+            return export_name(&root, &output).ok_or_else(|| "Invalid export name".into());
         }
+        let source = &library::resolve_clip(&root, name)?;
         match operation {
             Operation::Merge(_) => unreachable!(),
             Operation::Thumb { at, width } => {
@@ -327,11 +315,7 @@ fn run(
                         reported = Instant::now();
                     }
                 })?;
-                let file = output
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .ok_or("Invalid export name")?;
-                Ok(escape(file))
+                export_name(&root, &output).ok_or_else(|| "Invalid export name".into())
             }
         }
     })();
@@ -368,6 +352,71 @@ fn bounded_reason(reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_tokens_and_exports_include_game_folders() {
+        assert_eq!(clip_name("A%20Game%2Fclip.mp4").as_deref(), Some("A Game/clip.mp4"));
+        assert_eq!(clip_name("Game/clip.mp4").as_deref(), Some("Game/clip.mp4"));
+        for name in ["..%2Fx", "a/b/c", "/abs", "a%5Cb", "a//b", "a/"] {
+            assert!(clip_name(name).is_none(), "{name}");
+        }
+        let root = Path::new("clips");
+        assert_eq!(export_name(root, &root.join("A Game").join("clip.mp4")).as_deref(), Some("A%20Game%2Fclip.mp4"));
+        assert_eq!(export_name(root, &root.join("clip.mp4")).as_deref(), Some("clip.mp4"));
+        assert!(export_name(root, Path::new("outside/clip.mp4")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_probe_trim_and_merge_use_nested_clips() {
+        use std::fs;
+        use std::process::Command;
+
+        let tools = ToolPaths::default();
+        for tool in [&tools.ffmpeg, &tools.ffprobe] {
+            if let Err(error) = Command::new(tool).arg("-version").output() {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return;
+                }
+                panic!("Could not run {}: {error}", tool.display());
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("A Game")).unwrap();
+        let nested = "A Game/clip.mp4";
+        let output = Command::new(&tools.ffmpeg)
+            .args([
+                "-nostdin", "-v", "error",
+                "-f", "lavfi", "-i", "color=size=32x32:rate=10:duration=2",
+                "-c:v", "mpeg4",
+            ])
+            .arg(root.join(nested))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        fs::copy(root.join(nested), root.join("flat.mp4")).unwrap();
+        let cancel = CancellationToken::new();
+        let (inbox, _messages) = std::sync::mpsc::sync_channel(8);
+        let run_operation = |operation| run(root.to_owned(), tools.clone(), nested, operation, &cancel, &inbox);
+        let probe: shadowless_media::ClipInfo = serde_json::from_str(&run_operation(Operation::Probe).unwrap()).unwrap();
+        assert_eq!(probe.duration, Duration::from_secs(2));
+        let trimmed = run_operation(Operation::Trim {
+            start: Duration::ZERO,
+            end: Duration::from_secs(1),
+            tracks: None,
+            mode: TrimMode::Fast,
+        }).unwrap();
+        assert_eq!(clip_name(&trimmed).as_deref(), Some("A Game/clip_trimmed.mp4"));
+        let merged = run_operation(Operation::Merge(vec![nested.into(), "flat.mp4".into()])).unwrap();
+        assert_eq!(clip_name(&merged).as_deref(), Some("A Game/clip_merged.mp4"));
+        assert!(root.join("A Game/clip_trimmed.mp4").is_file());
+        assert!(root.join("A Game/clip_merged.mp4").is_file());
+
+        std::os::unix::fs::symlink(root.join("flat.mp4"), root.join("A Game/link.mp4")).unwrap();
+        let failure = run_operation(Operation::Merge(vec![nested.into(), "A Game/link.mp4".into()]));
+        assert_eq!(failure.unwrap_err(), "Source must be a clip file");
+    }
 
     #[test]
     fn trim_errors_fit_one_utf8_frame() {

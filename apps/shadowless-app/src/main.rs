@@ -1,4 +1,5 @@
 mod i18n;
+mod keys;
 mod launch;
 mod model;
 #[cfg(feature = "mpv")]
@@ -59,7 +60,7 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     // The bundle is registered by the first component, so select the language after creating it.
     select_language();
     #[cfg(feature = "mpv")]
-    let _player = player::attach(&window, options.clips_dir.clone());
+    let _player = player::attach(&window, options.clips_dir.clone(), endpoint.as_ref().ok().cloned());
     let _worker = start_worker(&window, endpoint, options.clips_dir)?;
     window.run()?;
     Ok(())
@@ -193,6 +194,7 @@ fn apply_update(window: &MainWindow, update: Update) {
         Update::Shortcuts(status) => {
             window.set_shortcut_backend(status.backend.as_str().into());
             window.set_shortcut_note(localize(window, &status.note));
+            window.set_shortcut_counters(format!("↯ {} / {}", status.received, status.executed).into());
             window.set_shortcut_rows(ModelRc::new(VecModel::from(
                 status
                     .rows
@@ -239,6 +241,16 @@ fn apply_update(window: &MainWindow, update: Update) {
                     "replay_secs" => window.set_setting_replay_secs(value.parse().unwrap_or(30)),
                     "codec" => window.set_setting_codec(value.into()),
                     "fps" => window.set_setting_fps(value.into()),
+                    "game_folders" => window.set_setting_game_folders(value == "on"),
+                    "icon" => window.set_look_icon(value.into()),
+                    "indicator" => window.set_look_indicator(value == "on"),
+                    "indicator_pos" => window.set_look_ipos(value.into()),
+                    "notify_style" => window.set_look_nstyle(value.into()),
+                    "notify_size" => window.set_look_nsize(value.into()),
+                    "notify_pos" => window.set_look_npos(value.into()),
+                    "notify_ms" => window.set_look_nms(value.parse().unwrap_or(3200)),
+                    "sound" => window.set_look_sound(value == "on"),
+                    "size_limit_mb" => window.set_look_limit(value.into()),
                     "autostart" => window.set_setting_autostart(value == "on"),
                     "presence" => window.set_setting_presence(value == "on"),
                     _ => {}
@@ -466,6 +478,21 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             if !window.get_action_pending() && window.get_connection() == "Connected" {
                 apply_audio_choice(&window, &audio_actions, &kind, &label);
             }
+        }
+    });
+    let (weak, capture_actions) = (window.as_weak(), setting_actions.clone());
+    window.on_capture_shortcut(move |id, text, ctrl, alt, shift, meta| {
+        let Some(window) = weak.upgrade() else { return };
+        if std::env::var_os("SHADOWLESS_DEBUG_KEYS").is_some() { eprintln!("key capture: text={:?} ctrl={ctrl} alt={alt} shift={shift} meta={meta}", text.as_str()); }
+        let Some(combo) = keys::combo(&text, ctrl, alt, shift, meta) else { return };
+        let key = match id.as_str() {
+            "toggle-overlay" => "shortcut_overlay",
+            "save-replay" => "shortcut_save",
+            "toggle-capture" => "shortcut_capture",
+            _ => "shortcut_pause",
+        };
+        if !window.get_action_pending() && window.get_connection() == "Connected" {
+            send_command(&window, &capture_actions, Command::Setting(key.into(), combo));
         }
     });
     let weak = window.as_weak();

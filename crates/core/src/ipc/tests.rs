@@ -54,6 +54,16 @@ fn peer(feed: Feed, inbox: &Inbox) -> (BufReader<File>, Receiver<()>) {
     )
 }
 
+/// Overlay frames minus the additive passive notifications (`{"ev":"toast",…}`).
+fn receive_overlay(client: &mut BufReader<File>) -> String {
+    loop {
+        let line = receive(client);
+        if !line.starts_with(r#"{"ev":"toast""#) && line != r#"{"ev":"saving"}"# {
+            return line;
+        }
+    }
+}
+
 fn receive(client: &mut BufReader<File>) -> String {
     let mut line = String::new();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -114,17 +124,17 @@ fn replay_and_overlay_protocol_survive_closing_every_client() {
         r#"{"ev":"interactive","on":false}"#,
         r#"{"ev":"toast-off"}"#,
     ] {
-        assert_eq!(receive(&mut overlay), expected);
+        assert_eq!(receive_overlay(&mut overlay), expected);
     }
 
     let (mut control, control_closed) = peer(Feed::Control, &inbox);
     send(&mut control, "start");
     assert_eq!(receive(&mut control), "ok");
-    assert_eq!(receive(&mut overlay), r#"{"ev":"replay","on":true}"#);
-    assert_eq!(receive(&mut overlay), r#"{"ev":"recording","on":true}"#);
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"replay","on":true}"#);
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"recording","on":true}"#);
     send(&mut control, "interactive on");
     assert_eq!(receive(&mut control), "ok");
-    assert_eq!(receive(&mut overlay), r#"{"ev":"interactive","on":true}"#);
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"interactive","on":true}"#);
     drop(control);
     drop(overlay);
     // The writers close only after Core handles both disconnects.
@@ -138,7 +148,7 @@ fn replay_and_overlay_protocol_survive_closing_every_client() {
         r#"{"ev":"interactive","on":true}"#,
         r#"{"ev":"toast-off"}"#,
     ] {
-        assert_eq!(receive(&mut overlay), expected);
+        assert_eq!(receive_overlay(&mut overlay), expected);
     }
 
     let (mut control, _) = peer(Feed::Control, &inbox);
@@ -154,19 +164,19 @@ fn replay_and_overlay_protocol_survive_closing_every_client() {
         r#"{"ev":"overlay-action","action":"save-30"}"#,
     );
     assert_eq!(
-        receive(&mut overlay),
+        receive_overlay(&mut overlay),
         r#"{"ev":"clip-saved","text":"Clip saved"}"#
     );
     assert_eq!(receive(&mut control), "event clip /mock/clip-1.mp4");
     send(&mut overlay, r#"{"ev":"overlay-closed"}"#);
-    assert_eq!(receive(&mut overlay), r#"{"ev":"interactive","on":false}"#);
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"interactive","on":false}"#);
     assert_eq!(receive(&mut control), "event overlay-closed");
-    assert_eq!(receive(&mut overlay), r#"{"ev":"toast-off"}"#);
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"toast-off"}"#);
 
     send(&mut control, "stop");
     assert_eq!(receive(&mut control), "ok");
-    assert_eq!(receive(&mut overlay), r#"{"ev":"replay","on":false}"#);
-    assert_eq!(receive(&mut overlay), r#"{"ev":"recording","on":false}"#);
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"replay","on":false}"#);
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"recording","on":false}"#);
     assert_eq!(receive(&mut control), "event state stopped");
     send(&mut control, "quit");
     assert_eq!(receive(&mut control), "bye");
@@ -387,4 +397,35 @@ exec ffmpeg "$@"
     send(&mut other, "quit");
     assert_eq!(receive(&mut other), "bye");
     server.join().unwrap();
+}
+
+#[test]
+fn saved_clip_is_filed_under_the_focused_game_only_when_enabled() {
+    let dir = std::env::temp_dir().join(format!("shadowless-gamefold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let clip = dir.join("clip-1.mp4");
+    std::fs::write(&clip, b"x").unwrap();
+    let (core, _inbox) = Core::new(Box::new(MockBackend::new("/mock".into())), AudioPlan::Mixed).unwrap();
+    let mut core = core.with_clips_dir(dir.clone()).with_game_detector(|| Some("Test: Game".to_owned()));
+    // off by default: untouched
+    assert_eq!(core.file_clip(clip.clone()), clip);
+    core.settings.set("game_folders", "on").unwrap();
+    let moved = core.file_clip(clip.clone());
+    assert_eq!(moved, dir.join("Test Game").join("clip-1.mp4"));
+    assert!(moved.exists() && !clip.exists());
+    // no focused game: untouched
+    let other = dir.join("clip-2.mp4");
+    std::fs::write(&other, b"y").unwrap();
+    let mut core = core.with_game_detector(|| None);
+    assert_eq!(core.file_clip(other.clone()), other);
+    // a path outside the clips dir is never moved
+    let outside = std::env::temp_dir().join(format!("shadowless-outside-{}.mp4", std::process::id()));
+    std::fs::write(&outside, b"z").unwrap();
+    let core = core.with_game_detector(|| Some("Game".to_owned()));
+    assert_eq!(core.file_clip(outside.clone()), outside);
+    assert!(outside.exists());
+    let _ = std::fs::remove_file(&outside);
+    let _ = std::fs::remove_dir_all(&dir);
 }

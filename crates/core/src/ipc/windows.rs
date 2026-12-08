@@ -73,6 +73,23 @@ pub fn serve_with_engine_host(
     serve_inner(socket, backend, AudioPlan::Mixed, Some(events), clips)
 }
 
+/// `%LOCALAPPDATA%\Shadowless\core-settings` (override: `SHADOWLESS_SETTINGS`); the folder is created on demand.
+fn game_catalog_path() -> Option<PathBuf> {
+    let path = std::env::var_os("SHADOWLESS_GAME_CATALOG")
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("game-catalog.json")))?;
+    path.is_file().then_some(path)
+}
+
+fn settings_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SHADOWLESS_SETTINGS") {
+        return Some(PathBuf::from(path));
+    }
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Shadowless");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("core-settings"))
+}
+
 fn serve_inner(
     socket: &Path,
     backend: Box<dyn CaptureBackend>,
@@ -92,8 +109,26 @@ fn serve_inner(
         Some(dir) => core.with_clips_dir(dir),
         None => core,
     };
-    // Opt-in (the Windows launcher sets it): tests and CI never register desktop-wide hotkeys.
-    let core = if std::env::var_os("SHADOWLESS_GLOBAL_SHORTCUTS").is_some_and(|v| v == "1") {
+    // Per-game clip folders: foreground exe -> shared game catalog (env override, else next to the Core binary).
+    let core = match game_catalog_path() {
+        Some(path) => {
+            let catalog = crate::presence::Catalog::load(&path);
+            let folders = crate::presence::Catalog::load(&path);
+            core.with_game_detector(move || crate::game_windows::foreground_game(&folders)).with_presence(crate::presence::Presence::start(
+                move || crate::game_windows::foreground_game(&catalog),
+                std::time::Duration::from_secs(5),
+            ))
+        }
+        None => core,
+    };
+    // Settings (shortcuts, audio, look) persist per user next to the other app data; tests/CI can point elsewhere.
+    let core = match settings_file() {
+        Some(path) => core.with_settings_path(path),
+        None => core,
+    };
+    // Opt-in (the Windows launcher sets it) or implied by shortcuts the user stored:
+    // tests and CI never register desktop-wide hotkeys.
+    let core = if std::env::var_os("SHADOWLESS_GLOBAL_SHORTCUTS").is_some_and(|v| v == "1") || core.has_stored_shortcuts() {
         core.with_shortcuts("Shadowless")
     } else {
         core
@@ -212,7 +247,7 @@ fn connect(path: &Path) -> io::Result<PipeStream> {
     }
 }
 
-fn open_client(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
+pub(crate) fn open_client(name: &[u16], access: u32) -> io::Result<OwnedHandle> {
     // SAFETY: callers pass a terminated name. Identification lets the server inspect the client SID.
     unsafe {
         owned(CreateFileW(
@@ -322,7 +357,7 @@ pub(crate) struct PipeStream {
 }
 
 impl PipeStream {
-    fn new(pipe: OwnedHandle) -> Self {
+    pub(crate) fn new(pipe: OwnedHandle) -> Self {
         Self {
             pipe: Arc::new(pipe),
             read_stop: None,

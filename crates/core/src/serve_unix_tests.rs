@@ -288,7 +288,7 @@ fn selected_devices_and_apps_reach_the_recorder_arguments() {
     .get_args()
     .map(|a| a.to_str().unwrap().to_owned())
     .collect();
-    for expected in ["name:Track 1|device:sink.hdmi.monitor", "name:Track 2|device:alsa_input.usb-X", "name:Track 3|app:Zen"] {
+    for expected in ["name:Track 1 (all audio)|device:sink.hdmi.monitor", "name:Track 2|device:alsa_input.usb-X", "name:Track 3 (app)|app:Zen"] {
         assert!(args.windows(2).any(|a| a[0] == "-a" && a[1] == expected), "{expected} in {args:?}");
     }
     let mixed: Vec<_> = gsr_command(
@@ -315,8 +315,8 @@ fn apps_share_a_track_and_the_single_app_is_isolated_from_the_system_track() {
     assert!(one.contains(&"name:Track 1|app-inverse:Zen".to_string()) && one.contains(&"name:Track 2|app:Zen".to_string()), "{one:?}");
     // Two app tracks cannot be subtracted from one mix: the system track stays complete.
     let two = args(&isolate, vec![system.clone(), app(2, "Zen"), app(3, "Game")]);
-    assert!(two.contains(&"name:Track 1|default_output".to_string()), "{two:?}");
+    assert!(two.contains(&"name:Track 1 (all audio)|default_output".to_string()), "{two:?}");
     // Several apps on one track.
     let shared = args(&AudioDevices::default(), vec![system, app(2, "Zen"), app(2, "Discord")]);
-    assert!(shared.contains(&"name:Track 2|app:Zen|app:Discord".to_string()), "{shared:?}");
+    assert!(shared.contains(&"name:Track 2 (app)|app:Zen|app:Discord".to_string()), "{shared:?}");
 }

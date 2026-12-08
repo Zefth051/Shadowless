@@ -233,3 +233,57 @@ msgstr "Este clip no tiene pistas de audio"
 
 msgid "Audio tracks to keep"
 msgstr "Pistas de audio que conservar"
+
+msgid "Audio"
+msgstr "Audio"
+
+msgid "Mute"
+msgstr "Silenciar"
+
+msgid "Unmute"
+msgstr "Activar sonido"
+
+msgid "Track “all audio” already contains the app tracks: they will sound louder"
+msgstr "La pista «todo el audio» ya contiene las pistas de aplicación: sonarán más fuerte"
+
+msgid "Press the combination… (Esc cancels, Backspace = default)"
+msgstr "Pulsa la combinación… (Esc cancela, Retroceso = predeterminada)"
+
+msgid "Portal shortcuts · click a field and press the new combination"
+msgstr "Atajos del portal · haz clic en un campo y pulsa la nueva combinación"
+
+msgid "Overlay, indicator and notifications"
+msgstr "Overlay, indicador y notificaciones"
+
+msgid "Show the status indicator while capturing"
+msgstr "Mostrar el indicador de estado mientras se captura"
+
+msgid "Play a sound when a clip is saved"
+msgstr "Reproducir un sonido al guardar un clip"
+
+msgid "Indicator position"
+msgstr "Posición del indicador"
+
+msgid "Icon colour"
+msgstr "Color del icono"
+
+msgid "Notification style"
+msgstr "Estilo de notificación"
+
+msgid "Size"
+msgstr "Tamaño"
+
+msgid "Position"
+msgstr "Posición"
+
+msgid "Notification duration · {} ms"
+msgstr "Duración de la notificación · {} ms"
+
+msgid "Replay size limit (MB, 0 = off)"
+msgstr "Límite de tamaño del replay (MB, 0 = desactivado)"
+
+msgid "The size limit is stored but the Linux capture engine (gpu-screen-recorder) keeps a time-based buffer and cannot enforce it."
+msgstr "El límite de tamaño se guarda, pero el motor de captura de Linux (gpu-screen-recorder) mantiene un búfer por tiempo y no puede aplicarlo."
+
+msgid "File saved clips in a folder per game (needs Discord presence catalog and a known focused game)"
+msgstr "Guardar los clips en una carpeta por juego (requiere el catálogo de juegos y un juego conocido en primer plano)"

@@ -1,18 +1,22 @@
-//! Discord Rich Presence over Discord's local IPC socket (port of the Linux client's
-//! `DiscordPresence`: same application id, framing, texts). Presence is shown only while a
+//! Shared game catalog and Discord Rich Presence over local IPC (same application id,
+//! framing, and texts as the Linux client's `DiscordPresence`). Presence is shown only while a
 //! known game is focused and capture is active; otherwise the activity is cleared.
 //! Off by default in the dev build; toggled by the `presence` setting.
 
+#[cfg(windows)]
+use crate::ipc::windows::{open_client, PipeStream};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const APPLICATION_ID: &str = "1571906955054948393";
 const MAX_PAYLOAD: usize = 64 * 1024;
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const LARGE_IMAGE: &str = "https://raw.githubusercontent.com/Zefth051/Shadowless/1af4b46fece262eac5446581db52d5f8dee14756/linux/app/assets/shadowless-moon.png";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +91,7 @@ impl Catalog {
 }
 
 /// Focused game on Hyprland (`hyprctl activewindow -j`), matched through the catalog.
+#[cfg(unix)]
 pub fn hyprland_game(catalog: &Catalog) -> Option<String> {
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
     let out = std::process::Command::new("hyprctl").args(["activewindow", "-j"]).output().ok()?;
@@ -114,7 +119,7 @@ pub fn frame(opcode: u32, payload: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn read_frame(stream: &mut UnixStream) -> io::Result<(u32, Vec<u8>)> {
+fn read_frame(stream: &mut impl Read) -> io::Result<(u32, Vec<u8>)> {
     let mut header = [0u8; 8];
     stream.read_exact(&mut header)?;
     let opcode = u32::from_le_bytes(header[..4].try_into().unwrap());
@@ -141,6 +146,7 @@ pub fn activity_command(nonce: &str, pid: u32, state: PresenceState, game: Optio
     serde_json::json!({"cmd": "SET_ACTIVITY", "nonce": nonce, "args": {"pid": pid, "activity": activity}}).to_string()
 }
 
+#[cfg(unix)]
 fn socket_paths() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(over) = std::env::var_os("SHADOWLESS_DISCORD_IPC_DIR") {
@@ -161,16 +167,48 @@ fn socket_paths() -> Vec<PathBuf> {
     dirs.iter().flat_map(|d| (0..10).map(move |i| d.join(format!("discord-ipc-{i}")))).collect()
 }
 
+#[cfg(unix)]
+type DiscordStream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type DiscordStream = PipeStream;
+
+#[cfg(unix)]
+fn open_discord_stream() -> io::Result<DiscordStream> {
+    let path = socket_paths()
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Discord is not running"))?;
+    let stream = DiscordStream::connect(path)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    Ok(stream)
+}
+
+#[cfg(windows)]
+fn open_discord_stream() -> io::Result<DiscordStream> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE};
+
+    for index in 0..10 {
+        let name: Vec<_> = format!(r"\\.\pipe\discord-ipc-{index}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        if let Ok(handle) = open_client(&name, FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE) {
+            let mut stream = PipeStream::new(handle);
+            stream.set_deadline(Instant::now() + IO_TIMEOUT);
+            return Ok(stream);
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::NotFound, "No Discord IPC pipe is available"))
+}
+
 struct Connection {
-    stream: UnixStream,
+    stream: DiscordStream,
 }
 
 impl Connection {
     fn open() -> io::Result<Self> {
-        let path = socket_paths().into_iter().find(|p| p.exists()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Discord is not running"))?;
-        let mut stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let mut stream = open_discord_stream()?;
         let hello = serde_json::json!({"v": 1, "client_id": APPLICATION_ID}).to_string();
         stream.write_all(&frame(0, hello.as_bytes()).unwrap())?;
         loop {
@@ -192,6 +230,8 @@ impl Connection {
     }
 
     fn set_activity(&mut self, state: PresenceState, game: Option<&str>) -> io::Result<()> {
+        #[cfg(windows)]
+        self.stream.set_deadline(Instant::now() + IO_TIMEOUT);
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let nonce = format!("sl-{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let body = activity_command(&nonce, std::process::id(), state, game);
@@ -315,7 +355,15 @@ fn run(shared: &Shared, detect: &dyn Fn() -> Option<String>, poll: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn frame_encodes_a_little_endian_header_and_raw_payload() {
+        let encoded = frame(1, b"{}\0").unwrap();
+        assert_eq!(encoded, b"\x01\x00\x00\x00\x03\x00\x00\x00{}\0");
+        assert_eq!(read_frame(&mut encoded.as_slice()).unwrap(), (1, b"{}\0".to_vec()));
+    }
 
     #[test]
     fn catalog_matches_exe_and_drops_ambiguous() {
@@ -327,6 +375,22 @@ mod tests {
     }
 
     #[test]
+    fn catalog_matches_windows_paths_in_candidate_order() {
+        let catalog = Catalog::from_json(
+            r#"{"games":[{"n":"First","e":["first.exe"]},{"n":"Second","e":["SECOND.EXE"]}]}"#,
+        );
+        assert_eq!(
+            catalog.identify([
+                r"C:\Games\unknown.exe",
+                r"\\?\C:\Games\Second\second.ExE",
+                "first.exe",
+            ]),
+            Some("Second"),
+        );
+        assert_eq!(catalog.identify([r"C:\Games\first"]), Some("First"));
+    }
+
+    #[test]
     fn activity_text_matches_the_existing_client() {
         let v: serde_json::Value = serde_json::from_str(&activity_command("n", 1, PresenceState::InstantClip, Some("Elden  Ring"))).unwrap();
         assert_eq!(v["args"]["activity"]["details"], "Clipping \"Elden Ring\"");
@@ -335,6 +399,7 @@ mod tests {
         assert!(frame(1, &vec![0; MAX_PAYLOAD + 1]).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn talks_to_a_fake_discord() {
         let dir = std::env::temp_dir().join(format!("sl-disc-{}", std::process::id()));

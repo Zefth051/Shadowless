@@ -27,8 +27,33 @@ pub struct Settings {
     pub apps: Vec<Vec<String>>,
     /// With exactly one app track, the system track excludes that app (no duplicated audio). Applies at launch.
     pub isolate_apps: Option<bool>,
+    /// File each saved clip into a subfolder named after the focused known game (off by default).
+    pub game_folders: Option<bool>,
     /// Stored triggers in `shortcuts::IDS` order; `None` = default.
     pub shortcuts: [Option<String>; 4],
+    /// Look and feel of indicator, notifications and the overlay (see [`LOOK_KEYS`]); only explicit choices.
+    pub look: std::collections::BTreeMap<String, String>,
+}
+
+/// Appearance settings with their accepted values (`None` = free numeric range checked in `look_value`).
+pub const LOOK_KEYS: [&str; 9] = [
+    "indicator", "indicator_pos", "notify_style", "notify_size", "notify_pos", "notify_ms", "sound", "icon", "size_limit_mb",
+];
+
+fn look_value(key: &str, value: &str) -> Result<String, String> {
+    let pick = |allowed: &[&str]| allowed.contains(&value).then(|| value.to_owned()).ok_or_else(|| format!("{key} must be one of {}", allowed.join(", ")));
+    let corners = ["top-left", "top-right", "bottom-left", "bottom-right"];
+    match key {
+        "indicator" | "sound" => parse_flag(value).map(|on| if on { "on" } else { "off" }.to_owned()),
+        "indicator_pos" | "notify_pos" => pick(&corners),
+        "notify_style" => pick(&["tile", "ring", "rail", "glass"]),
+        "notify_size" => pick(&["compact", "large"]),
+        "icon" => pick(&["mint", "violet", "blue", "amber", "rose"]),
+        "notify_ms" => value.parse::<u32>().ok().filter(|v| (1000..=15000).contains(v)).map(|v| v.to_string()).ok_or_else(|| "notify_ms must be 1000..=15000".into()),
+        // Stored for the original option; the GSR replay buffer is time-based and cannot enforce it.
+        "size_limit_mb" => value.parse::<u32>().ok().filter(|v| *v <= 100_000).map(|v| v.to_string()).ok_or_else(|| "size_limit_mb must be 0..=100000".into()),
+        _ => Err(format!("unknown setting {key}")),
+    }
 }
 
 pub const DEFAULT_REPLAY_SECS: u32 = 30;
@@ -42,8 +67,8 @@ impl Settings {
                     value
                         .parse::<u32>()
                         .ok()
-                        .filter(|v| (5..=600).contains(v))
-                        .ok_or("replay_secs must be 5..=600")?,
+                        .filter(|v| (5..=900).contains(v))
+                        .ok_or("replay_secs must be 5..=900")?,
                 );
             }
             k if crate::shortcuts::KEYS.contains(&k) => {
@@ -61,8 +86,13 @@ impl Settings {
             "input_device" => self.input_device = device(value)?,
             "app_audio" => self.apps = apps(value)?,
             "isolate_apps" => self.isolate_apps = Some(parse_flag(value)?),
+            "game_folders" => self.game_folders = Some(parse_flag(value)?),
             "presence" => self.presence = Some(parse_flag(value)?),
             "autostart" => self.autostart = Some(parse_flag(value)?),
+            k if LOOK_KEYS.contains(&k) => {
+                let v = look_value(k, value)?;
+                self.look.insert(k.to_owned(), v);
+            }
             "codec" => {
                 if !["h264", "hevc", "av1"].contains(&value) {
                     return Err("codec must be h264, hevc or av1".into());
@@ -136,11 +166,17 @@ impl Settings {
         if !self.apps.is_empty() {
             out.push(format!("app_audio={}", format_groups(&self.apps)));
         }
+        if let Some(g) = self.game_folders {
+            out.push(format!("game_folders={}", if g { "on" } else { "off" }));
+        }
         if let Some(p) = self.presence {
             out.push(format!("presence={}", if p { "on" } else { "off" }));
         }
         if let Some(a) = self.autostart {
             out.push(format!("autostart={}", if a { "on" } else { "off" }));
+        }
+        for (k, v) in &self.look {
+            out.push(format!("{k}={v}"));
         }
         out.join(" ")
     }
@@ -173,6 +209,12 @@ impl Settings {
         }
         if !self.apps.is_empty() {
             line.push_str(&format!(" app_audio={}", format_groups(&self.apps)));
+        }
+        if let Some(g) = self.game_folders {
+            line.push_str(&format!(" game_folders={}", if g { "on" } else { "off" }));
+        }
+        for (k, v) in &self.look {
+            line.push_str(&format!(" {k}={v}"));
         }
         line
     }
@@ -280,6 +322,20 @@ fn parse_flag(value: &str) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn look_settings_validate_and_round_trip() {
+        let mut s = super::Settings::default();
+        for (k, v) in [("notify_style", "tile"), ("notify_ms", "3200"), ("icon", "rose"), ("indicator", "off"), ("replay_secs", "900")] {
+            s.set(k, v).unwrap();
+        }
+        for (k, v) in [("notify_style", "neon"), ("notify_ms", "10"), ("icon", "teal"), ("replay_secs", "901"), ("indicator_pos", "middle")] {
+            assert!(s.set(k, v).is_err(), "{k}={v}");
+        }
+        let again = super::Settings::parse(&s.fields());
+        assert_eq!(again, s);
+        assert!(s.line().contains("notify_style=tile") && s.line().contains("replay_secs=900"));
+    }
+
     use super::*;
 
     #[test]

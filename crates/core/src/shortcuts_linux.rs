@@ -21,6 +21,8 @@ const DESCRIPTIONS: [&str; 4] =
 const LUA_TABLE: &str = "__shadowless_dev_bindings";
 
 pub struct Shortcuts {
+    /// Activations received from the portal / executed by Core (tells where an event is lost).
+    counters: Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>,
     changes: Option<Sender<[String; 4]>>,
     worker: Option<std::thread::JoinHandle<()>>,
     status: Arc<Mutex<Status>>,
@@ -33,11 +35,18 @@ impl Shortcuts {
         let (changes, rx) = mpsc::channel();
         let (shared, app_id) = (status.clone(), app_id.to_owned());
         let triggers = effective(stored);
+        let counters: Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)> = Default::default();
+        let received = counters.clone();
+        let activate = move |id: &str| {
+            received.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("Shadowless: portal delivered shortcut {id}");
+            activate(id);
+        };
         let worker = std::thread::Builder::new()
             .name("shortcuts".into())
             .spawn(move || run(&app_id, triggers, rx, &shared, Arc::new(activate)))
             .ok();
-        Self { changes: Some(changes), worker, status }
+        Self { counters, changes: Some(changes), worker, status }
     }
 
     /// Applies new effective triggers (rebinds the session).
@@ -45,6 +54,17 @@ impl Shortcuts {
         if let Some(changes) = &self.changes {
             let _ = changes.send(effective(stored));
         }
+    }
+
+    /// Called by Core after it ran an action.
+    pub fn executed(&self) {
+        self.counters.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `(received from the portal, executed by Core)`.
+    pub fn activations(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.counters.0.load(Relaxed), self.counters.1.load(Relaxed))
     }
 
     pub fn status(&self) -> Status {

@@ -1,15 +1,23 @@
-#![cfg(windows)]
-
+use shadowless_core_proto::Settings;
+#[cfg(windows)]
 use shadowless_core_proto::{request, serve, MockBackend, RestoreTokenStore};
+#[cfg(windows)]
 use std::io;
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
 use std::sync::mpsc;
+#[cfg(windows)]
 use std::thread;
+#[cfg(windows)]
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
 const WAIT: Duration = Duration::from_secs(5);
 
+#[cfg(windows)]
 fn unique_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!(
@@ -23,6 +31,7 @@ fn unique_name() -> String {
     )
 }
 
+#[cfg(windows)]
 fn command(path: &Path, line: &'static str) -> String {
     let path = path.to_owned();
     let (result, done) = mpsc::channel();
@@ -41,6 +50,7 @@ fn command(path: &Path, line: &'static str) -> String {
     done.recv_timeout(WAIT * 2).unwrap().unwrap()
 }
 
+#[cfg(windows)]
 #[test]
 fn commands_roundtrip_and_a_second_core_cannot_bind() {
     let endpoint = PathBuf::from(format!(r"\\.\pipe\{}", unique_name()));
@@ -70,6 +80,7 @@ fn commands_roundtrip_and_a_second_core_cannot_bind() {
     restarted.recv_timeout(WAIT).unwrap().unwrap();
 }
 
+#[cfg(windows)]
 #[test]
 fn rotates_tokens_and_recovers_the_backup() {
     struct TempDir(PathBuf);
@@ -94,4 +105,26 @@ fn rotates_tokens_and_recovers_the_backup() {
     );
     std::fs::write(directory.join("restore_token"), b"").unwrap();
     assert_eq!(store.load().unwrap().as_deref(), Some("previous-token"));
+}
+
+#[test]
+fn shortcuts_survive_replacing_the_settings_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings");
+
+    let mut settings = Settings::load(&path);
+    settings.set("shortcut_overlay", "Win%2BSpace").unwrap();
+    settings.set("shortcut_save", "Ctrl%2B9").unwrap();
+    settings.save(&path).unwrap();
+
+    let mut settings = Settings::load(&path);
+    assert_eq!(settings.shortcuts[0].as_deref(), Some("Super+Space"));
+    assert_eq!(settings.shortcuts[1].as_deref(), Some("Ctrl+9"));
+    settings.set("shortcut_overlay", "default").unwrap();
+    settings.set("shortcut_save", "Ctrl%2BF24").unwrap();
+    settings.save(&path).unwrap();
+
+    let settings = Settings::load(&path);
+    assert_eq!(settings.shortcuts[0], None);
+    assert_eq!(settings.shortcuts[1].as_deref(), Some("Ctrl+F24"));
 }

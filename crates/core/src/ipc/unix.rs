@@ -62,7 +62,8 @@ pub fn serve_full(
     let core = match game_catalog {
         Some(path) => {
             let catalog = crate::presence::Catalog::load(&path);
-            core.with_presence(crate::presence::Presence::start(
+            let folders = crate::presence::Catalog::load(&path);
+            core.with_game_detector(move || crate::presence::hyprland_game(&folders)).with_presence(crate::presence::Presence::start(
                 move || crate::presence::hyprland_game(&catalog),
                 std::time::Duration::from_secs(5),
             ))

@@ -129,11 +129,13 @@ pub(super) struct Core {
     supervisor: Supervisor,
     audio: AudioPlan,
     settings: Settings,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     presence: Option<crate::presence::Presence>,
     #[cfg(any(target_os = "linux", windows))]
     shortcuts: Option<Shortcuts>,
     paused: bool,
+    /// Focused known game (for per-game clip folders); `None` = not available.
+    game_detector: Option<Box<dyn Fn() -> Option<String> + Send>>,
     settings_path: Option<std::path::PathBuf>,
     clips_dir: Option<std::path::PathBuf>,
     inbox: Receiver<Message>,
@@ -172,11 +174,12 @@ impl Core {
                 supervisor,
                 audio,
                 settings: Settings::default(),
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 presence: None,
                 #[cfg(any(target_os = "linux", windows))]
                 shortcuts: None,
                 paused: false,
+                game_detector: None,
                 settings_path: None,
                 clips_dir: None,
                 inbox: messages,
@@ -192,14 +195,14 @@ impl Core {
 
     /// Persist UI-editable settings at `path` and apply the stored ones now.
     /// Discord presence worker; it follows the `presence` setting and capture state.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(super) fn with_presence(mut self, presence: crate::presence::Presence) -> Self {
         presence.set_enabled(self.settings.presence == Some(true));
         self.presence = Some(presence);
         self
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(super) fn with_settings_path(mut self, path: std::path::PathBuf) -> Self {
         self.settings = Settings::load(&path);
         if let Some(plan) = self.settings.audio_plan() {
@@ -219,7 +222,34 @@ impl Core {
         self
     }
 
+    pub(super) fn with_game_detector(mut self, detect: impl Fn() -> Option<String> + Send + 'static) -> Self {
+        self.game_detector = Some(Box::new(detect));
+        self
+    }
+
+    /// With `game_folders` on, moves a just-saved clip into `<clips>/<game>/`; any failure keeps the clip where it is.
+    fn file_clip(&self, path: std::path::PathBuf) -> std::path::PathBuf {
+        if self.settings.game_folders != Some(true) {
+            return path;
+        }
+        let (Some(detect), Some(clips)) = (&self.game_detector, &self.clips_dir) else { return path };
+        let Some(game) = detect() else { return path };
+        match crate::game_folders::file_into_game_folder(clips, &path, &game) {
+            Ok(moved) => moved,
+            Err(err) => {
+                eprintln!("Shadowless: could not file the clip under its game folder: {err}");
+                path
+            }
+        }
+    }
+
     /// Folder served by the library and media commands.
+    /// True when the stored settings contain an explicit shortcut.
+    #[cfg(windows)]
+    pub(super) fn has_stored_shortcuts(&self) -> bool {
+        self.settings.shortcuts.iter().any(Option::is_some)
+    }
+
     pub(super) fn with_clips_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.clips_dir = Some(dir);
         self
@@ -229,11 +259,11 @@ impl Core {
         let mut next = self.settings.clone();
         next.set(key, value)
             .map_err(contracts::BackendError::Transient)?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let (true, Some(presence)) = (key == "presence", &self.presence) {
             presence.set_enabled(next.presence == Some(true));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if key == "autostart" {
             crate::autostart::apply(next.autostart == Some(true)).map_err(contracts::BackendError::Transient)?;
         }
@@ -248,7 +278,12 @@ impl Core {
         if let (true, Some(plan)) = (key == "mic" || key == "app_audio", next.audio_plan()) {
             self.audio = plan;
         }
+        let look_changed = crate::settings::LOOK_KEYS.contains(&key) || key == "replay_secs";
         self.settings = next;
+        if look_changed {
+            let config = self.overlay_config();
+            self.broadcast(Feed::Overlay, &config);
+        }
         Ok("ok".into())
     }
 
@@ -342,7 +377,7 @@ impl Core {
 
     fn shortcut_action(&mut self, id: &str) {
         let result = match id {
-            "save-replay" => self.supervisor.save_clip(),
+            "save-replay" => self.request_save(),
             "toggle-capture" if self.overlay.replay || self.overlay.recording => self.supervisor.stop(),
             "toggle-capture" => self.supervisor.start(CaptureMode::Replay, self.audio.clone()),
             "pause-recording" => self.supervisor.set_paused(!self.paused),
@@ -352,8 +387,22 @@ impl Core {
             }
             _ => Ok(()),
         };
+        match &result {
+            Ok(()) => eprintln!("Shadowless: shortcut {id}: done"),
+            Err(err) => eprintln!("Shadowless: shortcut {id}: failed ({err:?})"),
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(shortcuts) = &self.shortcuts {
+            shortcuts.executed();
+        }
         if let Err(err) = result {
-            self.broadcast(Feed::Control, &format!("event failed {err:?}"));
+            let operation = match id {
+                "save-replay" => "save the clip",
+                "toggle-capture" => "start or stop capture",
+                "pause-recording" => "pause or resume",
+                _ => "run the shortcut",
+            };
+            self.broadcast(Feed::Control, &format!("event failed {}", explain(operation, &err)));
         }
     }
 
@@ -387,7 +436,7 @@ impl Core {
                 .set_paused(line == "pause on")
                 .map(|()| "ok".into()),
             "stop" => self.supervisor.stop().map(|()| "ok".into()),
-            "save" => self.supervisor.save_clip().map(|()| "ok".into()),
+            "save" => self.request_save().map(|()| "ok".into()),
             "caps" => self.supervisor.capabilities().map(|c| {
                 let audio = match self.audio.resolve(&c) {
                     Ok(plan) => format_audio_plan(&plan),
@@ -432,7 +481,13 @@ impl Core {
             "settings" => Ok(format!("settings {}", self.settings.line())),
             #[cfg(any(target_os = "linux", windows))]
             "shortcuts" => Ok(match &self.shortcuts {
-                Some(s) => s.status().line(&crate::shortcuts::effective(&self.settings.shortcuts)),
+                Some(s) => {
+                    let (received, executed) = s.activations();
+                    format!(
+                        "{} received={received} executed={executed}",
+                        s.status().line(&crate::shortcuts::effective(&self.settings.shortcuts))
+                    )
+                }
                 None => format!(
                     "shortcuts none {} note=Global%20shortcuts%20are%20not%20enabled",
                     crate::shortcuts::IDS
@@ -471,8 +526,8 @@ impl Core {
     fn overlay_input(&mut self, line: &str) {
         match Input::parse(line) {
             Some(Input::Save) => {
-                if let Err(err) = self.supervisor.save_clip() {
-                    self.broadcast(Feed::Control, &format!("event failed {err:?}"));
+                if let Err(err) = self.request_save() {
+                    self.broadcast(Feed::Control, &format!("event failed {}", explain("save the clip", &err)));
                 }
             }
             Some(Input::OpenEditor) => {
@@ -482,12 +537,115 @@ impl Core {
                 self.set_interactive(false);
                 self.broadcast(Feed::Control, "event overlay-closed");
             }
+            Some(Input::Hello) => {
+                let config = self.overlay_config();
+                self.broadcast(Feed::Overlay, &config);
+            }
+            Some(Input::GalleryRequest) => {
+                let gallery = self.overlay_gallery();
+                self.broadcast(Feed::Overlay, &gallery);
+            }
+            Some(Input::Buffer(secs)) => {
+                if let Err(err) = self.change_setting("replay_secs", &secs.to_string()) {
+                    self.broadcast(Feed::Control, &format!("event failed {}", explain("change the replay length", &err)));
+                }
+            }
+            Some(Input::Action(action)) => self.overlay_action(action),
             None => {}
         }
     }
 
+    /// Saves the clip and lets the passive indicator show the saving state.
+    fn request_save(&mut self) -> Result<(), contracts::BackendError> {
+        let result = self.supervisor.save_clip();
+        if result.is_ok() {
+            self.broadcast(Feed::Overlay, r#"{"ev":"saving"}"#);
+        }
+        result
+    }
+
+    fn overlay_action(&mut self, action: &str) {
+        let result = match action {
+            "replay-toggle" if self.overlay.replay => self.supervisor.stop(),
+            "replay-toggle" => self.supervisor.start(CaptureMode::Replay, self.audio.clone()),
+            "record-toggle" => self.supervisor.set_recording(!self.overlay.recording),
+            "pause-toggle" => self.supervisor.set_paused(!self.paused),
+            "sound-toggle" | "indicator-toggle" => {
+                let key = if action == "sound-toggle" { "sound" } else { "indicator" };
+                let on = self.settings.look.get(key).map_or(true, |v| v == "on");
+                self.change_setting(key, if on { "off" } else { "on" }).map(|_| ())
+            }
+            view => {
+                // Views that live in the main app: Core only relays the request to subscribed UIs.
+                self.broadcast(Feed::Control, &format!("event overlay-action {view}"));
+                return;
+            }
+        };
+        if let Err(err) = result {
+            let operation = match action {
+                "replay-toggle" => "toggle Instant Replay",
+                "record-toggle" => "start or stop recording",
+                _ => "pause or resume",
+            };
+            let reason = explain(operation, &err);
+            self.broadcast(Feed::Control, &format!("event failed {reason}"));
+        }
+    }
+
+    /// One passive notification for the overlay process (it picks style, size, position and sound).
+    pub(super) fn overlay_toast(&mut self, kind: &str, title: &str, detail: &str) {
+        let frame = format!(
+            r#"{{"ev":"toast","kind":"{kind}","title":{},"detail":{}}}"#,
+            json_str(title),
+            json_str(detail)
+        );
+        self.broadcast(Feed::Overlay, &frame);
+    }
+
+    fn overlay_config(&self) -> String {
+        let look = |key: &str, default: &str| self.settings.look.get(key).cloned().unwrap_or_else(|| default.to_owned());
+        let on = |key: &str, default: &str| look(key, default) == "on";
+        format!(
+            r#"{{"ev":"config","indicator":{},"ipos":"{}","nstyle":"{}","nsize":"{}","npos":"{}","nms":{},"sound":{},"icon":"{}","buffer":{},"limit":{},"paused":{}}}"#,
+            on("indicator", "on"),
+            look("indicator_pos", "top-right"),
+            look("notify_style", "tile"),
+            look("notify_size", "compact"),
+            look("notify_pos", "top-right"),
+            look("notify_ms", "3200"),
+            on("sound", "on"),
+            look("icon", "violet"),
+            self.settings.replay_secs_or_default(),
+            look("size_limit_mb", "0"),
+            self.paused,
+        )
+    }
+
+    fn overlay_gallery(&self) -> String {
+        let mut items = Vec::new();
+        let mut total = 0;
+        if let Some(dir) = &self.clips_dir {
+            if let Ok(page) = crate::library::page(dir, 0) {
+                for token in page.split(' ').skip(1) {
+                    if let Some(count) = token.strip_prefix("total=") {
+                        total = count.parse().unwrap_or(0);
+                    }
+                    let mut parts = token.splitn(3, ':');
+                    if let (Some(size), Some(mtime), Some(name)) = (parts.next(), parts.next(), parts.next()) {
+                        if let (Ok(size), Ok(mtime), Some(name)) = (size.parse::<u64>(), mtime.parse::<u64>(), crate::library::unescape(name)) {
+                            if items.len() < 12 {
+                                items.push(format!("[{},{size},{mtime}]", json_str(&name)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        format!(r#"{{"ev":"gallery","total":{total},"items":[{}]}}"#, items.join(","))
+    }
+
     fn publish_backend(&mut self, event: Event) {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(presence) = &self.presence {
             use crate::presence::PresenceState;
             match &event {
@@ -509,10 +667,13 @@ impl Core {
                 if self.overlay.replay != replay {
                     self.overlay.replay = replay;
                     self.broadcast(Feed::Overlay, &overlay::flag("replay", replay));
+                    let detail = format!("Buffer of {} s", self.settings.replay_secs_or_default());
+                    self.overlay_toast(if replay { "replay-on" } else { "replay-off" }, if replay { "Instant Replay on" } else { "Instant Replay off" }, if replay { &detail } else { "The buffer is no longer kept" });
                 }
                 if self.overlay.recording != recording {
                     self.overlay.recording = recording;
                     self.broadcast(Feed::Overlay, &overlay::flag("recording", recording));
+                    self.overlay_toast(if recording { "rec-on" } else { "rec-off" }, if recording { "Recording started" } else { "Recording stopped" }, "");
                 }
                 match state {
                     State::Replaying => "event state replaying",
@@ -524,20 +685,33 @@ impl Core {
             Event::RecordingChanged(on) => {
                 self.overlay.recording = on;
                 self.broadcast(Feed::Overlay, &overlay::flag("recording", on));
+                self.overlay_toast(if on { "rec-on" } else { "rec-off" }, if on { "Recording started" } else { "Recording stopped" }, "");
                 format!("event recording {on}")
             }
             Event::ClipSaved { path, .. } => {
+                let path = self.file_clip(path);
                 self.overlay.toast_until = Some(Instant::now() + TOAST_DURATION);
                 self.broadcast(Feed::Overlay, CLIP_SAVED);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.overlay_toast("saved", "Clip saved", &name);
                 format!(
                     "event clip {}",
                     path.to_string_lossy().replace(['\r', '\n'], " ")
                 )
             }
-            Event::Failed(error) => format!("event failed {error:?}"),
-            Event::AudioDegraded { reason } => format!("event audio-degraded {reason:?}"),
+            Event::Failed(error) => {
+                self.overlay_toast("error", "Capture error", &format!("{error:?}"));
+                format!("event failed {error:?}")
+            }
+            Event::AudioDegraded { reason } => {
+                self.overlay_toast("device", "Audio device unavailable", &format!("{reason:?}"));
+                format!("event audio-degraded {reason:?}")
+            }
             Event::PauseChanged(on) => {
                 self.paused = on;
+                self.overlay_toast(if on { "pause" } else { "resume" }, if on { "Recording paused" } else { "Recording resumed" }, "");
+                let config = self.overlay_config();
+                self.broadcast(Feed::Overlay, &config);
                 format!("event paused {on}")
             }
             Event::AuthenticationChanged(on) => format!("event authenticating {on}"),
@@ -572,6 +746,35 @@ impl Core {
             }
         }
     }
+}
+
+/// One line saying which operation failed and why, in words (events end up on screen).
+/// JSON string literal (quotes, backslashes and control characters escaped).
+fn json_str(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn explain(operation: &str, err: &contracts::BackendError) -> String {
+    use contracts::BackendError::*;
+    let reason = match err {
+        Unsupported => "not available in the current capture mode (for example, pause only works while recording)".to_owned(),
+        NotRunning => "capture is not running".to_owned(),
+        PermissionRequired(kind) => format!("permission required ({kind:?})"),
+        EngineCrashed { code } => format!("the capture engine stopped (code {code})"),
+        Transient(message) => message.clone(),
+        UnknownResult { reason, .. } => format!("the result is unknown ({reason})"),
+    };
+    format!("Could not {operation}: {reason}").replace(['\r', '\n'], " ")
 }
 
 fn format_audio_plan(plan: &AudioPlan) -> String {

@@ -43,7 +43,20 @@ pub(super) enum Input {
     Save,
     OpenEditor,
     Closed,
+    /// The overlay (re)connected and wants the current appearance settings.
+    Hello,
+    /// The overlay opened its gallery view and wants the newest clips.
+    GalleryRequest,
+    /// Fixed vocabulary only: `replay-toggle`, `record-toggle`, `pause-toggle`, `open-<view>`.
+    Action(&'static str),
+    /// Replay length chosen in the overlay (seconds, from a fixed list).
+    Buffer(u32),
 }
+
+const ACTIONS: [&str; 10] = [
+    "replay-toggle", "record-toggle", "pause-toggle", "sound-toggle", "indicator-toggle", "open-gallery", "open-audio", "open-mic", "open-folder", "open-settings",
+];
+const BUFFERS: [u32; 7] = [15, 30, 60, 120, 300, 600, 900];
 
 impl Input {
     pub(super) fn parse(line: &str) -> Option<Self> {
@@ -54,7 +67,15 @@ impl Input {
         let (key, value, rest) = field(line)?;
         let rest = rest.trim_start_matches(JSON_WHITESPACE);
         if rest.is_empty() {
-            return (key == "ev" && value == "overlay-closed").then_some(Self::Closed);
+            if key != "ev" {
+                return None;
+            }
+            return match value.as_str() {
+                "overlay-closed" => Some(Self::Closed),
+                "hello" => Some(Self::Hello),
+                "gallery-request" => Some(Self::GalleryRequest),
+                _ => None,
+            };
         }
 
         let (other_key, other_value, rest) = field(rest.strip_prefix(',')?)?;
@@ -71,6 +92,17 @@ impl Input {
             | ("action", "save-30", "ev", "overlay-action") => Some(Self::Save),
             ("ev", "overlay-action", "action", "open-editor")
             | ("action", "open-editor", "ev", "overlay-action") => Some(Self::OpenEditor),
+            ("ev", "overlay-action", "action", token) | ("action", token, "ev", "overlay-action") => {
+                if let Some(action) = ACTIONS.iter().find(|a| **a == token) {
+                    Some(Self::Action(action))
+                } else {
+                    token
+                        .strip_prefix("buffer-")
+                        .and_then(|n| n.parse::<u32>().ok())
+                        .filter(|n| BUFFERS.contains(n))
+                        .map(Self::Buffer)
+                }
+            }
             _ => None,
         }
     }
@@ -131,5 +163,12 @@ mod tests {
             Input::parse(r#" { "action" : "save-\u0033\u0030", "ev" : "overlay-action" } "#),
             Some(Input::Save),
         );
+        assert_eq!(Input::parse(r#"{"ev":"hello"}"#), Some(Input::Hello));
+        assert_eq!(Input::parse(r#"{"ev":"gallery-request"}"#), Some(Input::GalleryRequest));
+        assert_eq!(Input::parse(r#"{"ev":"overlay-action","action":"pause-toggle"}"#), Some(Input::Action("pause-toggle")));
+        assert_eq!(Input::parse(r#"{"ev":"overlay-action","action":"buffer-900"}"#), Some(Input::Buffer(900)));
+        for bad in ["buffer-901", "buffer-0", "open-shell", "replay-toggle-x", "buffer-"] {
+            assert_eq!(Input::parse(&format!(r#"{{"ev":"overlay-action","action":"{bad}"}}"#)), None, "{bad}");
+        }
     }
 }

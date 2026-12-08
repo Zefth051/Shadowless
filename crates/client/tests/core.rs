@@ -65,7 +65,13 @@ fn serve(
 }
 
 fn event(receiver: &Receiver<CoreEvent>) -> CoreEvent {
-    receiver.recv_timeout(WAIT).unwrap()
+    loop {
+        // Passive notification frames (`{"ev":"toast",…}`) are additive on the overlay feed.
+        match receiver.recv_timeout(WAIT).unwrap() {
+            CoreEvent::Other(line) if line.starts_with(r#"{"ev":"toast""#) || line == r#"{"ev":"saving"}"# => continue,
+            other => return other,
+        }
+    }
 }
 
 struct RecordingMock {
@@ -150,7 +156,7 @@ fn requests_and_both_event_feeds() {
     let mut input =
         UnixStream::connect(shadowless_core_proto::overlay_socket_path(&endpoint)).unwrap();
     writeln!(input, r#"{{"ev":"overlay-action","action":"save-30"}}"#).unwrap();
-    assert_eq!(event(&control), Error("NotRunning".into()));
+    assert_eq!(event(&control), Error("Could not save the clip: capture is not running".into()));
 
     client.start().unwrap();
     for feed in [&control, &overlay] {

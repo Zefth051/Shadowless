@@ -1,3 +1,5 @@
+mod audio;
+
 use super::protocol::{hello_engine, read_event, VERSION};
 use super::{HostProcess, ProcessSpawner, DEFAULT_STABLE_PERIOD};
 use crate::ipc::windows::{connect_to_child, millis_until, pipe_name, PipeStream, PIPE_PREFIX};
@@ -227,7 +229,7 @@ impl HostProcess for WindowsHost {
     }
 
     fn capabilities(&mut self) -> io::Result<Value> {
-        let mut reply = self.exchange(&json!({"cmd": "caps"}))?;
+        let mut reply = self.exchange_request(&json!({"cmd": "caps"}))?;
         if reply["ev"] != "caps" || !reply["caps"].is_object() {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
@@ -238,23 +240,11 @@ impl HostProcess for WindowsHost {
     }
 
     fn exchange(&mut self, request: &Value) -> io::Result<Value> {
-        self.child.ensure_alive()?;
-        let timeout = match request["cmd"].as_str() {
-            Some("replay-start") => Duration::from_secs(36),
-            Some("replay-save" | "replay-stop" | "status") => Duration::from_secs(16),
-            _ => self.request_timeout,
-        };
-        let bytes = request.to_string();
-        if bytes.len() > super::protocol::MAX_LINE_BYTES {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "EngineHost request exceeds 64 KiB",
-            ));
+        let mut reply = self.exchange_request(request)?;
+        if request["cmd"] == "caps" {
+            audio::allow_audio_negotiation(&mut reply);
         }
-        let pipe = self.pipe.get_mut();
-        pipe.set_deadline(Instant::now() + timeout);
-        writeln!(pipe, "{bytes}")?;
-        read_event(&mut self.pipe)
+        Ok(reply)
     }
 
     fn failure(&self) -> contracts::BackendError {
@@ -276,6 +266,28 @@ impl HostProcess for WindowsHost {
             let _ = self.child.wait(millis_until(deadline));
         }
         // JobChild closes the job even if the protocol failed or the host didn't exit.
+    }
+}
+
+impl WindowsHost {
+    fn exchange_request(&mut self, request: &Value) -> io::Result<Value> {
+        self.child.ensure_alive()?;
+        let timeout = match request["cmd"].as_str() {
+            Some("replay-start") => Duration::from_secs(36),
+            Some("replay-save" | "replay-stop" | "status") => Duration::from_secs(16),
+            _ => self.request_timeout,
+        };
+        let bytes = request.to_string();
+        if bytes.len() > super::protocol::MAX_LINE_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "EngineHost request exceeds 64 KiB",
+            ));
+        }
+        let pipe = self.pipe.get_mut();
+        pipe.set_deadline(Instant::now() + timeout);
+        writeln!(pipe, "{bytes}")?;
+        read_event(&mut self.pipe)
     }
 }
 

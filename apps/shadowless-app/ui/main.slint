@@ -81,6 +81,60 @@ component Card inherits Rectangle {
     clip: true;
 }
 
+// Click, then press the combination: Esc cancels, Backspace asks for the default.
+component KeyCapture inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    in property <string> hint;
+    callback captured(string, bool, bool, bool, bool);
+    callback reset();
+    width: 200px;
+    height: 32px;
+    border-radius: 8px;
+    background: fs.has-focus ? #2a2342 : Theme.chip;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.accent : #2b3140;
+    animate background { duration: 120ms; }
+    // Modifier state is also tracked from the key events themselves: some input paths (remote
+    // desktops, virtual keyboards) deliver the modifier key press without the modifier mask.
+    property <bool> m-ctrl;
+    property <bool> m-alt;
+    property <bool> m-shift;
+    property <bool> m-meta;
+    fs := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { m-ctrl = false; m-alt = false; m-shift = false; m-meta = false; }
+        key-pressed(e) => {
+            if (e.text == Key.Control || e.text == Key.ControlR) { m-ctrl = true; return accept; }
+            if (e.text == Key.Alt || e.text == Key.AltGr) { m-alt = true; return accept; }
+            if (e.text == Key.Shift || e.text == Key.ShiftR) { m-shift = true; return accept; }
+            if (e.text == Key.Meta || e.text == Key.MetaR) { m-meta = true; return accept; }
+            if (e.text == Key.Escape) { self.clear-focus(); return accept; }
+            if (e.text == Key.Backspace) { root.reset(); self.clear-focus(); return accept; }
+            root.captured(e.text, e.modifiers.control || m-ctrl, e.modifiers.alt || m-alt, e.modifiers.shift || m-shift, e.modifiers.meta || m-meta);
+            accept
+        }
+        key-released(e) => {
+            if (e.text == Key.Control || e.text == Key.ControlR) { m-ctrl = false; }
+            if (e.text == Key.Alt || e.text == Key.AltGr) { m-alt = false; }
+            if (e.text == Key.Shift || e.text == Key.ShiftR) { m-shift = false; }
+            if (e.text == Key.Meta || e.text == Key.MetaR) { m-meta = false; }
+            accept
+        }
+        TouchArea { clicked => { fs.focus(); } }
+    }
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        overflow: elide;
+        color: fs.has-focus ? white : Theme.text;
+        font-size: 13px;
+        text: fs.has-focus ? root.hint : root.value;
+    }
+}
+
 component Heading inherits Text {
     color: white;
     font-size: 22px;
@@ -121,6 +175,14 @@ export component MainWindow inherits Window {
     callback leave-player();
     in property <bool> player-available;
     in-out property <string> player-error;
+    in-out property <[TrackRow]> player-tracks: [];
+    in-out property <float> player-volume: 100;
+    in-out property <bool> player-muted: false;
+    in-out property <string> player-audio-info;
+    in-out property <bool> player-overlap: false;
+    callback toggle-player-track(int);
+    callback set-player-volume(float);
+    callback toggle-player-mute();
     in-out property <string> current-name;
     in-out property <bool> paused;
     in-out property <float> position;
@@ -151,6 +213,16 @@ export component MainWindow inherits Window {
     in-out property <bool> setting-presence: false;
     in-out property <string> setting-codec: "h264";
     in-out property <string> setting-fps: "30";
+    in-out property <bool> setting-game-folders: false;
+    in-out property <string> look-icon: "violet";
+    in-out property <bool> look-indicator: true;
+    in-out property <string> look-ipos: "top-right";
+    in-out property <string> look-nstyle: "tile";
+    in-out property <string> look-nsize: "compact";
+    in-out property <string> look-npos: "top-right";
+    in-out property <int> look-nms: 3200;
+    in-out property <bool> look-sound: true;
+    in-out property <string> look-limit: "0";
     in-out property <[string]> audio-output-labels: [];
     in-out property <[string]> audio-input-labels: [];
     in-out property <string> audio-output-current;
@@ -162,7 +234,9 @@ export component MainWindow inherits Window {
     in-out property <[ShortcutRow]> shortcut-rows: [];
     in-out property <string> shortcut-backend: "none";
     in-out property <string> shortcut-note;
+    in-out property <string> shortcut-counters;
     callback refresh-shortcuts();
+    callback capture-shortcut(string, string, bool, bool, bool, bool);
 
     in-out property <string> page: "dashboard";
     property <bool> connected: connection == "Connected";
@@ -312,6 +386,31 @@ export component MainWindow inherits Window {
         if root.player-error != "" : Detail { text: root.player-error; color: #ffb5af; }
         Rectangle { vertical-stretch: 1; }
         HorizontalLayout {
+            spacing: 16px;
+            height: 28px;
+            Detail { text: @tr("Audio"); vertical-alignment: center; }
+            for track[i] in root.player-tracks : CheckBox {
+                text: track.label;
+                checked: track.on;
+                toggled => { root.toggle-player-track(i); }
+            }
+            if root.player-overlap : Detail { text: @tr("Track “all audio” already contains the app tracks: they will sound louder"); color: #e0b363; vertical-alignment: center; }
+            if root.player-tracks.length == 0 : Detail { text: @tr("This clip has no audio tracks"); vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            height: 28px;
+            Button { text: root.player-muted ? @tr("Unmute") : @tr("Mute"); clicked => { root.toggle-player-mute(); } }
+            Slider {
+                width: 200px;
+                minimum: 0; maximum: 130;
+                value: root.player-volume;
+                changed(v) => { root.player-volume = v; root.set-player-volume(v); }
+            }
+            Detail { text: Math.round(root.player-volume) + " %"; vertical-alignment: center; }
+            Detail { text: root.player-audio-info; vertical-alignment: center; }
+        }
+        HorizontalLayout {
             spacing: 12px;
             height: 40px;
             Button { text: root.paused ? @tr("Play") : @tr("Pause"); clicked => { root.toggle-pause(); } }
@@ -418,6 +517,12 @@ export component MainWindow inherits Window {
                     toggled => { root.change-setting("presence", self.checked ? "on" : "off"); }
                 }
                 Switch {
+                    text: @tr("File saved clips in a folder per game (needs Discord presence catalog and a known focused game)");
+                    checked: root.setting-game-folders;
+                    enabled: root.actions-enabled;
+                    toggled => { root.change-setting("game_folders", self.checked ? "on" : "off"); }
+                }
+                Switch {
                     text: @tr("Record microphone on its own track");
                     checked: root.setting-mic;
                     enabled: root.actions-enabled;
@@ -481,11 +586,90 @@ export component MainWindow inherits Window {
                 Detail { text: @tr("Replay length · {} s", root.setting-replay-secs); }
                 Slider {
                     minimum: 5;
-                    maximum: 300;
+                    maximum: 900;
                     value: root.setting-replay-secs;
                     enabled: root.actions-enabled;
                     released(v) => { root.change-setting("replay_secs", "\{Math.round(v)}"); }
                 }
+            }
+        }
+        Heading { text: @tr("Overlay, indicator and notifications"); }
+        Card {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                Switch {
+                    text: @tr("Show the status indicator while capturing");
+                    checked: root.look-indicator;
+                    enabled: root.actions-enabled;
+                    toggled => { root.change-setting("indicator", self.checked ? "on" : "off"); }
+                }
+                Switch {
+                    text: @tr("Play a sound when a clip is saved");
+                    checked: root.look-sound;
+                    enabled: root.actions-enabled;
+                    toggled => { root.change-setting("sound", self.checked ? "on" : "off"); }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Detail { text: @tr("Indicator position"); vertical-alignment: center; }
+                    ComboBox {
+                        model: ["top-right", "top-left", "bottom-right", "bottom-left"];
+                        current-value: root.look-ipos;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-setting("indicator_pos", v); }
+                    }
+                    Detail { text: @tr("Icon colour"); vertical-alignment: center; }
+                    ComboBox {
+                        model: ["violet", "mint", "blue", "rose", "amber"];
+                        current-value: root.look-icon;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-setting("icon", v); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Detail { text: @tr("Notification style"); vertical-alignment: center; }
+                    ComboBox {
+                        model: ["tile", "ring", "rail", "glass"];
+                        current-value: root.look-nstyle;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-setting("notify_style", v); }
+                    }
+                    Detail { text: @tr("Size"); vertical-alignment: center; }
+                    ComboBox {
+                        model: ["compact", "large"];
+                        current-value: root.look-nsize;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-setting("notify_size", v); }
+                    }
+                    Detail { text: @tr("Position"); vertical-alignment: center; }
+                    ComboBox {
+                        model: ["top-right", "top-left", "bottom-right", "bottom-left"];
+                        current-value: root.look-npos;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-setting("notify_pos", v); }
+                    }
+                }
+                Detail { text: @tr("Notification duration · {} ms", root.look-nms); }
+                Slider {
+                    minimum: 1000;
+                    maximum: 15000;
+                    value: root.look-nms;
+                    enabled: root.actions-enabled;
+                    released(v) => { root.change-setting("notify_ms", "\{Math.round(v)}"); }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Detail { text: @tr("Replay size limit (MB, 0 = off)"); vertical-alignment: center; }
+                    ComboBox {
+                        model: ["0", "250", "500", "1000", "2000", "5000", "10000"];
+                        current-value: root.look-limit;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-setting("size_limit_mb", v); }
+                    }
+                }
+                Detail { text: @tr("The size limit is stored but the Linux capture engine (gpu-screen-recorder) keeps a time-based buffer and cannot enforce it."); }
             }
         }
         Detail { text: root.error-text; color: #ff8a8a; visible: root.error-text != ""; }
@@ -503,11 +687,12 @@ export component MainWindow inherits Window {
                               row.id == "save-replay" ? @tr("Save clip") :
                               row.id == "toggle-capture" ? @tr("Start or stop capture") : @tr("Pause or resume");
                     }
-                    LineEdit {
-                        width: 200px;
-                        text: row.trigger;
+                    KeyCapture {
+                        value: row.trigger;
+                        hint: @tr("Press the combination… (Esc cancels, Backspace = default)");
                         enabled: root.actions-enabled;
-                        accepted(v) => { root.change-setting("shortcut_" + (row.id == "toggle-overlay" ? "overlay" : row.id == "save-replay" ? "save" : row.id == "toggle-capture" ? "capture" : "pause"), v == "" ? "default" : v); }
+                        captured(text, ctrl, alt, shift, meta) => { root.capture-shortcut(row.id, text, ctrl, alt, shift, meta); }
+                        reset => { root.change-setting("shortcut_" + (row.id == "toggle-overlay" ? "overlay" : row.id == "save-replay" ? "save" : row.id == "toggle-capture" ? "capture" : "pause"), "default"); }
                     }
                     Detail {
                         vertical-alignment: center;
@@ -519,7 +704,8 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 12px;
                     Button { text: @tr("Refresh status"); clicked => { root.refresh-shortcuts(); } }
-                    Detail { vertical-alignment: center; text: root.shortcut-backend == "none" ? @tr("Global shortcuts unavailable. Bind the Core command in your compositor instead.") + " " + root.shortcut-note : @tr("Portal shortcuts · type e.g. Ctrl+Shift+F10 and press Enter"); }
+                    Detail { vertical-alignment: center; text: root.shortcut-counters; }
+                    Detail { vertical-alignment: center; text: root.shortcut-backend == "none" ? @tr("Global shortcuts unavailable. Bind the Core command in your compositor instead.") + " " + root.shortcut-note : @tr("Portal shortcuts · click a field and press the new combination"); }
                 }
             }
         }
