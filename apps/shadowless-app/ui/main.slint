@@ -1,4 +1,4 @@
-import { Button, ListView } from "std-widgets.slint";
+import { Button, ListView, Switch, Slider } from "std-widgets.slint";
 
 export struct Clip { name: string, size: string, modified: string }
 export enum Action { start-replay, stop, save-clip }
@@ -46,7 +46,9 @@ export component MainWindow inherits Window {
     preferred-height: 700px;
     min-width: 760px;
     min-height: 470px;
-    background: Theme.bg;
+
+    // No window background: on the player page libmpv draws into the uncovered area.
+    Rectangle { x: 200px; width: parent.width - 200px; height: parent.height; background: root.page == "player" ? transparent : Theme.bg; }
 
     in property <[Clip]> clips;
     in property <string> clips-message;
@@ -60,8 +62,20 @@ export component MainWindow inherits Window {
     in-out property <string> toast;
     in-out property <int> toast-generation;
     callback action(Action);
+    callback open-clip(string);
+    callback toggle-pause();
+    callback seek(float);
+    callback leave-player();
+    in property <bool> player-available;
+    in-out property <string> current-name;
+    in-out property <bool> paused;
+    in-out property <float> position;
+    in-out property <float> duration;
+    callback change-setting(string, string);
+    in-out property <bool> setting-mic;
+    in-out property <int> setting-replay-secs: 30;
 
-    property <string> page: "dashboard";
+    in-out property <string> page: "dashboard";
     property <bool> connected: connection == "Connected";
     property <bool> actions-enabled: connected && !action-pending;
 
@@ -140,6 +154,10 @@ export component MainWindow inherits Window {
                     width: parent.width;
                     height: 54px;
                     y: 0;
+                    TouchArea {
+                        enabled: root.player-available;
+                        clicked => { root.current-name = clip.name; root.page = "player"; root.open-clip(clip.name); }
+                    }
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
@@ -160,6 +178,31 @@ export component MainWindow inherits Window {
         }
     }
 
+    if page == "player" : VerticalLayout {
+        x: 200px;
+        width: root.width - 200px;
+        height: root.height;
+        padding: 20px;
+        spacing: 8px;
+        // libmpv draws underneath this transparent area (left margin 200px, bottom 96px).
+        Heading { text: root.current-name; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 12px;
+            height: 40px;
+            Button { text: root.paused ? "Play" : "Pause"; clicked => { root.toggle-pause(); } }
+            Button { text: "Back"; clicked => { root.leave-player(); root.page = "library"; } }
+            Detail { text: Math.round(root.position) + " / " + Math.round(root.duration) + " s"; vertical-alignment: center; }
+        }
+        Slider {
+            height: 24px;
+            minimum: 0;
+            maximum: 1;
+            value: root.duration > 0 ? root.position / root.duration : 0;
+            released(v) => { root.seek(v); }
+        }
+    }
+
     if page == "settings" : VerticalLayout {
         x: 200px;
         width: root.width - 200px;
@@ -167,7 +210,27 @@ export component MainWindow inherits Window {
         spacing: 16px;
         alignment: start;
         Heading { text: "Settings"; }
-        Detail { text: root.caps-summary; }
+        Card {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                Switch {
+                    text: "Record microphone on its own track";
+                    checked: root.setting-mic;
+                    enabled: root.actions-enabled;
+                    toggled => { root.change-setting("mic", self.checked ? "on" : "off"); }
+                }
+                Detail { text: "Replay length · " + root.setting-replay-secs + " s"; }
+                Slider {
+                    minimum: 5;
+                    maximum: 300;
+                    value: root.setting-replay-secs;
+                    enabled: root.actions-enabled;
+                    released(v) => { root.change-setting("replay_secs", "\{Math.round(v)}"); }
+                }
+            }
+        }
+        Detail { text: "Applies the next time replay starts. " + root.caps-summary; }
     }
 
     Rectangle {
@@ -201,7 +264,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-            nav := TouchArea { clicked => { keys.focus(); root.page = item.k; } }
+            nav := TouchArea { clicked => { keys.focus(); if (root.page == "player") { root.leave-player(); } root.page = item.k; } }
         }
     }
 

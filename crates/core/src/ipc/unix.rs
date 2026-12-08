@@ -20,6 +20,10 @@ pub fn serve_with_audio(
     let control = socket::Socket::bind(socket)?;
     let overlay = socket::Socket::bind(&overlay_socket_path(socket))?;
     let (core, inbox) = Core::new(backend, audio)?;
+    let core = match socket.parent() {
+        Some(dir) => core.with_settings_path(dir.join("settings")),
+        None => core,
+    };
 
     for (socket, feed) in [(&control, Feed::Control), (&overlay, Feed::Overlay)] {
         let listener = socket.listener.try_clone()?;

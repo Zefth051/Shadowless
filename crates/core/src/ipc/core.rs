@@ -1,5 +1,6 @@
 use super::overlay::{self, Input, Overlay, CLIP_SAVED, TOAST_OFF};
 use crate::rss_kb;
+use crate::settings::Settings;
 use contracts::{
     AudioDegradation, AudioPlan, CaptureBackend, CaptureMode, Event, RecoveryPolicy, State,
     Supervisor, TrackRole,
@@ -113,6 +114,8 @@ fn read_client(stream: impl Read, id: ClientId, inbox: &Inbox) -> io::Result<()>
 pub(super) struct Core {
     supervisor: Supervisor,
     audio: AudioPlan,
+    settings: Settings,
+    settings_path: Option<std::path::PathBuf>,
     inbox: Receiver<Message>,
     clients: HashMap<ClientId, Client>,
     overlay: Overlay,
@@ -146,6 +149,8 @@ impl Core {
             Self {
                 supervisor,
                 audio,
+                settings: Settings::default(),
+                settings_path: None,
                 inbox: messages,
                 clients: HashMap::new(),
                 overlay: Overlay::default(),
@@ -153,6 +158,32 @@ impl Core {
             },
             inbox,
         ))
+    }
+
+    /// Persist UI-editable settings at `path` and apply the stored ones now.
+    #[cfg(unix)]
+    pub(super) fn with_settings_path(mut self, path: std::path::PathBuf) -> Self {
+        if path.exists() {
+            self.settings = Settings::load(&path);
+            self.audio = self.settings.audio_plan();
+        }
+        self.settings_path = Some(path);
+        self
+    }
+
+    fn change_setting(&mut self, key: &str, value: &str) -> Result<String, contracts::BackendError> {
+        let mut next = self.settings.clone();
+        next.set(key, value)
+            .map_err(contracts::BackendError::Transient)?;
+        if let Some(path) = &self.settings_path {
+            next.save(path)
+                .map_err(|e| contracts::BackendError::Transient(e.to_string()))?;
+        }
+        if key == "mic" {
+            self.audio = next.audio_plan();
+        }
+        self.settings = next;
+        Ok("ok".into())
     }
 
     pub(super) fn run(mut self) -> io::Result<u64> {
@@ -245,6 +276,14 @@ impl Core {
                     c.per_app_audio, c.dynamic_audio_tracks, c.game_capture
                 )
             }),
+            "settings" => Ok(format!("settings {}", self.settings.line())),
+            other if other.starts_with("set ") => {
+                let mut f = other[4..].splitn(2, ' ');
+                match (f.next(), f.next()) {
+                    (Some(k), Some(v)) => self.change_setting(k, v),
+                    _ => Err(contracts::BackendError::Transient("usage: set <key> <value>".into())),
+                }
+            }
             "rss" => Ok(format!("rss_kb {}", rss_kb())),
             "interactive on" | "interactive off" => {
                 self.set_interactive(line == "interactive on");

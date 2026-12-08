@@ -5,6 +5,7 @@ mod ipc;
 #[cfg(unix)]
 mod portal;
 mod private_fs;
+mod settings;
 mod token_store;
 #[cfg(windows)]
 mod win_security;

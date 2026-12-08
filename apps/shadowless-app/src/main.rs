@@ -1,5 +1,7 @@
 mod launch;
 mod model;
+#[cfg(feature = "mpv")]
+mod player;
 mod selftest;
 mod worker;
 
@@ -13,7 +15,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, UNIX_EPOCH};
-use worker::{Update, Worker};
+use worker::{Command, Update, Worker};
 
 slint::include_modules!();
 
@@ -47,7 +49,11 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
         Ok((endpoint, child)) => (Ok(endpoint), child),
         Err(err) => (Err(format!("Could not launch Core: {err}")), None),
     };
+    #[cfg(feature = "mpv")]
+    slint::BackendSelector::new().renderer_name("femtovg".into()).select()?;
     let window = MainWindow::new()?;
+    #[cfg(feature = "mpv")]
+    let _player = player::attach(&window, options.clips_dir.clone());
     let _worker = start_worker(&window, endpoint, options.clips_dir)?;
     window.run()?;
     Ok(())
@@ -94,6 +100,15 @@ fn apply_update(window: &MainWindow, update: Update) {
                 }
             });
         }
+        Update::Settings(pairs) => {
+            for (key, value) in pairs {
+                match key.as_str() {
+                    "mic" => window.set_setting_mic(value == "on"),
+                    "replay_secs" => window.set_setting_replay_secs(value.parse().unwrap_or(30)),
+                    _ => {}
+                }
+            }
+        }
         Update::Clips(clips, message) => {
             window.set_clips(ModelRc::new(VecModel::from(
                 clips.into_iter().map(clip_row).collect::<Vec<_>>(),
@@ -121,19 +136,37 @@ fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
     );
 }
 
-fn bind_actions(window: &MainWindow, actions: SyncSender<Action>) {
+fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
+    let setting_actions = actions.clone();
     let weak = window.as_weak();
     window.on_action(move |action| {
         if let Some(window) = weak.upgrade() {
             if !window.get_action_pending() && window.get_connection() == "Connected" {
-                match actions.try_send(action) {
-                    Ok(()) => window.set_action_pending(true),
-                    Err(err) => window
-                        .set_error_text(format!("Could not send command to Core: {err}").into()),
-                }
+                send_command(&window, &actions, Command::Action(action));
             }
         }
     });
+    let weak = window.as_weak();
+    window.on_change_setting(move |key, value| {
+        if let Some(window) = weak.upgrade() {
+            if !window.get_action_pending() && window.get_connection() == "Connected" {
+                send_command(
+                    &window,
+                    &setting_actions,
+                    Command::Setting(key.to_string(), value.to_string()),
+                );
+            }
+        }
+    });
+}
+
+fn send_command(window: &MainWindow, actions: &SyncSender<Command>, command: Command) {
+    match actions.try_send(command) {
+        Ok(()) => window.set_action_pending(true),
+        Err(err) => {
+            window.set_error_text(format!("Could not send command to Core: {err}").into())
+        }
+    }
 }
 
 fn clip_row(file: ClipFile) -> Clip {

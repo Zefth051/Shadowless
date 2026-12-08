@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio.Wasapi" Version="2.3.0" />
+    <Compile Include="../Shadowless/ObsReplayEngine*.cs;../Shadowless/ObsNative*.cs" Link="Shared/%(Filename)%(Extension)" />
+    <Compile Include="../Shadowless/AudioDevices.cs;../Shadowless/AudioDeviceNotifications.cs;../Shadowless/CaptureAdapterPolicy.cs;../Shadowless/CaptureOverlay.cs;../Shadowless/EncoderCapabilities.cs;../Shadowless/GpuPreference.cs;../Shadowless/ObsLogBridge.cs;../Shadowless/ObsPluginDataCache.cs;../Shadowless/ProcessAudioReconciler.cs;../Shadowless/Interop/CaptureInterop.cs;../Shadowless/Interop/ProcessTopology.cs" Link="Shared/%(Filename)%(Extension)" />
+    <InternalsVisibleTo Include="Shadowless.EngineHost" />
+  </ItemGroup>
+</Project>

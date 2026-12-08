@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const EXPECTED: [&str; 4] = ["Connected", "Replaying", "ClipSaved", "Stopped"];
+const EXPECTED: [&str; 6] = ["Connected", "Replaying", "ClipSaved", "Stopped", "SettingChanged", "SettingPersisted"];
 
 pub fn run() -> ExitCode {
     let observed = Rc::new(RefCell::new(Vec::new()));
@@ -84,8 +84,17 @@ fn exercise(observed: Rc<RefCell<Vec<&'static str>>>) -> Result<(), Box<dyn Erro
                 && !window.get_recording()
                 && window.get_last_event() == "Replay stopped" =>
             {
-                ("Stopped", None)
+                trace.push("Stopped");
+                window.invoke_change_setting("mic".into(), "on".into());
+                window.set_action_pending(true);
+                return;
             }
+            4 if window.get_setting_mic() => {
+                window.invoke_change_setting("replay_secs".into(), "45".into());
+                window.set_action_pending(true);
+                ("SettingChanged", None)
+            }
+            5 if window.get_setting_replay_secs() == 45 => ("SettingPersisted", None),
             _ => return,
         };
         trace.push(state);

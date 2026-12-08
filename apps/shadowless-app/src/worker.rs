@@ -15,10 +15,17 @@ const EVENT_BATCH: usize = 32;
 
 pub enum Update {
     Dashboard(Dashboard),
-    Connected(Dashboard, SyncSender<Action>),
+    Connected(Dashboard, SyncSender<Command>),
     ActionFinished(Dashboard),
     Toast(String),
     Clips(Vec<ClipFile>, String),
+    Settings(Vec<(String, String)>),
+}
+
+/// What the UI can ask Core to do.
+pub enum Command {
+    Action(Action),
+    Setting(String, String),
 }
 
 type Publish = dyn Fn(Update) -> bool;
@@ -132,6 +139,10 @@ impl Session {
         })
     }
 
+    fn publish_settings(&mut self, publish: &Publish) -> io::Result<bool> {
+        Ok(publish(Update::Settings(self.commands.settings()?)))
+    }
+
     fn run(
         &mut self,
         dashboard: &mut Dashboard,
@@ -143,6 +154,7 @@ impl Session {
         let (send, actions) = mpsc::sync_channel(1);
         if !publish(Update::Connected(dashboard.clone(), send))
             || !publish_clips(clips_dir, publish)
+            || !self.publish_settings(publish)?
         {
             return Ok(());
         }
@@ -173,11 +185,20 @@ impl Session {
             }
 
             match actions.recv_timeout(POLL_INTERVAL) {
-                Ok(action) => {
-                    let (label, result) = match action {
-                        Action::StartReplay => ("start replay", self.commands.start()),
-                        Action::Stop => ("stop capture", self.commands.stop()),
-                        Action::SaveClip => ("save clip", self.commands.save()),
+                Ok(command) => {
+                    let (label, result) = match command {
+                        Command::Action(Action::StartReplay) => {
+                            ("start replay", self.commands.start())
+                        }
+                        Command::Action(Action::Stop) => ("stop capture", self.commands.stop()),
+                        Command::Action(Action::SaveClip) => ("save clip", self.commands.save()),
+                        Command::Setting(key, value) => {
+                            let result = self.commands.set_setting(&key, &value);
+                            if result.is_ok() {
+                                self.publish_settings(publish)?;
+                            }
+                            ("change setting", result)
+                        }
                     };
                     match result {
                         Ok(()) => dashboard.error.clear(),

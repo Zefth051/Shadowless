@@ -171,3 +171,23 @@ fn replay_and_overlay_protocol_survive_closing_every_client() {
     assert_eq!(receive(&mut control), "bye");
     assert_eq!(server.join().unwrap(), 4);
 }
+
+#[test]
+fn settings_are_validated_applied_and_reported() {
+    let (core, inbox) = Core::new(Box::new(MockBackend::new("/mock".into())), AudioPlan::Mixed).unwrap();
+    let server = thread::spawn(move || core.run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    send(&mut control, "settings");
+    assert_eq!(receive(&mut control), "settings mic=off replay_secs=30");
+    send(&mut control, "set mic on");
+    assert_eq!(receive(&mut control), "ok");
+    send(&mut control, "caps");
+    assert!(receive(&mut control).ends_with("audio=tracks:1=system,2=mic"));
+    send(&mut control, "set replay_secs 2");
+    assert!(receive(&mut control).starts_with("err Transient"));
+    send(&mut control, "set bogus 1");
+    assert!(receive(&mut control).starts_with("err Transient"));
+    send(&mut control, "quit");
+    assert_eq!(receive(&mut control), "bye");
+    server.join().unwrap();
+}

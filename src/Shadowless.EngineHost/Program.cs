@@ -6,17 +6,9 @@ using System.Text.Json;
 
 namespace Shadowless.EngineHost;
 
-/// <summary>Engine operations exposed by the host protocol.</summary>
-public interface IEngine : IDisposable
-{
-    string Name { get; }
-    object Capabilities();
-    string? SetRunning(bool running);
-}
-
 /// <summary>
-/// OS-dependent capability rules, mirrored from ObsReplayEngine (ProcessLoopbackMinimumBuild 20348, WindowsGraphicsCaptureMinimumBuild 18362) until the
-/// engine itself is extracted and this class is replaced by the real thing. Pure function of the Windows version so every OS can be tested.
+/// OS-level capability reply, also used by fake-engine fixtures. The active
+/// graph supplies process-audio source availability.
 /// </summary>
 public static class OsCapabilities
 {
@@ -46,24 +38,19 @@ public static class OsCapabilities
     }
 }
 
-public sealed class FakeEngine : IEngine
-{
-    private readonly Version _os;
-    public FakeEngine(Version os) { _os = os; }
-    public string Name => "fake";
-    // The native process-audio plugin is not linked into the fake engine: availability reflects only the OS rule plus "source missing".
-    public object Capabilities() => OsCapabilities.For(_os, processAudioSourcePresent: false);
-    public string? SetRunning(bool running) => "bad-state";
-    public void Dispose() { }
-}
-
-public static class Program
+public static partial class Program
 {
     private const int ProtocolVersion = 1;
     private const int MaxLineBytes = 64 * 1024;
+    private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web)
+    {
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+    };
 
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["--qa-protocol"]) return await RunProtocolQaAsync();
+
         string pipeName = "shadowless-engine-" + WindowsIdentity.GetCurrent().User!.Value;
         Version os = Environment.OSVersion.Version;
         string? runtimeDirectory = null;
@@ -97,7 +84,7 @@ public static class Program
         try
         {
             // Explicit DACL: exactly the current user's SID. (PipeOptions.CurrentUserOnly alone grants the token OWNER, which is the
-            // Administrators group for an elevated user: CI showed S-1-5-32-544.) No no ACE for Everyone, the Users group, Anonymous or network principals.
+            // Administrators group for an elevated user: CI showed S-1-5-32-544.) Keep one allow ACE for the current user.
             var security = new PipeSecurity();
             security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User!,
                 PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance, AccessControlType.Allow));
@@ -111,7 +98,11 @@ public static class Program
         }
         await using (server)
         {
+            bool startSmokeProbe = runtimeDirectory is not null;
+            if (runtimeDirectory is null && File.Exists(Path.Combine(AppContext.BaseDirectory, "obs.dll")))
+                runtimeDirectory = AppContext.BaseDirectory;
             IEngine engine = runtimeDirectory is null ? new FakeEngine(os) : new ObsRuntimeEngine(os, runtimeDirectory);
+            var protocol = new ProtocolSession(engine);
             using CancellationTokenSource stopping = new CancellationTokenSource();
 
             void CancelHost(object? sender, ConsoleCancelEventArgs e)
@@ -121,55 +112,49 @@ public static class Program
                 catch (ObjectDisposedException) { /* the host already finished exiting */ }
             }
 
-            void OnProcessExit(object? sender, EventArgs e) => engine.Dispose();
-
             try
             {
-                if (runtimeDirectory is not null)
+                Console.CancelKeyPress += CancelHost;
+                try
                 {
-                    Console.CancelKeyPress += CancelHost;
-                    AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
-                    // A failed startup leaves the pipe available for capabilities and a retry.
-                    engine.SetRunning(true);
-                }
-                while (!shutdown)
-                {
-                    await server.WaitForConnectionAsync(stopping.Token);
-                    connections++;
-                    shutdown = await ServeClientAsync(server, engine, connections, stopping.Token);
-                    if (!shutdown)
+                    if (startSmokeProbe)
+                        engine.SetRunning(true);
+                    while (!shutdown)
                     {
-                        engine.SetRunning(false);
-                        server.Disconnect();
+                        await server.WaitForConnectionAsync(stopping.Token);
+                        connections++;
+                        shutdown = await ServeClientAsync(server, protocol, connections, stopping.Token);
+                        if (!shutdown)
+                        {
+                            engine.ClientDisconnected();
+                            server.Disconnect();
+                        }
                     }
                 }
+                catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+                finally { engine.Dispose(); }
             }
-            catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
-            finally
+            catch (HostTerminationException ex)
             {
-                try { engine.Dispose(); }
-                finally
-                {
-                    if (runtimeDirectory is not null)
-                    {
-                        Console.CancelKeyPress -= CancelHost;
-                        AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
-                    }
-                }
+                System.Diagnostics.Trace.WriteLine(ex);
+                return 4;
             }
+            finally { Console.CancelKeyPress -= CancelHost; }
         }
         return 0;
     }
 
-    private static async Task<bool> ServeClientAsync(NamedPipeServerStream pipe, IEngine engine, long connection, CancellationToken cancellationToken)
+    private static async Task<bool> ServeClientAsync(NamedPipeServerStream pipe, ProtocolSession protocol, long connection, CancellationToken cancellationToken)
     {
         var buffer = new byte[4096];
         using var line = new MemoryStream();
         async Task Send(object o)
         {
-            byte[] b = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(o) + "\n");
-            await pipe.WriteAsync(b, cancellationToken);
-            await pipe.FlushAsync(cancellationToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            byte[] b = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(o, WireJson) + "\n");
+            await pipe.WriteAsync(b, deadline.Token);
+            await pipe.FlushAsync(deadline.Token);
         }
         try
         {
@@ -192,45 +177,134 @@ public static class Program
                     string text = Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length);
                     line.SetLength(0);
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (await HandleAsync(text, engine, connection, pipe, Send)) return true;
+                    if (await protocol.HandleAsync(text, connection, () => DescribeAcl(pipe), Send)) return true;
                 }
             }
         }
         catch (IOException) { /* client vanished */ }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { /* reply deadline */ }
         return false;
     }
 
-    private static async Task<bool> HandleAsync(string text, IEngine engine, long connection, NamedPipeServerStream pipe, Func<object, Task> send)
+    private sealed class ProtocolSession(IEngine engine)
     {
-        JsonDocument doc;
-        try { doc = JsonDocument.Parse(text); }
-        catch (JsonException) { await send(new { ev = "error", code = "malformed" }); return false; }
-        using (doc)
+        private long _generation;
+        private long _lastRequestId;
+
+        internal async Task<bool> HandleAsync(string text, long connection, Func<object> acl, Func<object, Task> send)
         {
-            string? cmd = doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("cmd", out var c) ? c.GetString() : null;
-            switch (cmd)
+            JsonDocument doc;
+            try { doc = JsonDocument.Parse(text); }
+            catch (JsonException) { await send(new { ev = "error", code = "malformed" }); return false; }
+            using (doc)
             {
-                case "hello":
-                    int v = doc.RootElement.TryGetProperty("v", out var ver) && ver.TryGetInt32(out int vi) ? vi : -1;
-                    if (v != ProtocolVersion) { await send(new { ev = "error", code = "version", supported = ProtocolVersion }); return false; }
-                    await send(new { ev = "hello", v = ProtocolVersion, engine = engine.Name, connection });
+                JsonElement request = doc.RootElement;
+                if (request.ValueKind != JsonValueKind.Object ||
+                    !request.TryGetProperty("cmd", out var command) || command.ValueKind != JsonValueKind.String)
+                {
+                    await send(new { ev = "error", code = "malformed" });
                     return false;
-                case "caps": await send(new { ev = "caps", caps = engine.Capabilities() }); return false;
-                case "status": await send(new { ev = "status", connection, pid = Environment.ProcessId }); return false;
-                case "acl": await send(new { ev = "acl", entries = DescribeAcl(pipe) }); return false;
-                case "engine-start":
-                case "engine-stop":
-                    string? error = engine.SetRunning(cmd == "engine-start");
-                    if (error is null) await send(new { ev = cmd });
-                    else await send(new { ev = "error", code = error });
-                    return false;
-                case "shutdown":
-                    engine.Dispose();
-                    try { await send(new { ev = "bye" }); }
-                    catch (IOException) { /* shutdown was requested before the client vanished */ }
-                    return true;
-                default: await send(new { ev = "error", code = "unknown-command" }); return false;
+                }
+                string? cmd = command.GetString();
+                switch (cmd)
+                {
+                    case "hello":
+                        if (!TryReadInt(request, "v", out long version) || version != ProtocolVersion)
+                        {
+                            await send(new { ev = "error", code = "version", supported = ProtocolVersion });
+                            return false;
+                        }
+                        await send(new { ev = "hello", v = ProtocolVersion, engine = engine.Name, connection, generation = _generation, lastRequestId = _lastRequestId });
+                        return false;
+                    case "caps": await send(new { ev = "caps", caps = engine.Capabilities() }); return false;
+                    case "acl": await send(new { ev = "acl", entries = acl() }); return false;
+                    case "status":
+                        long? statusId = TryReadInt(request, "id", out long number) && number > 0 ? number : null;
+                        if (statusId is null && request.TryGetProperty("id", out _))
+                            await send(new { ev = "error", code = "invalid-request-id", generation = _generation });
+                        else
+                            await send(new { ev = "status", id = statusId, connection, pid = Environment.ProcessId, generation = _generation, lastRequestId = _lastRequestId, replay = engine.Status() });
+                        return false;
+                    case "replay-start":
+                    case "replay-save":
+                    case "replay-stop":
+                        await HandleReplayAsync(cmd, request, send);
+                        return false;
+                    case "engine-start":
+                    case "engine-stop":
+                        string? error = engine.SetRunning(cmd == "engine-start");
+                        if (error is null) await send(new { ev = cmd });
+                        else await send(new { ev = "error", code = error });
+                        return false;
+                    case "shutdown":
+                        engine.Dispose();
+                        try { await send(new { ev = "bye" }); }
+                        catch (IOException) { /* shutdown was requested before the client vanished */ }
+                        catch (OperationCanceledException) { /* shutdown still takes effect */ }
+                        return true;
+                    default: await send(new { ev = "error", code = "unknown-command" }); return false;
+                }
             }
+        }
+
+        private async Task HandleReplayAsync(string cmd, JsonElement request, Func<object, Task> send)
+        {
+            Task Error(EngineError error, long? id = null) =>
+                send(new { ev = "error", id, generation = _generation, code = error.Code,
+                    detail = error.Detail is { Length: > 1024 } detail ? detail[..1024] : error.Detail });
+
+            if (!TryReadInt(request, "id", out long id) || id <= 0)
+            {
+                await Error(new("invalid-request-id"));
+                return;
+            }
+            if (request.TryGetProperty("generation", out _) &&
+                (!TryReadInt(request, "generation", out long generation) || generation != _generation))
+            {
+                await Error(new("stale-generation"), id);
+                return;
+            }
+            if (id <= _lastRequestId)
+            {
+                await Error(new("duplicate-or-old-request"), id);
+                return;
+            }
+            // Host-wide fencing survives reconnect and cannot grow with traffic.
+            // Record the ID before handling the mutation, including rejection.
+            _lastRequestId = id;
+            EngineError? error = cmd switch
+            {
+                "replay-start" => StartReplay(request),
+                "replay-save" => engine.ReplaySave(id),
+                _ => engine.ReplayStop(),
+            };
+            if (error is not null)
+                await Error(error, id);
+            else
+                await send(new { ev = cmd, id, generation = _generation });
+        }
+
+        private EngineError? StartReplay(JsonElement request)
+        {
+            if (!request.TryGetProperty("settings", out var value) || value.ValueKind != JsonValueKind.Object)
+                return new("invalid-settings", "Expected a capture settings object.");
+            Config? settings;
+            try { settings = value.Deserialize<Config>(WireJson)?.Normalize(); }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or IOException or NotSupportedException)
+            {
+                return new("invalid-settings", ex.Message);
+            }
+            if (settings is null) return new("invalid-settings");
+            EngineError? error = engine.ReplayStart(settings);
+            if (error is null) _generation++;
+            return error;
+        }
+
+        private static bool TryReadInt(JsonElement request, string property, out long value)
+        {
+            value = 0;
+            return request.TryGetProperty(property, out var item) && item.ValueKind == JsonValueKind.Number &&
+                item.TryGetInt64(out value);
         }
     }
 

@@ -214,6 +214,28 @@ impl Client {
         })
     }
 
+    /// Read Core-owned settings as `(key, value)` pairs.
+    pub fn settings(&mut self) -> io::Result<Vec<(String, String)>> {
+        let reply = self.request("settings")?;
+        check_error(&reply)?;
+        let fields = reply.strip_prefix("settings").ok_or_else(|| {
+            io::Error::new(ErrorKind::InvalidData, "Invalid Core settings reply")
+        })?;
+        Ok(fields
+            .split_ascii_whitespace()
+            .filter_map(|f| f.split_once('='))
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect())
+    }
+
+    /// Change one Core-owned setting. Core validates and persists it.
+    pub fn set_setting(&mut self, key: &str, value: &str) -> io::Result<()> {
+        if key.contains(char::is_whitespace) || value.contains(char::is_whitespace) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "setting contains whitespace"));
+        }
+        expect_ok(self.request(&format!("set {key} {value}"))?)
+    }
+
     /// Toggle overlay interaction. Updates appear on the overlay feed.
     pub fn set_interactive(&mut self, on: bool) -> io::Result<()> {
         expect_ok(self.request(if on {

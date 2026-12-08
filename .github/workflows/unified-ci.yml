@@ -197,9 +197,17 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
         with: { dotnet-version: 10.0.x }
+      - name: "[compile] WPF-free engine library (linked OBS sources)"
+        shell: pwsh
+        run: dotnet build src/Shadowless.Engine -c Release
       - name: "[compile] engine host"
         shell: pwsh
         run: dotnet build src/Shadowless.EngineHost -c Release
+      - name: "[ran] replay protocol QA against the fake engine (start/save/stop/status, one pending save, request IDs; real OBS replay NOT RUN)"
+        shell: pwsh
+        run: |
+          dotnet src/Shadowless.EngineHost/bin/Release/net10.0-windows/Shadowless.EngineHost.dll --qa-protocol
+          if ($LASTEXITCODE) { throw "replay protocol QA failed" }
       - name: Stage the pinned OBS runtime for the real-libobs lifecycle QA (stays in the runner)
         shell: pwsh
         run: ./tools/ci/Stage-ObsRuntime.ps1
