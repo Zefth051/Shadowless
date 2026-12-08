@@ -2,4 +2,4 @@
 # apps/overlay-layer and prototypes/* keep their own manifests/lockfiles (heavy UI dependencies).
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/contracts", "crates/gsr-adapter", "crates/client"]
+members = ["crates/core", "crates/contracts", "crates/gsr-adapter", "crates/client", "crates/media"]

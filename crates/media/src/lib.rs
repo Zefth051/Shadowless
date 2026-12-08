@@ -1,0 +1,463 @@
+//! Blocking, cancellable clip analysis and stream-copy export for Core workers.
+//!
+//! The tools and clips directory are configured by the host. The directory and
+//! its ancestors must be under the user's control while the service is running.
+
+mod process;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+pub use process::CancellationToken;
+
+#[derive(Debug, Clone)]
+pub struct ToolPaths {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+}
+
+impl Default for ToolPaths {
+    fn default() -> Self {
+        Self {
+            ffmpeg: format!("ffmpeg{}", std::env::consts::EXE_SUFFIX).into(),
+            ffprobe: format!("ffprobe{}", std::env::consts::EXE_SUFFIX).into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreamInfo {
+    /// Absolute FFmpeg input stream index, also used by [`AudioSelection::Keep`].
+    pub index: u32,
+    #[serde(rename = "codec_type")]
+    pub kind: StreamKind,
+    #[serde(rename = "codec_name")]
+    pub codec: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub channels: Option<u32>,
+    pub avg_frame_rate: Option<String>,
+    #[serde(default)]
+    tags: StreamTags,
+    #[serde(default)]
+    disposition: Disposition,
+}
+
+impl StreamInfo {
+    pub fn title(&self) -> Option<&str> {
+        let handler = self.tags.handler_name.as_deref().filter(|name| {
+            !name.eq_ignore_ascii_case("SoundHandler") && !name.eq_ignore_ascii_case("AudioHandler")
+        });
+        [
+            self.tags.title.as_deref(),
+            self.tags.name.as_deref(),
+            handler,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.trim().is_empty())
+    }
+
+    pub fn is_attached_picture(&self) -> bool {
+        self.disposition.attached_pic != 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamKind {
+    Video,
+    Audio,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct StreamTags {
+    #[serde(alias = "TITLE")]
+    title: Option<String>,
+    name: Option<String>,
+    handler_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Disposition {
+    #[serde(default)]
+    attached_pic: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClipInfo {
+    pub duration: Duration,
+    pub streams: Vec<StreamInfo>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub enum AudioSelection<'a> {
+    #[default]
+    All,
+    /// Copies the listed streams in order. An empty list exports video only.
+    Keep(&'a [u32]),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TrimRequest<'a> {
+    /// Absolute path under the clips directory, or a path relative to it.
+    pub source: &'a Path,
+    pub start: Duration,
+    pub end: Duration,
+    pub audio: AudioSelection<'a>,
+}
+
+#[derive(Debug)]
+pub enum MediaError {
+    Cancelled,
+    InvalidSource(&'static str),
+    InvalidRange,
+    InvalidAudioStream(u32),
+    InvalidProbe(serde_json::Error),
+    MissingDuration,
+    NoVideo,
+    EmptyExport,
+    InvalidTool(PathBuf),
+    StartTool {
+        tool: PathBuf,
+        source: io::Error,
+    },
+    ToolFailed {
+        tool: PathBuf,
+        status: ExitStatus,
+        stderr: String,
+    },
+    TimedOut(PathBuf),
+    Io(io::Error),
+}
+
+impl fmt::Display for MediaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("Media operation cancelled"),
+            Self::InvalidSource(reason) => f.write_str(reason),
+            Self::InvalidRange => {
+                f.write_str("Trim range must be within the clip and at least one microsecond long")
+            }
+            Self::InvalidAudioStream(index) => {
+                write!(f, "Invalid or repeated audio stream {index}")
+            }
+            Self::InvalidProbe(error) => write!(f, "Invalid FFprobe metadata: {error}"),
+            Self::MissingDuration => f.write_str("Clip duration is unavailable"),
+            Self::NoVideo => f.write_str("Clip has no video stream"),
+            Self::EmptyExport => f.write_str("FFmpeg produced an empty clip"),
+            Self::InvalidTool(tool) => {
+                write!(f, "Expected a native executable: {}", tool.display())
+            }
+            Self::StartTool { tool, source } => {
+                write!(f, "Could not start {}: {source}", tool.display())
+            }
+            Self::ToolFailed {
+                tool,
+                status,
+                stderr,
+            } => write!(f, "{} failed ({status}): {stderr}", tool.display()),
+            Self::TimedOut(tool) => write!(f, "{} timed out", tool.display()),
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for MediaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) | Self::StartTool { source: error, .. } => Some(error),
+            Self::InvalidProbe(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for MediaError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaService {
+    clips_dir: PathBuf,
+    tools: ToolPaths,
+}
+
+impl MediaService {
+    pub fn new(clips_dir: impl AsRef<Path>, tools: ToolPaths) -> Result<Self, MediaError> {
+        let clips_dir = fs::canonicalize(clips_dir)?;
+        if !clips_dir.is_dir() {
+            return Err(MediaError::InvalidSource("Clips path is not a directory"));
+        }
+        Ok(Self { clips_dir, tools })
+    }
+
+    /// Reads duration and stream metadata from a clip in the configured directory.
+    pub fn probe(&self, source: &Path, cancel: &CancellationToken) -> Result<ClipInfo, MediaError> {
+        cancel.check()?;
+        let (source, format) = self.resolve(source)?;
+        self.probe_clip(&source, format, cancel)
+    }
+
+    /// Copies the first video stream and selected audio into a new sibling file
+    /// in the source container.
+    /// Stream copy can include preroll from the preceding keyframe. Progress is
+    /// monotonic from 0 to 1, with 1 emitted after the output is published.
+    /// The progress callback runs inline on the calling thread and should return promptly.
+    pub fn trim(
+        &self,
+        request: TrimRequest<'_>,
+        cancel: &CancellationToken,
+        mut progress: impl FnMut(f64),
+    ) -> Result<PathBuf, MediaError> {
+        cancel.check()?;
+        let start = request.start.as_micros();
+        let length = request.end.saturating_sub(request.start).as_micros();
+        if length == 0 || request.end.as_micros() > i64::MAX as u128 {
+            return Err(MediaError::InvalidRange);
+        }
+        let (source, format) = self.resolve(request.source)?;
+        let info = self.probe_clip(&source, format, cancel)?;
+        if request.end > info.duration {
+            return Err(MediaError::InvalidRange);
+        }
+        let video = info
+            .streams
+            .iter()
+            .find(|stream| stream.kind == StreamKind::Video && !stream.is_attached_picture())
+            .ok_or(MediaError::NoVideo)?;
+        let audio: Vec<_> = info
+            .streams
+            .iter()
+            .filter(|s| s.kind == StreamKind::Audio)
+            .map(|s| s.index)
+            .collect();
+        let selected = match request.audio {
+            AudioSelection::All => audio.as_slice(),
+            AudioSelection::Keep(indices) => {
+                for (offset, index) in indices.iter().enumerate() {
+                    if !audio.contains(index) || indices[..offset].contains(index) {
+                        return Err(MediaError::InvalidAudioStream(*index));
+                    }
+                }
+                indices
+            }
+        };
+
+        let parent = source.parent().expect("resolved clip has a parent");
+        let temporary = tempfile::Builder::new()
+            .prefix(".shadowless-trim-")
+            .tempfile_in(parent)?
+            .into_temp_path();
+        let mut command = Command::new(&self.tools.ffmpeg);
+        command
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostats",
+                "-xerror",
+                "-progress",
+                "pipe:1",
+                "-abort_on",
+                "empty_output_stream",
+                "-ss",
+            ])
+            .arg(format!("{start}us"));
+        input_options(&mut command, format);
+        command
+            .arg("-i")
+            .arg(&source)
+            .arg("-t")
+            .arg(format!("{length}us"))
+            .arg("-map")
+            .arg(format!("0:{}", video.index));
+        for index in selected {
+            command.arg("-map").arg(format!("0:{index}"));
+        }
+        command.args(["-c", "copy", "-avoid_negative_ts", "make_zero"]);
+        if format.input == "mov" {
+            command.args(["-movflags", "+faststart"]);
+        }
+        command.args(["-f", format.output, "-y"]).arg(&temporary);
+
+        progress(0.0);
+        let position = Arc::new(AtomicI64::new(0));
+        let reported = Arc::clone(&position);
+        let mut last = 0.0;
+        process::run(
+            command,
+            cancel,
+            Duration::from_secs(300),
+            move |stdout| process::read_progress(stdout, &reported),
+            || {
+                let fraction = (position.load(Ordering::Relaxed) as f64 / length as f64).min(0.99);
+                if fraction > last {
+                    last = fraction;
+                    progress(fraction);
+                }
+            },
+        )?;
+        if fs::metadata(&temporary)?.len() == 0 {
+            return Err(MediaError::EmptyExport);
+        }
+        let destination = publish(temporary, &source, cancel)?;
+        progress(1.0);
+        Ok(destination)
+    }
+
+    fn probe_clip(
+        &self,
+        source: &Path,
+        format: Format,
+        cancel: &CancellationToken,
+    ) -> Result<ClipInfo, MediaError> {
+        #[derive(Deserialize)]
+        struct Probe {
+            streams: Vec<StreamInfo>,
+            format: ProbeFormat,
+        }
+
+        #[derive(Deserialize)]
+        struct ProbeFormat {
+            duration: Option<String>,
+        }
+
+        let mut command = Command::new(&self.tools.ffprobe);
+        command.args([
+            "-v", "error", "-show_entries",
+            "format=duration:stream=index,codec_type,codec_name,width,height,channels,avg_frame_rate:stream_tags=title,name,handler_name:stream_disposition=attached_pic",
+            "-of", "json",
+        ]);
+        input_options(&mut command, format);
+        command.arg("-i").arg(source);
+        let output = process::run(
+            command,
+            cancel,
+            Duration::from_secs(15),
+            process::read_probe,
+            || {},
+        )?;
+        let probe: Probe = serde_json::from_slice(&output).map_err(MediaError::InvalidProbe)?;
+        let duration = probe
+            .format
+            .duration
+            .as_deref()
+            .and_then(|value| value.parse::<f64>().ok())
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .filter(|duration| !duration.is_zero())
+            .ok_or(MediaError::MissingDuration)?;
+        Ok(ClipInfo {
+            duration,
+            streams: probe.streams,
+        })
+    }
+
+    fn resolve(&self, source: &Path) -> Result<(PathBuf, Format), MediaError> {
+        if source.components().any(|part| match part {
+            Component::ParentDir => true,
+            Component::Normal(name) if cfg!(windows) => name.to_string_lossy().contains(':'),
+            _ => false,
+        }) || (source.has_root() && !source.is_absolute())
+            || (!source.is_absolute()
+                && matches!(source.components().next(), Some(Component::Prefix(_))))
+        {
+            return Err(MediaError::InvalidSource(
+                "Clip path must stay inside the clips directory",
+            ));
+        }
+        let path = fs::canonicalize(self.clips_dir.join(source))?;
+        if !path.starts_with(&self.clips_dir) || !fs::metadata(&path)?.is_file() {
+            return Err(MediaError::InvalidSource(
+                "Source must be a file inside the clips directory",
+            ));
+        }
+        let format = Format::for_path(&path)?;
+        Ok((path, format))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Format {
+    input: &'static str,
+    output: &'static str,
+}
+
+impl Format {
+    fn for_path(path: &Path) -> Result<Self, MediaError> {
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        let (input, output) = match extension.to_ascii_lowercase().as_str() {
+            "mp4" => ("mov", "mp4"),
+            "mov" => ("mov", "mov"),
+            "mkv" => ("matroska", "matroska"),
+            "webm" => ("matroska", "webm"),
+            _ => {
+                return Err(MediaError::InvalidSource(
+                    "Clip must be MP4, MOV, MKV or WebM",
+                ))
+            }
+        };
+        Ok(Self { input, output })
+    }
+}
+
+fn input_options(command: &mut Command, format: Format) {
+    // Only self-contained clip demuxers are allowed. A renamed playlist or
+    // concat manifest must never be able to open its own input paths.
+    command.args(["-protocol_whitelist", "file", "-f", format.input]);
+    if format.input == "mov" {
+        command.args(["-enable_drefs", "0"]);
+    }
+}
+
+fn publish(
+    mut temporary: tempfile::TempPath,
+    source: &Path,
+    cancel: &CancellationToken,
+) -> Result<PathBuf, MediaError> {
+    let stem = source.file_stem().expect("supported clip has a stem");
+    let extension = source.extension().expect("supported clip has an extension");
+    for number in 1u64.. {
+        cancel.check()?;
+        let mut name = if stem.len() <= 200 {
+            stem.to_owned()
+        } else {
+            OsString::from("clip")
+        };
+        name.push("_trimmed");
+        if number > 1 {
+            name.push(format!("_{number}"));
+        }
+        name.push(".");
+        name.push(extension);
+        let destination = source.with_file_name(name);
+        match temporary.persist_noclobber(&destination) {
+            Ok(()) => return Ok(destination),
+            Err(error)
+                if error.error.kind() == io::ErrorKind::AlreadyExists
+                    || destination.symlink_metadata().is_ok() =>
+            {
+                temporary = error.path
+            }
+            Err(error) => return Err(error.error.into()),
+        }
+    }
+    unreachable!("trim suffix exhausted")
+}

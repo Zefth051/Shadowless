@@ -52,11 +52,24 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     #[cfg(feature = "mpv")]
     slint::BackendSelector::new().renderer_name("femtovg".into()).select()?;
     let window = MainWindow::new()?;
+    // The bundle is registered by the first component, so select the language after creating it.
+    select_language();
     #[cfg(feature = "mpv")]
     let _player = player::attach(&window, options.clips_dir.clone());
     let _worker = start_worker(&window, endpoint, options.clips_dir)?;
     window.run()?;
     Ok(())
+}
+
+/// Language from `SHADOWLESS_LANG`, else `LANG` (`es_ES.UTF-8` -> `es`); English is the fallback.
+fn select_language() {
+    let tag = env::var("SHADOWLESS_LANG").or_else(|_| env::var("LANG")).unwrap_or_default();
+    let lang = tag.split(['_', '.', '@']).next().unwrap_or("");
+    if !lang.is_empty() && lang != "C" {
+        if let Err(err) = slint::select_bundled_translation(lang) {
+            eprintln!("Shadowless: language {lang} unavailable ({err:?}); using English");
+        }
+    }
 }
 
 fn start_worker(

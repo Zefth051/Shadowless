@@ -3645,6 +3645,7 @@ name = "shadowless-core-proto"
 version = "0.0.1"
 dependencies = [
  "gsr-adapter",
+ "libc",
  "serde_json",
  "shadowless-capture-contracts",
  "windows-sys 0.61.2",

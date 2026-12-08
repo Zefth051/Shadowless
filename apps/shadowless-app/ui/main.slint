@@ -90,7 +90,7 @@ export component MainWindow inherits Window {
 
         HorizontalLayout {
             spacing: 12px;
-            Heading { text: "Dashboard"; horizontal-stretch: 1; }
+            Heading { text: @tr("Dashboard"); horizontal-stretch: 1; }
             Chip { label: root.connection; active: root.connected; }
         }
 
@@ -102,11 +102,11 @@ export component MainWindow inherits Window {
                     alignment: start;
                     spacing: 8px;
                     Chip {
-                        label: !root.connected ? "Replay · Unknown" : root.replay ? "Replay · Running" : "Replay · Stopped";
+                        label: !root.connected ? @tr("Replay · Unknown") : root.replay ? @tr("Replay · Running") : @tr("Replay · Stopped");
                         active: root.connected && root.replay;
                     }
                     Chip {
-                        label: !root.connected ? "Recording · Unknown" : root.recording ? "Recording · Running" : "Recording · Stopped";
+                        label: !root.connected ? @tr("Recording · Unknown") : root.recording ? @tr("Recording · Running") : @tr("Recording · Stopped");
                         active: root.connected && root.recording;
                     }
                 }
@@ -114,18 +114,18 @@ export component MainWindow inherits Window {
                     alignment: start;
                     spacing: 8px;
                     Button {
-                        text: "Start replay";
+                        text: @tr("Start replay");
                         primary: true;
                         enabled: root.actions-enabled && !root.replay && !root.recording;
                         clicked => { root.action(Action.start-replay); }
                     }
                     Button {
-                        text: "Stop";
+                        text: @tr("Stop");
                         enabled: root.actions-enabled && (root.replay || root.recording);
                         clicked => { root.action(Action.stop); }
                     }
                     Button {
-                        text: "Save clip";
+                        text: @tr("Save clip");
                         enabled: root.actions-enabled && root.replay;
                         clicked => { root.action(Action.save-clip); }
                     }
@@ -145,7 +145,7 @@ export component MainWindow inherits Window {
         spacing: 16px;
         alignment: stretch;
 
-        Heading { text: "Clips"; }
+        Heading { text: @tr("Clips"); }
         if root.clips-message != "" : Detail { text: root.clips-message; vertical-alignment: top; vertical-stretch: 0; }
         if root.clips.length > 0 : ListView {
             vertical-stretch: 1;
@@ -175,7 +175,7 @@ export component MainWindow inherits Window {
                         Text { text: clip.size; color: Theme.text; vertical-alignment: center; }
                         Text { text: clip.modified; color: Theme.text; vertical-alignment: center; }
                         Button {
-                            text: "Trash";
+                            text: @tr("Trash");
                             enabled: root.actions-enabled;
                             clicked => { root.delete-clip(clip.name); }
                         }
@@ -198,8 +198,8 @@ export component MainWindow inherits Window {
         HorizontalLayout {
             spacing: 12px;
             height: 40px;
-            Button { text: root.paused ? "Play" : "Pause"; clicked => { root.toggle-pause(); } }
-            Button { text: "Back"; clicked => { root.leave-player(); root.page = "library"; } }
+            Button { text: root.paused ? @tr("Play") : @tr("Pause"); clicked => { root.toggle-pause(); } }
+            Button { text: @tr("Back"); clicked => { root.leave-player(); root.page = "library"; } }
             Detail { text: Math.round(root.position) + " / " + Math.round(root.duration) + " s"; vertical-alignment: center; }
         }
         Slider {
@@ -217,13 +217,13 @@ export component MainWindow inherits Window {
         padding: 28px;
         spacing: 16px;
         alignment: start;
-        Heading { text: "Settings"; }
+        Heading { text: @tr("Settings"); }
         Card {
             VerticalLayout {
                 padding: 16px;
                 spacing: 12px;
                 Switch {
-                    text: "Record microphone on its own track";
+                    text: @tr("Record microphone on its own track");
                     checked: root.setting-mic;
                     enabled: root.actions-enabled;
                     toggled => { root.change-setting("mic", self.checked ? "on" : "off"); }
@@ -248,7 +248,7 @@ export component MainWindow inherits Window {
         height: parent.height;
         background: Theme.panel;
         Text { x: 16px; y: 16px; text: "Shadowless"; color: white; font-size: 20px; font-weight: 700; }
-        for item[i] in [{k: "dashboard", t: "Dashboard"}, {k: "library", t: "Clips"}, {k: "settings", t: "Settings"}] : Rectangle {
+        for item[i] in [{k: "dashboard", t: @tr("Dashboard")}, {k: "library", t: @tr("Clips")}, {k: "settings", t: @tr("Settings")}] : Rectangle {
             x: 16px;
             y: 64px + i * 44px;
             width: 168px;
