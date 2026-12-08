@@ -73,10 +73,12 @@ fn hello_caps_and_graceful_stop() {
     };
     let supervisor = host.supervise(0);
     let process = open_process(ready(&supervisor, None));
-    assert_eq!(
-        supervisor.capabilities().expect("request EngineHost caps"),
-        json!({"replay": true, "recording": true, "processAudio": false, "tracks": 6})
-    );
+    let caps = supervisor.capabilities().expect("request EngineHost caps");
+    // The fake engine has no native process-audio source, so it never reports processAudio; the OS rules add more fields.
+    for (key, want) in [("replay", json!(true)), ("recording", json!(true)), ("processAudio", json!(false)), ("tracks", json!(6)), ("audioFallback", json!("mixed"))] {
+        assert_eq!(caps[key], want, "caps.{key} in {caps}");
+    }
+    assert!(caps["os"].as_str().is_some_and(|os| os.starts_with("10.")), "caps.os in {caps}");
     supervisor.stop();
     assert_eq!(exit_code(process.as_raw_handle()), 0);
 }
