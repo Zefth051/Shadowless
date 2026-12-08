@@ -129,7 +129,7 @@ fn read_markers(mut pipe: impl BufRead, tx: &Sender<Event>) -> io::Result<()> {
             "gsr error: Failed to start recording"
             | "gsr error: Failed to save recording"
             | "gsr error: Failed to save replay" => Event::Diagnostic(line.into()),
-            line if line.starts_with("gsr error: failed to save replay:") => {
+            line if line.starts_with("gsr error: failed to save replay:") || crate::capture::is_codec_fallback(line) => {
                 Event::Diagnostic(line.into())
             }
             // Bare paths (including signal-triggered saves) cannot confirm an IPC request.

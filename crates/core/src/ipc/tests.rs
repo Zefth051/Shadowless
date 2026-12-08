@@ -429,3 +429,130 @@ fn saved_clip_is_filed_under_the_focused_game_only_when_enabled() {
     let _ = std::fs::remove_file(&outside);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn capture_apply_is_atomic_and_stages_changes_until_restart() {
+    use serde_json::Value;
+    let temp = tempfile::tempdir().unwrap();
+    let default_root = temp.path().join("default clips");
+    let root = temp.path().join("chosen clips % β");
+    std::fs::create_dir(&default_root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let settings = temp.path().join("settings");
+    std::fs::write(&settings, "fps=144\n").unwrap(); // a legacy preference above the current backend range
+    let (core, inbox) = Core::new(Box::new(MockBackend::new(default_root.clone())), AudioPlan::Mixed).unwrap();
+    let core = core.with_clips_dir(default_root.clone()).with_settings_path(settings.clone());
+    let server = thread::spawn(move || core.run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    let (mut events, _) = peer(Feed::Control, &inbox);
+    let req = |control: &mut BufReader<File>, command: &str| {
+        send(control, command);
+        receive(control)
+    };
+    let parse = |frame: String, prefix: &str| {
+        serde_json::from_str::<Value>(frame.strip_prefix(prefix).unwrap()).unwrap()
+    };
+    assert_eq!(req(&mut events, "subscribe capture"), "ok");
+    let caps = parse(req(&mut control, "capture-caps"), "capture-caps ");
+    assert_eq!(caps["fps"], serde_json::json!([24, 120]));
+    assert_eq!(req(&mut control, "capture-effective"), "capture-effective null");
+    assert_eq!(req(&mut control, "capture-settings"), "capture-settings fps=144");
+
+    let error = parse(req(&mut control, "apply container=mkv fps=121"), "err apply ");
+    assert_eq!(error["key"], "fps");
+    assert_eq!(error["code"], "out-of-range");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=144\n");
+    assert!(!req(&mut control, "settings").contains("container="));
+    for (command, code) in [
+        ("apply container=mkv container=mp4", "duplicate-setting"),
+        ("apply container=mkv presence=on", "unknown-setting"),
+        ("apply replay_on_launch=on resolution=1279x720", "invalid-value"),
+        ("apply output_root=relative", "invalid-value"),
+        ("apply capture_source=monitor:gone", "unsupported"),
+        ("apply output_root=/not-a-shadowless-test-directory", "output-unavailable"),
+    ] {
+        assert_eq!(parse(req(&mut control, command), "err apply ")["code"], code);
+    }
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=144\n");
+
+    assert_eq!(req(&mut control, "start"), "ok");
+    let capture = parse(receive(&mut events), "event capture-effective ");
+    assert_eq!(capture["fps"], 120);
+    assert_eq!(capture["adjusted"], serde_json::json!(["fps"]));
+    assert!(req(&mut control, "settings").contains("fps=144"));
+
+    let escaped = crate::settings::escape(root.to_str().unwrap());
+    let apply = format!("apply output_root={escaped} capture_source=window:0x1a container=mkv fps=60 resolution=1920x1080 video_bitrate_kbps=15000 size_limit_mb=250");
+    assert_eq!(req(&mut control, &apply), "ok");
+    assert_eq!(parse(req(&mut control, "capture-storage"), "capture-storage ")["root"], default_root.to_str().unwrap());
+    assert_eq!(parse(req(&mut control, "capture-effective"), "capture-effective "), capture);
+    let saved = crate::Settings::load(&settings);
+    assert_eq!(saved.output_root.as_ref(), Some(&root));
+    assert_eq!(saved.fps, Some(60));
+
+    assert_eq!(req(&mut control, "stop"), "ok");
+    assert_eq!(receive(&mut events), "event capture-effective null");
+    let storage = parse(req(&mut control, "capture-storage"), "capture-storage ");
+    assert_eq!(storage["root"], root.to_str().unwrap());
+    assert!(storage["total_bytes"].as_u64().unwrap() >= storage["free_bytes"].as_u64().unwrap());
+
+    assert_eq!(req(&mut control, "start"), "ok");
+    let capture = parse(receive(&mut events), "event capture-effective ");
+    assert_eq!(capture["capture_source"], "window:0x1a");
+    assert_eq!(capture["fps"], 60);
+    assert_eq!(capture["resolution"], "1920x1080");
+    assert_eq!(capture["video_bitrate_kbps"], 15000);
+    assert_eq!(capture["container"], "mkv");
+    assert_eq!(capture["output_root"], root.to_str().unwrap());
+    assert_eq!(capture["adjusted"], serde_json::json!(["size_limit_mb"]));
+
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
+}
+
+#[test]
+fn capture_apply_persistence_failure_keeps_configuration_and_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let original = temp.path().join("original");
+    let requested = temp.path().join("requested");
+    let blocked = temp.path().join("settings");
+    for path in [&original, &requested, &blocked] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let (core, inbox) = Core::new(Box::new(MockBackend::new(original.clone())), AudioPlan::Mixed).unwrap();
+    let core = core.with_clips_dir(original.clone()).with_settings_path(blocked.clone());
+    let server = thread::spawn(move || core.run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+
+    send(&mut control, &format!("apply fps=60 output_root={}", crate::settings::escape(requested.to_str().unwrap())));
+    assert!(receive(&mut control).contains(r#""code":"persist""#));
+    send(&mut control, "settings");
+    let settings = receive(&mut control);
+    assert!(settings.contains("fps=30") && !settings.contains("output_root="));
+    send(&mut control, "capture-storage");
+    assert!(receive(&mut control).contains(original.to_str().unwrap()));
+    assert!(blocked.is_dir());
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 3);
+    send(&mut control, "quit");
+    assert_eq!(receive(&mut control), "bye");
+    server.join().unwrap();
+}
+
+#[test]
+fn replay_on_launch_uses_only_the_persisted_opt_in() {
+    let temp = tempfile::tempdir().unwrap();
+    for (stored, expected) in [("", false), ("replay_on_launch=on", true)] {
+        let settings = temp.path().join("settings");
+        std::fs::write(&settings, stored).unwrap();
+        let backend = Box::new(MockBackend::new(temp.path().into()));
+        let (core, inbox) = Core::new(backend, AudioPlan::Mixed).unwrap();
+        let core = core.with_settings_path(settings);
+        let server = thread::spawn(move || core.run().unwrap());
+        let (mut control, _) = peer(Feed::Control, &inbox);
+        send(&mut control, "capture-effective");
+        assert_eq!(receive(&mut control) != "capture-effective null", expected);
+        send(&mut control, "quit");
+        assert_eq!(receive(&mut control), "bye");
+        server.join().unwrap();
+    }
+}

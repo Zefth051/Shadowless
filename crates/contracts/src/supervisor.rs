@@ -1,6 +1,6 @@
 use crate::{
     AudioDegradation, AudioPlan, BackendError, Capabilities, CaptureBackend, CaptureMode, Event,
-    State,
+    CaptureCapabilities, CaptureConfig, EffectiveCapture, State,
 };
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -25,11 +25,13 @@ enum Control {
 type Reply<T = ()> = Sender<Result<T, BackendError>>;
 
 enum Message {
-    Start(CaptureMode, AudioPlan, Reply),
+    Start(CaptureMode, AudioPlan, Option<Box<CaptureConfig>>, Reply),
     SaveClip(Reply),
     Control(Control, Reply),
     Stop(Reply),
     Capabilities(Reply<Capabilities>),
+    CaptureCapabilities(Reply<CaptureCapabilities>),
+    EffectiveCapture(Reply<Option<Box<EffectiveCapture>>>),
     Subscribe(Sender<Event>),
     EngineEvent(u64, Event),
     Shutdown,
@@ -52,6 +54,7 @@ impl Supervisor {
             state: Arc::clone(&state),
             subscribers: Vec::new(),
             session: None,
+            effective_capture: None,
             generation: 0,
             attempts: 0,
             retry: None,
@@ -76,7 +79,24 @@ impl Supervisor {
     }
 
     pub fn start(&self, mode: CaptureMode, saved_audio: AudioPlan) -> Result<(), BackendError> {
-        self.request(|reply| Message::Start(mode, saved_audio, reply))
+        self.request(|reply| Message::Start(mode, saved_audio, None, reply))
+    }
+
+    pub fn start_configured(
+        &self,
+        mode: CaptureMode,
+        saved_audio: AudioPlan,
+        config: CaptureConfig,
+    ) -> Result<(), BackendError> {
+        self.request(|reply| Message::Start(mode, saved_audio, Some(Box::new(config)), reply))
+    }
+
+    pub fn capture_capabilities(&self) -> Result<CaptureCapabilities, BackendError> {
+        self.request(Message::CaptureCapabilities)
+    }
+
+    pub fn effective_capture(&self) -> Result<Option<Box<EffectiveCapture>>, BackendError> {
+        self.request(Message::EffectiveCapture)
     }
 
     pub fn save_clip(&self) -> Result<(), BackendError> {
@@ -135,6 +155,7 @@ impl Drop for Supervisor {
 struct Session {
     mode: CaptureMode,
     saved_audio: AudioPlan,
+    config: Option<Box<CaptureConfig>>,
     reported_degradation: Option<AudioDegradation>,
 }
 
@@ -145,6 +166,7 @@ struct Worker<B> {
     state: Arc<Mutex<State>>,
     subscribers: Vec<Sender<Event>>,
     session: Option<Session>,
+    effective_capture: Option<Box<EffectiveCapture>>,
     generation: u64,
     attempts: u32,
     retry: Option<(Instant, Duration)>,
@@ -167,8 +189,8 @@ impl<B: CaptureBackend> Worker<B> {
             };
 
             match received {
-                Ok(Message::Start(mode, audio, reply)) => {
-                    let _ = reply.send(self.start(mode, audio));
+                Ok(Message::Start(mode, audio, config, reply)) => {
+                    let _ = reply.send(self.start(mode, audio, config));
                 }
                 Ok(Message::SaveClip(reply)) => {
                     let _ = reply.send(self.save_clip());
@@ -185,6 +207,12 @@ impl<B: CaptureBackend> Worker<B> {
                 }
                 Ok(Message::Capabilities(reply)) => {
                     let _ = reply.send(Ok(self.backend.capabilities()));
+                }
+                Ok(Message::CaptureCapabilities(reply)) => {
+                    let _ = reply.send(Ok(self.backend.capture_capabilities()));
+                }
+                Ok(Message::EffectiveCapture(reply)) => {
+                    let _ = reply.send(Ok(self.effective_capture.clone()));
                 }
                 Ok(Message::Subscribe(subscriber)) => {
                     if subscriber.send(Event::StateChanged(self.state())).is_ok() {
@@ -205,7 +233,12 @@ impl<B: CaptureBackend> Worker<B> {
         self.backend.stop();
     }
 
-    fn start(&mut self, mode: CaptureMode, saved_audio: AudioPlan) -> Result<(), BackendError> {
+    fn start(
+        &mut self,
+        mode: CaptureMode,
+        saved_audio: AudioPlan,
+        config: Option<Box<CaptureConfig>>,
+    ) -> Result<(), BackendError> {
         if self.session.is_some() {
             return Err(BackendError::Transient(
                 "capture session already active".into(),
@@ -216,6 +249,7 @@ impl<B: CaptureBackend> Worker<B> {
         self.session = Some(Session {
             mode,
             saved_audio,
+            config,
             reported_degradation: None,
         });
         self.set_state(State::Starting);
@@ -252,7 +286,12 @@ impl<B: CaptureBackend> Worker<B> {
         self.backend.events(Arc::new(move |event| {
             let _ = inbox.send(Message::EngineEvent(generation, event));
         }));
-        self.backend.start(session.mode, &audio)?;
+        let effective = if let Some(config) = &session.config {
+            self.backend.start_configured(session.mode, &audio, config)?
+        } else {
+            self.backend.start(session.mode, &audio)?;
+            None
+        };
 
         let state = match session.mode {
             CaptureMode::Replay => State::Replaying,
@@ -263,6 +302,10 @@ impl<B: CaptureBackend> Worker<B> {
             self.broadcast(Event::AudioDegraded { reason });
         }
         self.set_state(state);
+        if let Some(effective) = effective {
+            self.effective_capture = Some(Box::new(effective));
+            self.broadcast(Event::CaptureEffective(self.effective_capture.clone()));
+        }
         Ok(())
     }
 
@@ -299,6 +342,10 @@ impl<B: CaptureBackend> Worker<B> {
             Event::Failed(error) => self.handle_failure(error),
             Event::StateChanged(state) if state.is_capturing() => self.set_state(state),
             Event::StateChanged(_) => {}
+            Event::CaptureEffective(effective) => {
+                self.effective_capture = effective.clone();
+                self.broadcast(Event::CaptureEffective(effective));
+            }
             event => self.broadcast(event),
         }
     }
@@ -325,6 +372,9 @@ impl<B: CaptureBackend> Worker<B> {
 
     fn set_state(&mut self, state: State) {
         let previous = std::mem::replace(&mut *self.state.lock().unwrap(), state);
+        if !state.is_capturing() && self.effective_capture.take().is_some() {
+            self.broadcast(Event::CaptureEffective(None));
+        }
         if previous != state {
             self.broadcast(Event::StateChanged(state));
         }

@@ -1,7 +1,7 @@
 use super::{HostProcess, ProcessSpawner, POLL_INTERVAL};
 use contracts::{
     AppIdentity, AudioDegradation, AudioPlan, AudioTrack, BackendError, Capabilities,
-    CaptureBackend, CaptureMode, Event, EventSink, TrackRole,
+    CaptureBackend, CaptureCapabilities, CaptureConfig, CaptureMode, EffectiveCapture, Event, EventSink, TrackRole,
 };
 use serde_json::{json, Value};
 use std::io;
@@ -11,11 +11,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Instant, SystemTime};
 
+#[path = "replay_capture.rs"]
+mod capture;
+
 type Reply<T> = Sender<T>;
 
 enum Command {
-    Capabilities(Reply<Capabilities>),
-    Start(Value, EventSink, Reply<Result<(), BackendError>>),
+    Capabilities(Reply<Value>),
+    Start(Value, Option<Box<EffectiveCapture>>, EventSink, Reply<Result<(), BackendError>>),
     Save(Reply<Result<(), BackendError>>),
     Stop(Reply<()>),
 }
@@ -69,22 +72,55 @@ impl ReplayBackend {
     }
 }
 
+impl ReplayBackend {
+    fn start_with(
+        &self,
+        mode: CaptureMode,
+        audio: &AudioPlan,
+        mut settings: Value,
+        effective: Option<Box<EffectiveCapture>>,
+    ) -> Result<(), BackendError> {
+        if mode != CaptureMode::Replay {
+            return Err(BackendError::Unsupported);
+        }
+        apply_audio_plan(&mut settings, audio)?;
+        let sink = self.sink.clone().unwrap_or_else(|| std::sync::Arc::new(|_| {}));
+        self.command(|reply| Command::Start(settings, effective, sink, reply))?
+    }
+}
+
 impl CaptureBackend for ReplayBackend {
     fn capabilities(&self) -> Capabilities {
-        self.command(Command::Capabilities).unwrap_or_default()
+        let caps = self.command(Command::Capabilities).unwrap_or_default();
+        Capabilities {
+            per_app_audio: caps["processAudio"] == true,
+            dynamic_audio_tracks: caps["tracks"].as_u64().and_then(|n| u8::try_from(n).ok()),
+            separate_mic: caps["separateMic"] == true,
+            game_capture: caps["gameCapture"] == true,
+            replay_in_ram: caps["replay"] == true,
+            ..Capabilities::default()
+        }
+    }
+
+    fn capture_capabilities(&self) -> CaptureCapabilities {
+        capture::capabilities(&self.command(Command::Capabilities).unwrap_or_default(), &self.settings)
     }
 
     fn start(&mut self, mode: CaptureMode, audio: &AudioPlan) -> Result<(), BackendError> {
+        self.start_with(mode, audio, self.settings.clone(), None)
+    }
+
+    fn start_configured(
+        &mut self, mode: CaptureMode, audio: &AudioPlan, config: &CaptureConfig,
+    ) -> Result<Option<EffectiveCapture>, BackendError> {
         if mode != CaptureMode::Replay {
             return Err(BackendError::Unsupported);
         }
         let mut settings = self.settings.clone();
-        apply_audio_plan(&mut settings, audio)?;
-        let sink = self
-            .sink
-            .clone()
-            .unwrap_or_else(|| std::sync::Arc::new(|_| {}));
-        self.command(|reply| Command::Start(settings, sink, reply))?
+        let caps = self.capture_capabilities();
+        let effective = capture::prepare(&mut settings, &caps, config);
+        self.start_with(mode, audio, settings, Some(Box::new(effective.clone())))?;
+        Ok(Some(effective))
     }
 
     fn save_clip(&mut self) -> Result<(), BackendError> {
@@ -133,12 +169,13 @@ fn run<S: ProcessSpawner>(
                     Ok(caps) => caps,
                     Err(error) => {
                         lose(&mut host, &error, outcomes);
-                        Capabilities::default()
+                        Value::Null
                     }
                 };
                 let _ = reply.send(capabilities);
             }
-            Ok(Command::Start(settings, sink, reply)) => {
+            Ok(Command::Start(settings, effective, sink, reply)) => {
+                let expected_codec = settings["codec"].as_str().unwrap_or("h264").to_owned();
                 let result = match connect(&mut spawner, &mut host) {
                     Ok(session) => session.mutate("replay-start", Some(settings)),
                     Err(error) => {
@@ -148,7 +185,9 @@ fn run<S: ProcessSpawner>(
                 };
                 let result = finish_mutation(result, &mut host, outcomes);
                 if result.is_ok() {
-                    host.as_mut().unwrap().sink = Some(sink);
+                    let session = host.as_mut().unwrap();
+                    session.sink = Some(sink);
+                    session.effective = effective.map(|config| (config, expected_codec));
                 }
                 let _ = reply.send(result.map(|_| ()));
             }
@@ -287,6 +326,7 @@ struct Session<P> {
     save_fenced: bool,
     state: Option<String>,
     audio: Option<(AudioPlan, Option<AudioDegradation>)>,
+    effective: Option<(Box<EffectiveCapture>, String)>,
 }
 
 impl<P: HostProcess> Session<P> {
@@ -301,6 +341,7 @@ impl<P: HostProcess> Session<P> {
             save_fenced: false,
             state: None,
             audio: None,
+            effective: None,
         }
     }
 
@@ -360,20 +401,13 @@ impl<P: HostProcess> Session<P> {
         }
     }
 
-    fn capabilities(&mut self) -> io::Result<Capabilities> {
-        let reply = self.process.exchange(&json!({"cmd": "caps"}))?;
+    fn capabilities(&mut self) -> io::Result<Value> {
+        let mut reply = self.process.exchange(&json!({"cmd": "caps"}))?;
         let caps = &reply["caps"];
         if reply["ev"] != "caps" || !caps.is_object() {
             return Err(invalid("Expected EngineHost caps reply"));
         }
-        Ok(Capabilities {
-            per_app_audio: caps["processAudio"] == true,
-            dynamic_audio_tracks: caps["tracks"].as_u64().and_then(|n| u8::try_from(n).ok()),
-            separate_mic: caps["separateMic"] == true,
-            game_capture: caps["gameCapture"] == true,
-            replay_in_ram: caps["replay"] == true,
-            ..Capabilities::default()
-        })
+        Ok(reply["caps"].take())
     }
 
     fn status(&mut self) -> io::Result<Value> {
@@ -446,6 +480,21 @@ impl<P: HostProcess> Session<P> {
                 ));
             }
             self.state = Some(state.into());
+        }
+        if let Some((config, expected_codec)) = &mut self.effective {
+            let codec = replay["codec"].as_str().filter(|codec| {
+                ["h264", "hevc", "av1"].contains(codec)
+            });
+            if config.config.codec.as_deref() != codec {
+                config.config.codec = codec.map(str::to_owned);
+                config.adjusted.retain(|&key| key != "codec");
+                if codec.is_some_and(|codec| codec != expected_codec) {
+                    config.adjusted.push("codec");
+                }
+                if let Some(sink) = &self.sink {
+                    sink(Event::CaptureEffective(Some(config.clone())));
+                }
+            }
         }
         let audio = effective_audio(replay)?;
         if self.audio.as_ref() != Some(&audio) {

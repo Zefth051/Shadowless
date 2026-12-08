@@ -1,0 +1,49 @@
+export global Tr {
+    pure public function message(key: string, a: string, b: string) -> string {
+        key == "Replay started" ? @tr("Replay started") :
+        key == "Recording paused" ? @tr("Recording paused") :
+        key == "Recording resumed" ? @tr("Recording resumed") :
+        key == "start recording" ? @tr("start recording") :
+        key == "pause the recording" ? @tr("pause the recording") :
+        key == "resume the recording" ? @tr("resume the recording") :
+        key == "Replay stopped" ? @tr("Replay stopped") :
+        key == "Recording started" ? @tr("Recording started") :
+        key == "Recording stopped" ? @tr("Recording stopped") :
+        key == "Clip saved" ? @tr("Clip saved") :
+        key == "Waiting for Core events" ? @tr("Waiting for Core events") :
+        key == "No clips found" ? @tr("No clips found") :
+        key == "Core capabilities unavailable" ? @tr("Core capabilities unavailable") :
+        key == "Available" ? @tr("Available") :
+        key == "Unavailable" ? @tr("Unavailable") :
+        key == "Merging…" ? @tr("Merging…") :
+        key == "System default" ? @tr("System default") :
+        key == "None" ? @tr("None") :
+        key == "Select 2 to 16 clips to merge" ? @tr("Select 2 to 16 clips to merge") :
+        key == "Cancelling…" ? @tr("Cancelling…") :
+        key == "No clips folder configured. Launch with --clips-dir to choose a folder." ? @tr("No clips folder configured. Launch with --clips-dir to choose a folder.") :
+        key == "Clip saved · {}" ? @tr("Clip saved · {}", a) :
+        key == "Core reported an error: {}" ? @tr("Core reported an error: {}", a) :
+        key == "Saved as {}" ? @tr("Saved as {}", a) :
+        key == "Trim failed: {}" ? @tr("Trim failed: {}", a) :
+        key == "Could not send command to Core: {}" ? @tr("Could not send command to Core: {}", a) :
+        key == "Core is unavailable. Retrying. ({})" ? @tr("Core is unavailable. Retrying. ({})", a) :
+        key == "Connection to Core lost. Retrying. ({})" ? @tr("Connection to Core lost. Retrying. ({})", a) :
+        key == "Could not {}: {}" ? @tr("Could not {}: {}", a, b) :
+        key == "start replay" ? @tr("start replay") :
+        key == "stop capture" ? @tr("stop capture") :
+        key == "save clip" ? @tr("save clip") :
+        key == "move the clip to the Trash" ? @tr("move the clip to the Trash") :
+        key == "change setting" ? @tr("change setting") :
+        key == "read the clip" ? @tr("read the clip") :
+        key == "trim the clip" ? @tr("trim the clip") :
+        key == "merge the clips" ? @tr("merge the clips") :
+        key == "cancel the trim" ? @tr("cancel the trim") :
+        key == "Per-app audio" ? @tr("Per-app audio") :
+        key == "Dynamic audio tracks" ? @tr("Dynamic audio tracks") :
+        key == "Game capture" ? @tr("Game capture") :
+        key == "Offline" ? @tr("Offline") :
+        key == "Reconnecting" ? @tr("Reconnecting") :
+        key == "Connected" ? @tr("Connected") :
+        a
+    }
+}

@@ -3,6 +3,8 @@
 #[cfg(unix)]
 mod backend;
 #[cfg(unix)]
+mod capture;
+#[cfg(unix)]
 mod process;
 #[cfg(all(unix, test))]
 mod tests;
@@ -11,6 +13,8 @@ mod wire;
 
 #[cfg(unix)]
 pub use backend::GsrBackend;
+#[cfg(unix)]
+pub use capture::capture_capabilities;
 pub use contracts::{BackendError, Capabilities, CaptureMode, Event, PermissionKind, State};
 
 #[cfg(unix)]

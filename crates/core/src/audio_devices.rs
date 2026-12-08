@@ -2,6 +2,7 @@
 //! --list-audio-devices` / `--list-application-audio`), so the ids offered to the user are
 //! exactly the ones the recorder accepts for `-a`.
 use crate::settings::escape;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -14,26 +15,31 @@ pub fn set_recorder(binary: &Path) {
     let _ = RECORDER.set(binary.to_path_buf());
 }
 
-fn run(binary: &Path, flag: &str) -> Option<String> {
+pub(crate) fn probe(binary: &Path, flag: &str) -> Option<String> {
+    const MAX_PROBE_BYTES: u64 = 128 * 1024;
     let mut child = Command::new(binary).arg(flag).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let out = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
         let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut out, &mut text);
-        text
+        let result = out.take(MAX_PROBE_BYTES + 1).read_to_string(&mut text)
+            .ok().filter(|&len| len as u64 <= MAX_PROBE_BYTES).map(|_| text);
+        let _ = send.send(result);
     });
-    // A hung recorder must never stall Core's command loop.
+    // Bound both process exit and EOF (a descendant can inherit the pipe).
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return reader.join().ok(),
-            Ok(Some(_)) | Err(_) => return None,
-            Ok(None) if std::time::Instant::now() >= deadline => {
+            Ok(Some(status)) if status.success() => {
+                return receive.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok().flatten()
+            }
+            Ok(Some(_)) => return None,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
 }
@@ -41,9 +47,9 @@ fn run(binary: &Path, flag: &str) -> Option<String> {
 /// `devices` + `applications` reply tokens: `dev=<id>|<label>` and `app=<name>`, escaped.
 pub fn reply() -> Result<String, String> {
     let binary = RECORDER.get().ok_or("no recorder available for device discovery")?;
-    let devices = run(binary, "--list-audio-devices").ok_or("the recorder could not list audio devices")?;
+    let devices = probe(binary, "--list-audio-devices").ok_or("the recorder could not list audio devices")?;
     // Application discovery is optional: older recorders do not have it.
-    let apps = run(binary, "--list-application-audio").unwrap_or_default();
+    let apps = probe(binary, "--list-application-audio").unwrap_or_default();
     let mut reply = format_reply(&devices, &apps);
     let fallback = FALLBACK.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if !fallback.is_empty() {
@@ -55,7 +61,7 @@ pub fn reply() -> Result<String, String> {
 /// Ids the recorder currently accepts (`None` when discovery is unavailable).
 pub fn available_ids() -> Option<Vec<String>> {
     let binary = RECORDER.get()?;
-    let text = run(binary, "--list-audio-devices")?;
+    let text = probe(binary, "--list-audio-devices")?;
     Some(text.lines().filter_map(|l| l.split_once('|').map(|(id, _)| id.to_owned())).collect())
 }
 
@@ -104,6 +110,6 @@ mod tests {
 
     #[test]
     fn missing_recorder_binary_is_an_error_not_a_hang() {
-        assert!(run(Path::new("/nonexistent/gsr"), "--list-audio-devices").is_none());
+        assert!(probe(Path::new("/nonexistent/gsr"), "--list-audio-devices").is_none());
     }
 }

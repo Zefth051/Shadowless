@@ -1,0 +1,33 @@
+// Design tokens ported 1:1 from the original WPF `Themes/Theme.xaml` (Windows 0.3.4 RC). NOTE: WPF writes #AARRGGBB, Slint #RRGGBBAA: alpha tokens are converted.
+// Do not invent colours: add a token only when an original component needs it (source in the comment).
+export global Theme {
+    // surfaces
+    out property <color> desktop: #0b0d0f;        // ColorBgDesktop
+    out property <color> bg: #141719;             // ColorBgWindow
+    out property <color> panel: #121517;          // ColorBgWindowBottom (sidebar/footer)
+    out property <color> card: #181d20;           // ColorBgSurface
+    out property <color> control: #101416;        // ColorBgControl
+    out property <color> chip: #1d2226;           // ColorBgHover
+    // lines
+    out property <color> border: #242a2e;         // ColorBorder
+    out property <color> border-control: #2b3236; // ColorBorderControl
+    out property <color> divider: #22282c;        // ColorDivider
+    // text
+    out property <color> text: #e7ecea;           // ColorTextPrimary
+    out property <color> text-value: #d7dedd;     // ColorTextValue
+    out property <color> text-secondary: #8b969d; // ColorTextSecondary
+    out property <color> text-muted: #5d6870;     // ColorTextMuted
+    // accent (default violet; the user accent replaces these at runtime later)
+    out property <color> accent: #b69af7;         // ColorAccent
+    out property <color> accent-hover: #c8b2fa;   // ColorAccentHover
+    out property <color> accent-dim: #785ac6;     // ColorAccentDim
+    out property <color> on-accent: #160f2b;      // ColorOnAccent
+    out property <color> accent-subtle: #b69af724;     // ColorAccentSubtle
+    out property <color> accent-chip-bg: #b69af712;    // ColorAccentChipBg
+    out property <color> accent-chip-border: #b69af740;// ColorAccentChipBorder
+    // state
+    out property <color> error: #e0a163;          // ColorError (the original uses amber for errors)
+    out property <color> toggle-off: #2a3136;     // ColorToggleOffTrack
+    out property <color> toggle-knob: #eef4f1;    // ColorToggleKnob
+    out property <color> ring-idle: #4a545b;      // ColorRingIdle
+}

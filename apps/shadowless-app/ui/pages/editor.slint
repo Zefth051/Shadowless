@@ -1,0 +1,86 @@
+import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
+import { Theme } from "../theme.slint";
+import { Tr } from "../tr.slint";
+import { ShortcutRow, TrackRow, Clip, Action } from "../types.slint";
+
+// Editor page (extracted from main.slint). Owner of this file owns its Core API; properties/callbacks below are the page contract.
+export component EditorPage inherits VerticalLayout {
+    in property <bool> actions-enabled;
+    in property <[Clip]> clips;
+    in property <bool> editor-busy;
+    in property <int> editor-duration-ms;
+    in-out property <float> editor-end-ms;
+    in property <string> editor-name;
+    in-out property <bool> editor-precise;
+    in property <int> editor-progress;
+    in-out property <float> editor-start-ms;
+    in property <string> editor-status;
+    in property <[image]> editor-thumbs;
+    in-out property <[TrackRow]> editor-tracks;
+    in-out property <string> page;
+    callback cancel-trim();
+    callback export-trim(string, float, float, bool);
+        padding: 28px;
+        spacing: 16px;
+        alignment: start;
+        Heading { text: @tr("Trim clip"); }
+        Detail { text: root.editor-name; }
+        if root.editor-duration-ms > 0 : Card {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                Detail { text: @tr("Start") + " · " + Math.round(root.editor-start-ms / 100) / 10 + " s"; }
+                Slider {
+                    minimum: 0; maximum: root.editor-duration-ms;
+                    value: root.editor-start-ms;
+                    enabled: !root.editor-busy;
+                    changed(v) => { root.editor-start-ms = Math.min(v, root.editor-end-ms - 500); }
+                }
+                HorizontalLayout {
+                    height: 54px;
+                    for thumb in root.editor-thumbs : Image {
+                        source: thumb;
+                        image-fit: cover;
+                    }
+                }
+                Detail { text: @tr("End") + " · " + Math.round(root.editor-end-ms / 100) / 10 + " s"; }
+                Slider {
+                    minimum: 0; maximum: root.editor-duration-ms;
+                    value: root.editor-end-ms;
+                    enabled: !root.editor-busy;
+                    changed(v) => { root.editor-end-ms = Math.max(v, root.editor-start-ms + 500); }
+                }
+                Switch {
+                    text: @tr("Precise cut (re-encodes video, frame accurate)");
+                    checked: root.editor-precise;
+                    enabled: !root.editor-busy;
+                    toggled => { root.editor-precise = self.checked; }
+                }
+                Detail { text: root.editor-precise ? @tr("Precise: slower, slight quality loss, exact cut") : @tr("Fast: no re-encode, cut starts at the previous keyframe"); }
+                Detail { text: root.editor-tracks.length == 0 ? @tr("This clip has no audio tracks") : @tr("Audio tracks to keep"); }
+                for track[i] in root.editor-tracks : CheckBox {
+                    text: track.label;
+                    checked: track.on;
+                    enabled: !root.editor-busy;
+                    toggled => { root.editor-tracks[i].on = self.checked; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Button {
+                        text: root.editor-precise ? @tr("Export (re-encode)") : @tr("Export (no re-encode)");
+                        enabled: !root.editor-busy && root.actions-enabled && root.editor-end-ms - root.editor-start-ms >= 500;
+                        clicked => { root.export-trim(root.editor-name, root.editor-start-ms, root.editor-end-ms, root.editor-precise); }
+                    }
+                    if root.editor-busy : Button {
+                        text: @tr("Cancel");
+                        clicked => { root.cancel-trim(); }
+                    }
+                    if root.editor-busy : Detail { text: root.editor-progress + " %"; vertical-alignment: center; }
+                }
+            }
+        }
+        if root.editor-status != "" : Detail { text: root.editor-status; }
+        Detail { text: @tr("The original clip is never overwritten; the result is saved as a new file."); }
+        Button { text: @tr("Back to clips"); clicked => { root.page = "library"; } }
+}

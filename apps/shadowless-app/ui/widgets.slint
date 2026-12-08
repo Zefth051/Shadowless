@@ -1,0 +1,84 @@
+import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    height: 28px;
+    width: t.preferred-width + 24px;
+    border-radius: 14px;
+    background: active ? Theme.accent : Theme.chip;
+    animate background { duration: 120ms; }
+    t := Text { text: label; color: white; font-size: 12px; x: 12px; y: (parent.height - self.height) / 2; }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: 10px;
+    clip: true;
+}
+
+// Click, then press the combination: Esc cancels, Backspace asks for the default.
+export component KeyCapture inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    in property <string> hint;
+    callback captured(string, bool, bool, bool, bool);
+    callback reset();
+    width: 200px;
+    height: 32px;
+    border-radius: 8px;
+    background: fs.has-focus ? Theme.accent-subtle : Theme.chip;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.accent : Theme.border-control;
+    animate background { duration: 120ms; }
+    // Modifier state is also tracked from the key events themselves: some input paths (remote
+    // desktops, virtual keyboards) deliver the modifier key press without the modifier mask.
+    property <bool> m-ctrl;
+    property <bool> m-alt;
+    property <bool> m-shift;
+    property <bool> m-meta;
+    fs := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { m-ctrl = false; m-alt = false; m-shift = false; m-meta = false; }
+        key-pressed(e) => {
+            if (e.text == Key.Control || e.text == Key.ControlR) { m-ctrl = true; return accept; }
+            if (e.text == Key.Alt || e.text == Key.AltGr) { m-alt = true; return accept; }
+            if (e.text == Key.Shift || e.text == Key.ShiftR) { m-shift = true; return accept; }
+            if (e.text == Key.Meta || e.text == Key.MetaR) { m-meta = true; return accept; }
+            if (e.text == Key.Escape) { self.clear-focus(); return accept; }
+            if (e.text == Key.Backspace) { root.reset(); self.clear-focus(); return accept; }
+            root.captured(e.text, e.modifiers.control || m-ctrl, e.modifiers.alt || m-alt, e.modifiers.shift || m-shift, e.modifiers.meta || m-meta);
+            accept
+        }
+        key-released(e) => {
+            if (e.text == Key.Control || e.text == Key.ControlR) { m-ctrl = false; }
+            if (e.text == Key.Alt || e.text == Key.AltGr) { m-alt = false; }
+            if (e.text == Key.Shift || e.text == Key.ShiftR) { m-shift = false; }
+            if (e.text == Key.Meta || e.text == Key.MetaR) { m-meta = false; }
+            accept
+        }
+        TouchArea { clicked => { fs.focus(); } }
+    }
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        overflow: elide;
+        color: fs.has-focus ? white : Theme.text;
+        font-size: 13px;
+        text: fs.has-focus ? root.hint : root.value;
+    }
+}
+
+export component Heading inherits Text {
+    color: white;
+    font-size: 22px;
+    font-weight: 700;
+}
+
+export component Detail inherits Text {
+    color: Theme.text;
+    wrap: word-wrap;
+}

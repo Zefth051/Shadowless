@@ -1,5 +1,6 @@
 //! Blocking local IPC client for Shadowless Core.
 
+mod capture;
 mod event;
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -8,6 +9,7 @@ mod transport;
 #[path = "windows.rs"]
 mod transport;
 
+pub use capture::{ApplyError, CaptureCapabilities, CaptureCatalogEntry, CaptureCatalogPage, CaptureStorage, EffectiveCapture};
 pub use event::CoreEvent;
 pub use shadowless_media::{ClipInfo, StreamInfo, StreamKind};
 
@@ -141,6 +143,7 @@ pub struct Client {
 enum Feed {
     Control,
     Subscribed,
+    CaptureSubscribed,
     Overlay,
 }
 
@@ -234,8 +237,12 @@ impl Client {
         let reply =
             String::from_utf8(frame).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
         self.stream = Some(stream);
-        if line == "subscribe" && reply == "ok" {
-            self.feed = Feed::Subscribed;
+        if reply == "ok" {
+            self.feed = match line {
+                "subscribe" => Feed::Subscribed,
+                "subscribe capture" => Feed::CaptureSubscribed,
+                _ => self.feed,
+            };
         }
         Ok(reply)
     }
@@ -443,15 +450,7 @@ impl Client {
     /// Read Core-owned settings as `(key, value)` pairs.
     pub fn settings(&mut self) -> io::Result<Vec<(String, String)>> {
         let reply = self.request("settings")?;
-        check_error(&reply)?;
-        let fields = reply.strip_prefix("settings").ok_or_else(|| {
-            io::Error::new(ErrorKind::InvalidData, "Invalid Core settings reply")
-        })?;
-        Ok(fields
-            .split_ascii_whitespace()
-            .filter_map(|f| f.split_once('='))
-            .map(|(k, v)| (k.into(), v.into()))
-            .collect())
+        settings_reply(&reply, "settings")
     }
 
     /// Audio devices `(id, label)` and running audio applications the recorder can capture.
@@ -530,6 +529,22 @@ impl Client {
         if self.feed == Feed::Control {
             expect_ok(self.request("subscribe")?)?;
         }
+        if self.feed == Feed::CaptureSubscribed {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "Expected the control or overlay event feed"));
+        }
+        let mut decoder = EventDecoder::default();
+        self.read_events(move |frame, send| {
+            match std::str::from_utf8(frame) {
+                Ok(line) => decoder.emit(line, |event| send.try_send(event)),
+                Err(_) => send.try_send(CoreEvent::Other(String::from_utf8_lossy(frame).into_owned())),
+            }.is_ok()
+        })
+    }
+
+    fn read_events<T: Send + 'static>(
+        mut self,
+        mut emit: impl FnMut(&[u8], &mpsc::SyncSender<T>) -> bool + Send + 'static,
+    ) -> io::Result<Receiver<T>> {
         let mut stream = self
             .stream
             .take()
@@ -539,16 +554,9 @@ impl Client {
         let reader = thread::Builder::new()
             .name("shadowless-client".into())
             .spawn(move || {
-                let mut decoder = EventDecoder::default();
                 let mut frame = Vec::new();
                 while let Ok(true) = read_frame(&mut stream, &mut frame) {
-                    let result = match std::str::from_utf8(&frame) {
-                        Ok(line) => decoder.emit(line, |event| send.try_send(event)),
-                        Err(_) => send.try_send(CoreEvent::Other(
-                            String::from_utf8_lossy(&frame).into_owned(),
-                        )),
-                    };
-                    if result.is_err() {
+                    if !emit(&frame, &send) {
                         break;
                     }
                 }
@@ -565,6 +573,18 @@ fn overlay_endpoint(control: &Path) -> PathBuf {
     let mut endpoint = control.as_os_str().to_owned();
     endpoint.push(transport::OVERLAY_SUFFIX);
     endpoint.into()
+}
+
+fn settings_reply(reply: &str, command: &str) -> io::Result<Vec<(String, String)>> {
+    check_error(reply)?;
+    let fields = reply.strip_prefix(command).ok_or_else(|| {
+        io::Error::new(ErrorKind::InvalidData, "Invalid Core settings reply")
+    })?;
+    Ok(fields
+        .split_ascii_whitespace()
+        .filter_map(|f| f.split_once('='))
+        .map(|(key, value)| (key.into(), value.into()))
+        .collect())
 }
 
 fn expect_ok(reply: String) -> io::Result<()> {

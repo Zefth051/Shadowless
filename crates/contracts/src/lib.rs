@@ -1,9 +1,11 @@
 //! Headless capture contracts. The supervisor owns the engine and publishes events
 //! independently of the lifetime of any UI subscriber.
 
+mod capture;
 mod mocks;
 mod supervisor;
 
+pub use capture::{resolve_value, CaptureCapabilities, CaptureConfig, EffectiveCapture, Gpu, Monitor, Range, Resolution};
 pub use mocks::{GsrControl, GsrLike, ObsLike};
 pub use supervisor::{RecoveryPolicy, Supervisor};
 
@@ -115,6 +117,7 @@ pub enum Event {
     PauseChanged(bool),
     AuthenticationChanged(bool),
     FinalizationProgress,
+    CaptureEffective(Option<Box<EffectiveCapture>>),
     Diagnostic(String),
 }
 
@@ -190,6 +193,19 @@ pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 /// Backend commands are serialized and must return within a backend-defined bound.
 pub trait CaptureBackend: Send + 'static {
     fn capabilities(&self) -> Capabilities;
+    fn capture_capabilities(&self) -> CaptureCapabilities {
+        CaptureCapabilities::default()
+    }
+    /// Start using the saved preferences and report what the backend accepted.
+    fn start_configured(
+        &mut self,
+        mode: CaptureMode,
+        audio: &AudioPlan,
+        _config: &CaptureConfig,
+    ) -> Result<Option<EffectiveCapture>, BackendError> {
+        self.start(mode, audio)?;
+        Ok(None)
+    }
     /// Returns once capture is ready. Receives the resolved runtime audio plan.
     fn start(&mut self, mode: CaptureMode, audio: &AudioPlan) -> Result<(), BackendError>;
     /// Saves a replay clip. Report completion through `Event::ClipSaved`.
@@ -214,6 +230,19 @@ pub trait CaptureBackend: Send + 'static {
 impl<B: CaptureBackend + ?Sized> CaptureBackend for Box<B> {
     fn capabilities(&self) -> Capabilities {
         (**self).capabilities()
+    }
+
+    fn capture_capabilities(&self) -> CaptureCapabilities {
+        (**self).capture_capabilities()
+    }
+
+    fn start_configured(
+        &mut self,
+        mode: CaptureMode,
+        audio: &AudioPlan,
+        config: &CaptureConfig,
+    ) -> Result<Option<EffectiveCapture>, BackendError> {
+        (**self).start_configured(mode, audio, config)
     }
 
     fn start(&mut self, mode: CaptureMode, audio: &AudioPlan) -> Result<(), BackendError> {

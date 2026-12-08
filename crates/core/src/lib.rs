@@ -27,6 +27,12 @@ mod win_security;
 
 #[cfg(unix)]
 pub use audio_devices::{available_ids as available_audio_ids, note_fallback as note_audio_fallback, set_recorder};
+#[cfg(unix)]
+pub fn recorder_capture_capabilities(binary: &std::path::Path) -> contracts::CaptureCapabilities {
+    let info = audio_devices::probe(binary, "--info");
+    gsr_adapter::capture_capabilities(info.as_deref())
+}
+
 pub use contracts::{
     AudioPlan, BackendError, Capabilities, CaptureBackend, EngineHostState, Event, State,
 };
@@ -48,7 +54,7 @@ pub use private_fs::open_existing_private_directory;
 pub use settings::Settings;
 pub use token_store::RestoreTokenStore;
 
-use contracts::{CaptureMode, EventSink};
+use contracts::{CaptureCapabilities, CaptureConfig, CaptureMode, EffectiveCapture, EventSink, Range};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -58,6 +64,8 @@ pub struct MockBackend {
     events: Option<EventSink>,
     n: u32,
     dir: PathBuf,
+    session_output: PathBuf,
+    extension: String,
 }
 
 impl MockBackend {
@@ -67,6 +75,8 @@ impl MockBackend {
             mode: CaptureMode::Replay,
             events: None,
             n: 0,
+            session_output: dir.clone(),
+            extension: "mp4".into(),
             dir,
         }
     }
@@ -85,8 +95,52 @@ impl CaptureBackend for MockBackend {
 
     fn start(&mut self, mode: CaptureMode, _: &AudioPlan) -> Result<(), BackendError> {
         self.mode = mode;
+        self.session_output.clone_from(&self.dir);
+        self.extension = "mp4".into();
         self.running = true;
         Ok(())
+    }
+
+    fn capture_capabilities(&self) -> CaptureCapabilities {
+        CaptureCapabilities {
+            default_source: Some("portal".into()),
+            sources: vec!["portal".into(), "focused".into(), "window".into()],
+            codecs: ["h264", "hevc", "av1"].map(str::to_owned).into(),
+            containers: ["mp4", "mkv"].map(str::to_owned).into(),
+            fps: Some(Range { min: 24, max: 120 }),
+            video_bitrate_kbps: Some(Range { min: 0, max: 100_000 }),
+            video_bitrate_step: 1,
+            dimensions: Some(Range { min: 2, max: 8192 }),
+            replay_secs: Some(Range { min: 5, max: 900 }),
+            editable_output: true,
+            ..Default::default()
+        }
+    }
+
+    fn start_configured(
+        &mut self, mode: CaptureMode, audio: &AudioPlan, config: &CaptureConfig,
+    ) -> Result<Option<EffectiveCapture>, BackendError> {
+        self.start(mode, audio)?;
+        let caps = self.capture_capabilities();
+        let mut actual = config.clone();
+        if !config.source.as_deref().is_some_and(|source| caps.supports_source(source)) {
+            actual.source = caps.default_source;
+        }
+        let fps = caps.fps.unwrap().clamp(config.fps.unwrap_or(30));
+        actual.fps = Some(fps);
+        if let Some(root) = &config.output_root {
+            self.session_output.clone_from(root);
+        }
+        self.extension = config.container.as_deref().unwrap_or("mp4").into();
+        actual.output_root = Some(self.session_output.clone());
+        actual.container = Some(self.extension.clone());
+        actual.codec.get_or_insert_with(|| "h264".into());
+        actual.size_limit_mb = None;
+        let mut adjusted = Vec::new();
+        if config.source.is_some() && actual.source != config.source { adjusted.push("capture_source"); }
+        if config.fps.is_some_and(|v| v != fps) { adjusted.push("fps"); }
+        if config.size_limit_mb.is_some_and(|v| v > 0) { adjusted.push("size_limit_mb"); }
+        Ok(Some(EffectiveCapture { config: actual, adjusted }))
     }
 
     fn save_clip(&mut self) -> Result<(), BackendError> {
@@ -96,7 +150,7 @@ impl CaptureBackend for MockBackend {
         self.n += 1;
         if let Some(events) = &self.events {
             events(Event::ClipSaved {
-                path: self.dir.join(format!("clip-{}.mp4", self.n)),
+                path: self.session_output.join(format!("clip-{}.{}", self.n, self.extension)),
                 ts: SystemTime::now(),
             });
         }

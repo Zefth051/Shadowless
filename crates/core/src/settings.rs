@@ -1,7 +1,7 @@
 //! User-visible settings owned by Core. UI clients read and change them over IPC.
-use contracts::{AppIdentity, AudioPlan, AudioTrack, TrackRole};
+use contracts::{AppIdentity, AudioPlan, AudioTrack, CaptureConfig, Resolution, TrackRole};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Only values the user (or a stored file) set explicitly are `Some`: an unset value never
 /// overrides what Core was launched with.
@@ -12,8 +12,15 @@ pub struct Settings {
     pub replay_secs: Option<u32>,
     /// Video codec: `h264`, `hevc` or `av1` (applies when the recorder is launched).
     pub codec: Option<String>,
-    /// Frames per second, 24..=144.
+    /// Frames per second, 24..=240.
     pub fps: Option<u32>,
+    pub capture_source: Option<String>,
+    pub container: Option<String>,
+    pub video_bitrate_kbps: Option<u32>,
+    pub resolution: Option<Resolution>,
+    pub native_resolution: bool,
+    pub output_root: Option<PathBuf>,
+    pub replay_on_launch: Option<bool>,
     /// Start Core in the background at login (Linux XDG autostart entry).
     pub autostart: Option<bool>,
     /// Discord Rich Presence while a known game is focused (off by default in the dev build).
@@ -54,6 +61,43 @@ fn look_value(key: &str, value: &str) -> Result<String, String> {
         "size_limit_mb" => value.parse::<u32>().ok().filter(|v| *v <= 100_000).map(|v| v.to_string()).ok_or_else(|| "size_limit_mb must be 0..=100000".into()),
         _ => Err(format!("unknown setting {key}")),
     }
+}
+
+pub(crate) const CAPTURE_KEYS: [&str; 10] = [
+    "capture_source", "codec", "container", "fps", "video_bitrate_kbps", "resolution",
+    "replay_secs", "replay_on_launch", "output_root", "size_limit_mb",
+];
+
+pub(crate) const MAX_ROOT_BYTES: usize = 1024;
+
+fn parse_source(value: &str) -> Result<Option<String>, String> {
+    let source = crate::library::decode_token(value).ok_or("invalid capture source encoding")?;
+    let valid = match source.split_once(':') {
+        Some(("monitor", id)) => !id.is_empty() && id.len() <= 128
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
+        Some(("window", id)) => id.strip_prefix("0x")
+            .is_some_and(|hex| !hex.is_empty() && hex.len() <= 8 && u32::from_str_radix(hex, 16).is_ok_and(|id| id > 0)),
+        _ => matches!(source.as_str(), "auto" | "portal" | "focused" | "desktop" | "game"),
+    };
+    if !valid {
+        return Err("invalid capture source".into());
+    }
+    Ok((source != "auto").then_some(source))
+}
+
+fn parse_root(value: &str) -> Result<Option<PathBuf>, String> {
+    if value == "default" {
+        return Ok(None);
+    }
+    let value = crate::library::decode_token(value).ok_or("invalid output root encoding")?;
+    if value.chars().any(char::is_control) || escape(&value).len() > MAX_ROOT_BYTES {
+        return Err("invalid or too long output root".into());
+    }
+    let path: PathBuf = Path::new(&value).components().collect();
+    if !path.is_absolute() {
+        return Err("output_root must be an absolute path".into());
+    }
+    Ok(Some(path))
 }
 
 pub const DEFAULT_REPLAY_SECS: u32 = 30;
@@ -99,14 +143,82 @@ impl Settings {
                 }
                 self.codec = Some(value.into());
             }
+            "capture_source" => self.capture_source = parse_source(value)?,
+            "container" if matches!(value, "mp4" | "mkv") => self.container = Some(value.into()),
+            "container" => return Err("container must be mp4 or mkv".into()),
+            "video_bitrate_kbps" => {
+                self.video_bitrate_kbps = Some(value.parse::<u32>().ok()
+                    .filter(|v| *v <= 100_000).ok_or("video_bitrate_kbps must be 0..=100000")?);
+            }
+            "resolution" => {
+                let resolution = if value == "source" {
+                    None
+                } else {
+                    Some(Resolution::parse(value).filter(|size| {
+                        [size.width, size.height].iter().all(|v| (2..=8192).contains(v) && v % 2 == 0)
+                    }).ok_or("resolution must be source or even WIDTHxHEIGHT (2..=8192)")?)
+                };
+                self.resolution = resolution;
+                self.native_resolution = resolution.is_none();
+            }
+            "replay_on_launch" => self.replay_on_launch = Some(parse_flag(value)?),
+            "output_root" => self.output_root = parse_root(value)?,
             "fps" => {
                 self.fps = Some(
-                    value.parse::<u32>().ok().filter(|v| (24..=144).contains(v)).ok_or("fps must be 24..=144")?,
+                    value.parse::<u32>().ok().filter(|v| (24..=240).contains(v)).ok_or("fps must be 24..=240")?,
                 );
             }
             _ => return Err(format!("unknown setting {key}")),
         }
         Ok(())
+    }
+
+    pub(crate) fn requested_capture(&self) -> CaptureConfig {
+        CaptureConfig {
+            codec: self.codec.clone(),
+            fps: self.fps,
+            replay_secs: self.replay_secs,
+            size_limit_mb: self.look.get("size_limit_mb").and_then(|v| v.parse().ok()),
+            source: self.capture_source.clone(),
+            container: self.container.clone(),
+            video_bitrate_kbps: self.video_bitrate_kbps,
+            resolution: self.resolution,
+            native_resolution: self.native_resolution,
+            output_root: self.output_root.clone(),
+        }
+    }
+
+    pub(crate) fn capture_line(&self) -> String {
+        self.fields()
+            .split_ascii_whitespace()
+            .filter(|field| field.split_once('=').is_some_and(|(key, _)| CAPTURE_KEYS.contains(&key)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn capture_fields(&self) -> Vec<String> {
+        let mut fields = Vec::new();
+        if let Some(source) = &self.capture_source {
+            fields.push(format!("capture_source={}", escape(source)));
+        }
+        if let Some(container) = &self.container {
+            fields.push(format!("container={container}"));
+        }
+        if let Some(bitrate) = self.video_bitrate_kbps {
+            fields.push(format!("video_bitrate_kbps={bitrate}"));
+        }
+        if let Some(size) = self.resolution {
+            fields.push(format!("resolution={size}"));
+        } else if self.native_resolution {
+            fields.push("resolution=source".into());
+        }
+        if let Some(on) = self.replay_on_launch {
+            fields.push(format!("replay_on_launch={}", if on { "on" } else { "off" }));
+        }
+        if let Some(root) = &self.output_root {
+            fields.push(format!("output_root={}", escape(&root.to_string_lossy())));
+        }
+        fields
     }
 
     /// The plan the user asked for, or `None` when the microphone choice was never made.
@@ -178,6 +290,7 @@ impl Settings {
         for (k, v) in &self.look {
             out.push(format!("{k}={v}"));
         }
+        out.extend(self.capture_fields());
         out.join(" ")
     }
 
@@ -216,6 +329,10 @@ impl Settings {
         for (k, v) in &self.look {
             line.push_str(&format!(" {k}={v}"));
         }
+        for field in self.capture_fields() {
+            line.push(' ');
+            line.push_str(&field);
+        }
         line
     }
 
@@ -243,10 +360,10 @@ impl Settings {
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let result = options
-            .open(&tmp)
-            .and_then(|mut f| writeln!(f, "{}", self.fields()).and_then(|()| f.sync_all()))
-            .and_then(|()| std::fs::rename(&tmp, path));
+        let mut file = options.open(&tmp)?;
+        let result = writeln!(file, "{}", self.fields()).and_then(|()| file.sync_all());
+        drop(file);
+        let result = result.and_then(|()| std::fs::rename(&tmp, path));
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -406,7 +523,9 @@ mod tests {
     }
 
     fn tempfile_dir() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("sl-settings-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("sl-settings-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

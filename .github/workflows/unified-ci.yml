@@ -237,10 +237,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
       - run: cargo build --release --manifest-path apps/overlay-win/Cargo.toml
+      - run: cargo build --release -p shadowless-core-proto
       - name: Stage first-party files only (no libmpv, OBS, FFmpeg or VC++ DLLs)
         run: |
           $d = "artifacts/dev-package"; New-Item -ItemType Directory -Force $d | Out-Null
           Copy-Item apps/overlay-win/target/release/overlay-win.exe $d
+          Copy-Item target/release/shadowless-core-proto.exe $d
+          # the Core looks for game-catalog.json next to its exe (per-game folders + Discord presence)
+          Copy-Item src/Shadowless/Assets/GameCatalog.json "$d/game-catalog.json"
           @"
           Shadowless 0.4.0 DEV build ($env:GITHUB_SHA). Unsigned, unreleased, NOT for distribution.
           Contains first-party binaries only. Third-party runtimes (libmpv, OBS 32.2.2, FFmpeg, VC++) are deliberately NOT included:

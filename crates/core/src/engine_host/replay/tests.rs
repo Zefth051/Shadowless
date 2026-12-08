@@ -15,6 +15,7 @@ struct Pipe {
     wrong_generation: bool,
     save_result: Option<Value>,
     fail_stop: bool,
+    active_codec: Option<String>,
 }
 
 struct FakeSpawner(Arc<Mutex<Pipe>>);
@@ -68,7 +69,7 @@ impl HostProcess for FakeChild {
         if cmd == "caps" {
             return Ok(json!({"ev": "caps", "caps": {
                 "processAudio": true, "tracks": 6, "gameCapture": true,
-                "separateMic": true, "replay": true, "recording": true
+                "separateMic": true, "replay": true, "recording": true, "monitorCaptureMethod": "wgc"
             }}));
         }
 
@@ -86,7 +87,7 @@ impl HostProcess for FakeChild {
                 "ev": cmd, "id": id, "pid": self.pid, "generation": self.generation,
                 "lastRequestId": self.last_mutation, "replay": {
                     "state": if self.active { "active" } else { "stopped" },
-                    "save": save, "audioFallback": "NoFreeSystemTrack",
+                    "save": save, "audioFallback": "NoFreeSystemTrack", "codec": pipe.active_codec,
                     "audio": {"mode": "tracks", "tracks": [
                         {"number": 1, "role": "application", "executable": "first.exe"},
                         {"number": 6, "role": "microphone"}
@@ -438,4 +439,53 @@ fn loss_before_reply_or_after_acceptance_recovers_without_resubmitting() {
             .try_iter()
             .any(|event| matches!(event, Event::ClipSaved { .. })));
     }
+}
+
+#[test]
+fn configured_replay_maps_host_settings_and_reports_status_codec() {
+    let mut fixture = Fixture::new(false);
+    let caps = fixture.backend.capture_capabilities();
+    assert_eq!(caps.sources, ["desktop", "game"]);
+    assert_eq!(caps.fps_values, [30, 60, 120, 144, 240]);
+    assert!(caps.monitors.is_empty() && caps.gpus.is_empty() && caps.encoders.is_empty());
+    fixture.wire.lock().unwrap().active_codec = Some("h264".into());
+    let (sink, events) = mpsc::channel();
+    fixture.backend.events(Arc::new(move |event| { let _ = sink.send(event); }));
+    let output_root = fixture.dir.join("overridden path");
+    let requested = CaptureConfig {
+        source: Some("game".into()),
+        codec: Some("av1".into()),
+        container: Some("mkv".into()),
+        fps: Some(48),
+        resolution: contracts::Resolution::parse("2560x1440"),
+        video_bitrate_kbps: Some(12_600),
+        replay_secs: Some(70),
+        size_limit_mb: Some(500),
+        output_root: Some(output_root.clone()),
+        ..Default::default()
+    };
+    let effective = fixture.backend.start_configured(CaptureMode::Replay, &AudioPlan::Mixed, &requested)
+        .unwrap().unwrap();
+    assert_eq!(effective.config.fps, Some(60));
+    assert_eq!(effective.config.replay_secs, Some(60));
+    assert_eq!(effective.config.container.as_deref(), Some("mp4"));
+    assert_eq!(effective.config.codec, None);
+    {
+        let wire = fixture.wire.lock().unwrap();
+        let request = wire.requests.iter().find(|(_, value)| value["cmd"] == "replay-start").unwrap();
+        let settings = &request.1["settings"];
+        assert_eq!(settings["captureSource"], "game");
+        assert_eq!(settings["codec"], "av1");
+        assert_eq!(settings["frameRate"], 60);
+        assert_eq!(settings["bitrateMbps"], 13);
+        assert_eq!(settings["recordingResolution"], "1440p");
+        assert_eq!(settings["maxReplaySizeMb"], 500);
+        assert_eq!(settings["outputDirectory"], json!(output_root));
+        assert!(settings.get("container").is_none());
+    }
+    let Event::CaptureEffective(Some(effective)) = event_matching(&events, |event| {
+        matches!(event, Event::CaptureEffective(Some(_)))
+    }) else { panic!("expected effective capture update") };
+    assert_eq!(effective.config.codec.as_deref(), Some("h264"));
+    assert!(effective.adjusted.contains(&"codec"));
 }

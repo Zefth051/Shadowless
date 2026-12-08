@@ -345,3 +345,46 @@ fn dropping_an_idle_subscription_closes_the_peer() {
     drop(events);
     peer.join().unwrap();
 }
+
+#[test]
+fn capture_client_applies_raw_values_and_receives_effective_updates() {
+    let Some(runtime) = Runtime::new() else {
+        return;
+    };
+    let endpoint = runtime.endpoint();
+    let done = serve(&endpoint, MockBackend::new(runtime.0.clone()), Duration::ZERO);
+    let mut client = Client::reconnect(&endpoint).unwrap();
+    let capture_events = Client::connect(&endpoint).unwrap().subscribe_capture().unwrap();
+    let root = runtime.0.join("saved clips %");
+    fs::create_dir(&root).unwrap();
+
+    let caps = client.capture_capabilities().unwrap();
+    assert_eq!(caps.fps, Some([24, 120]));
+    let empty = client.capture_catalog(0).unwrap();
+    assert_eq!((empty.total, empty.next, empty.entries.len()), (0, None, 0));
+    assert_eq!(client.effective_capture().unwrap(), None);
+    assert!(client.capture_settings().unwrap().is_empty());
+
+    let error = client.apply_capture(&[("container", "mkv"), ("fps", "121")]).unwrap_err();
+    let error = error.get_ref().unwrap().downcast_ref::<shadowless_client::ApplyError>().unwrap();
+    assert_eq!((&*error.code, &*error.key), ("out-of-range", "fps"));
+    assert!(!client.settings().unwrap().iter().any(|(key, _)| key == "container"));
+
+    client.apply_capture(&[
+        ("capture_source", "window:0x123"),
+        ("output_root", root.to_str().unwrap()),
+        ("fps", "60"),
+        ("container", "mkv"),
+    ]).unwrap();
+    assert_eq!(client.capture_storage().unwrap().root, root);
+    assert!(client.capture_settings().unwrap().contains(&("output_root".into(), root.to_str().unwrap().into())));
+    client.start().unwrap();
+    let snapshot = capture_events.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(snapshot.capture_source.as_deref(), Some("window:0x123"));
+    assert_eq!(snapshot.container.as_deref(), Some("mkv"));
+    assert_eq!(client.effective_capture().unwrap(), Some(snapshot));
+    client.stop().unwrap();
+    assert_eq!(capture_events.recv_timeout(WAIT).unwrap(), None);
+    assert_eq!(client.request("quit").unwrap(), "bye");
+    done.recv_timeout(WAIT).unwrap().unwrap();
+}

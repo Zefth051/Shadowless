@@ -587,6 +587,16 @@ mod tests {
         }
     }
 
+    /// Overlay frames minus the additive passive notifications (`{"ev":"toast",…}`, `saving`), like the Unix tests.
+    fn overlay_line(peer: &mut BufReader<PipeStream>) -> String {
+        loop {
+            let text = line(peer);
+            if !text.starts_with(r#"{"ev":"toast""#) && text != r#"{"ev":"saving"}"# {
+                return text;
+            }
+        }
+    }
+
     fn line(peer: &mut BufReader<PipeStream>) -> String {
         let mut line = String::new();
         assert!(
@@ -633,12 +643,12 @@ mod tests {
             r#"{"ev":"interactive","on":false}"#,
             r#"{"ev":"toast-off"}"#,
         ] {
-            assert_eq!(line(&mut view), expected);
+            assert_eq!(overlay_line(&mut view), expected);
         }
         assert_eq!(command(&control, "start"), "ok");
-        assert_eq!(line(&mut view), r#"{"ev":"replay","on":true}"#);
+        assert_eq!(overlay_line(&mut view), r#"{"ev":"replay","on":true}"#);
         assert_eq!(command(&control, "interactive on"), "ok");
-        assert_eq!(line(&mut view), r#"{"ev":"interactive","on":true}"#);
+        assert_eq!(overlay_line(&mut view), r#"{"ev":"interactive","on":true}"#);
         drop(view);
 
         let mut view = peer(&overlay);
@@ -648,7 +658,7 @@ mod tests {
             r#"{"ev":"interactive","on":true}"#,
             r#"{"ev":"toast-off"}"#,
         ] {
-            assert_eq!(line(&mut view), expected);
+            assert_eq!(overlay_line(&mut view), expected);
         }
         let mut ui = peer(&control);
         writeln!(ui.get_mut(), "subscribe").unwrap();
@@ -659,7 +669,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            line(&mut view),
+            overlay_line(&mut view),
             r#"{"ev":"clip-saved","text":"Clip saved"}"#
         );
         assert!(line(&mut ui).starts_with("event clip "));

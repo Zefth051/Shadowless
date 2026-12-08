@@ -1,0 +1,83 @@
+import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
+import { Theme } from "../theme.slint";
+import { Tr } from "../tr.slint";
+import { ShortcutRow, TrackRow, Clip, Action } from "../types.slint";
+
+// Library page (extracted from main.slint). Owner of this file owns its Core API; properties/callbacks below are the page contract.
+export component LibraryPage inherits VerticalLayout {
+    in property <bool> actions-enabled;
+    in property <[Clip]> clips;
+    in property <string> clips-message;
+    in-out property <string> current-name;
+    in property <string> editor-status;
+    in-out property <string> page;
+    in property <bool> player-available;
+    in property <int> selected-count;
+    callback delete-clip(string);
+    callback merge-selected();
+    callback open-clip(string);
+    callback open-editor(string);
+    callback toggle-select(int);
+        padding: 28px;
+        spacing: 16px;
+        alignment: stretch;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Heading { text: @tr("Clips"); horizontal-stretch: 1; }
+            if root.selected-count >= 2 : Button {
+                horizontal-stretch: 0;
+                text: @tr("Merge selected");
+                enabled: root.actions-enabled;
+                clicked => { root.merge-selected(); }
+            }
+        }
+        if root.editor-status != "" : Detail { text: root.editor-status; }
+        if root.clips-message != "" : Detail { text: root.clips-message; vertical-alignment: top; vertical-stretch: 0; }
+        if root.clips.length > 0 : ListView {
+            vertical-stretch: 1;
+            // ListView only instantiates rows near the viewport.
+            for clip[idx] in root.clips : Rectangle {
+                height: 62px;
+                Card {
+                    width: parent.width;
+                    height: 54px;
+                    y: 0;
+                    TouchArea {
+                        enabled: root.player-available;
+                        clicked => { root.current-name = clip.name; root.page = "player"; root.open-clip(clip.name); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 12px;
+                        CheckBox {
+                            checked: clip.selected;
+                            toggled => { root.toggle-select(idx); }
+                        }
+                        Text {
+                            text: clip.name;
+                            color: white;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: clip.size; color: Theme.text; vertical-alignment: center; }
+                        Text { text: clip.modified; color: Theme.text; vertical-alignment: center; }
+                        Button {
+                            text: @tr("Trim");
+                            enabled: root.actions-enabled;
+                            clicked => { root.open-editor(clip.name); }
+                        }
+                        Button {
+                            text: @tr("Trash");
+                            enabled: root.actions-enabled;
+                            clicked => { root.delete-clip(clip.name); }
+                        }
+                    }
+                }
+            }
+        }
+}

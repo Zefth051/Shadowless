@@ -1,4 +1,4 @@
-use contracts::{AppIdentity, AudioPlan, AudioTrack, Capabilities, CaptureBackend, CaptureMode, TrackRole};
+use contracts::{AppIdentity, AudioPlan, AudioTrack, Capabilities, CaptureBackend, CaptureConfig, CaptureMode, TrackRole};
 use gsr_adapter::GsrBackend;
 use shadowless_core_proto::{
     open_existing_private_directory, serve_full, MockBackend, PortalBackend,
@@ -42,19 +42,8 @@ enum Backend {
 }
 
 pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Result<u64> {
-    let Options { mut backend, audio, settings, replay_explicit, shortcuts_app } = Options::parse(args)?;
+    let Options { backend, audio, settings, replay_explicit, shortcuts_app } = Options::parse(args)?;
     let settings = settings.or_else(default_settings_path);
-    // A stored replay length applies at launch unless --replay-seconds was given explicitly.
-    if let (Backend::Gsr { replay_seconds, .. }, Some(path), false) = (&mut backend, &settings, replay_explicit) {
-        if let Some(stored) = shadowless_core_proto::Settings::load(path).replay_secs {
-            *replay_seconds = stored;
-        }
-    }
-    // Stored video choices apply at launch too (the recorder takes them as arguments).
-    let video = settings
-        .as_ref()
-        .map(|path| shadowless_core_proto::Settings::load(path))
-        .map_or((String::from("h264"), 30), |s| (s.codec.unwrap_or_else(|| "h264".into()), s.fps.unwrap_or(30)));
     let devices = settings
         .as_ref()
         .map(|path| shadowless_core_proto::Settings::load(path))
@@ -89,12 +78,15 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
             }
 
             let output = clips.clone();
-            let backend = GsrBackend::new(
-                move |mode, audio| {
+            let probe_binary = binary.clone();
+            let backend = GsrBackend::configured(
+                move |mode, audio, config| {
+                    let output = config.output_root.as_deref().unwrap_or(&output);
+                    validate_clips(output).map_err(|error| contracts::BackendError::Transient(error.to_string()))?;
                     // Resolved on every (re)start: an unplugged device falls back to the default
                     // instead of making the recorder fail, and returns when it is plugged back in.
                     let devices = devices.available();
-                    Ok(gsr_command(&binary, &output, replay_seconds, &video, &devices, mode, audio))
+                    Ok(gsr_command(&binary, output, config, &devices, mode, audio))
                 },
                 Capabilities {
                     separate_mic: true,
@@ -108,6 +100,8 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
                 clips,
                 Duration::from_secs(60),
                 Duration::from_secs(15),
+                move || shadowless_core_proto::recorder_capture_capabilities(&probe_binary),
+                replay_explicit.then_some(replay_seconds),
             );
             Box::new(PortalBackend::gsr(backend, store, Duration::from_secs(2)))
         }
@@ -339,20 +333,36 @@ fn device_source(choice: &Option<String>, default: &str) -> String {
 fn gsr_command(
     binary: &Path,
     clips: &Path,
-    replay_seconds: u32,
-    video: &(String, u32),
+    config: &CaptureConfig,
     devices: &AudioDevices,
     mode: CaptureMode,
     audio: &AudioPlan,
 ) -> Command {
     let mut command = Command::new(binary);
-    command
-        .args(["-f", &video.1.to_string(), "-k", &video.0, "-c", "mp4"]);
+    let container = config.container.as_deref().unwrap_or("mp4");
+    command.args([
+        "-f", &config.fps.unwrap_or(30).to_string(),
+        "-k", config.codec.as_deref().unwrap_or("h264"),
+        "-c", container,
+    ]);
+    if let Some(source) = config.source.as_deref() {
+        match source.split_once(':') {
+            Some(("monitor" | "window", id)) => { command.args(["-w", id]); }
+            _ if source == "focused" => { command.args(["-w", source]); }
+            _ => {} // PortalBackend supplies the portal source and restore flags.
+        }
+    }
+    if let Some(size) = config.resolution {
+        command.args(["-s", &size.to_string()]);
+    }
+    if let Some(kbps) = config.video_bitrate_kbps.filter(|&kbps| kbps > 0) {
+        command.args(["-bm", "cbr", "-q", &kbps.to_string()]);
+    }
     match mode {
         CaptureMode::Replay | CaptureMode::RecordingWithReplay => {
             command
                 .arg("-r")
-                .arg(replay_seconds.to_string())
+                .arg(config.replay_secs.unwrap_or(DEFAULT_REPLAY_SECONDS).to_string())
                 .args(["-restart-replay-on-save", "no", "-fallback-cpu-encoding", "no", "-o"])
                 .arg(clips);
             if mode == CaptureMode::RecordingWithReplay {
@@ -363,7 +373,7 @@ fn gsr_command(
         CaptureMode::Recording => {
             command
                 .args(["-fallback-cpu-encoding", "no", "-o"])
-                .arg(clips.join(format!("Recording_{}.mp4", recording_stamp())));
+                .arg(clips.join(format!("Recording_{}.{container}", recording_stamp())));
         }
     }
 

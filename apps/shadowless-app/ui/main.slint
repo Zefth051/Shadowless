@@ -1,150 +1,14 @@
 import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
-
-export struct ShortcutRow { id: string, trigger: string, state: string }
-export struct TrackRow { label: string, index: int, on: bool }
-export struct Clip { name: string, size: string, modified: string, selected: bool }
-export enum Action { start-replay, stop, save-clip, start-recording, pause, resume }
-
-export global Tr {
-    pure public function message(key: string, a: string, b: string) -> string {
-        key == "Replay started" ? @tr("Replay started") :
-        key == "Recording paused" ? @tr("Recording paused") :
-        key == "Recording resumed" ? @tr("Recording resumed") :
-        key == "start recording" ? @tr("start recording") :
-        key == "pause the recording" ? @tr("pause the recording") :
-        key == "resume the recording" ? @tr("resume the recording") :
-        key == "Replay stopped" ? @tr("Replay stopped") :
-        key == "Recording started" ? @tr("Recording started") :
-        key == "Recording stopped" ? @tr("Recording stopped") :
-        key == "Clip saved" ? @tr("Clip saved") :
-        key == "Waiting for Core events" ? @tr("Waiting for Core events") :
-        key == "No clips found" ? @tr("No clips found") :
-        key == "Core capabilities unavailable" ? @tr("Core capabilities unavailable") :
-        key == "Available" ? @tr("Available") :
-        key == "Unavailable" ? @tr("Unavailable") :
-        key == "Merging…" ? @tr("Merging…") :
-        key == "System default" ? @tr("System default") :
-        key == "None" ? @tr("None") :
-        key == "Select 2 to 16 clips to merge" ? @tr("Select 2 to 16 clips to merge") :
-        key == "Cancelling…" ? @tr("Cancelling…") :
-        key == "No clips folder configured. Launch with --clips-dir to choose a folder." ? @tr("No clips folder configured. Launch with --clips-dir to choose a folder.") :
-        key == "Clip saved · {}" ? @tr("Clip saved · {}", a) :
-        key == "Core reported an error: {}" ? @tr("Core reported an error: {}", a) :
-        key == "Saved as {}" ? @tr("Saved as {}", a) :
-        key == "Trim failed: {}" ? @tr("Trim failed: {}", a) :
-        key == "Could not send command to Core: {}" ? @tr("Could not send command to Core: {}", a) :
-        key == "Core is unavailable. Retrying. ({})" ? @tr("Core is unavailable. Retrying. ({})", a) :
-        key == "Connection to Core lost. Retrying. ({})" ? @tr("Connection to Core lost. Retrying. ({})", a) :
-        key == "Could not {}: {}" ? @tr("Could not {}: {}", a, b) :
-        key == "start replay" ? @tr("start replay") :
-        key == "stop capture" ? @tr("stop capture") :
-        key == "save clip" ? @tr("save clip") :
-        key == "move the clip to the Trash" ? @tr("move the clip to the Trash") :
-        key == "change setting" ? @tr("change setting") :
-        key == "read the clip" ? @tr("read the clip") :
-        key == "trim the clip" ? @tr("trim the clip") :
-        key == "merge the clips" ? @tr("merge the clips") :
-        key == "cancel the trim" ? @tr("cancel the trim") :
-        key == "Per-app audio" ? @tr("Per-app audio") :
-        key == "Dynamic audio tracks" ? @tr("Dynamic audio tracks") :
-        key == "Game capture" ? @tr("Game capture") :
-        key == "Offline" ? @tr("Offline") :
-        key == "Reconnecting" ? @tr("Reconnecting") :
-        key == "Connected" ? @tr("Connected") :
-        a
-    }
-}
-
-global Theme {
-    out property <color> accent: #7c5cff;
-    out property <color> bg: #0f1115;
-    out property <color> panel: #14171d;
-    out property <color> card: #1a1e26;
-    out property <color> chip: #1c2028;
-    out property <color> text: #c8cdd6;
-}
-
-component Chip inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    height: 28px;
-    width: t.preferred-width + 24px;
-    border-radius: 14px;
-    background: active ? Theme.accent : Theme.chip;
-    animate background { duration: 120ms; }
-    t := Text { text: label; color: white; font-size: 12px; x: 12px; y: (parent.height - self.height) / 2; }
-}
-
-component Card inherits Rectangle {
-    background: Theme.card;
-    border-radius: 10px;
-    clip: true;
-}
-
-// Click, then press the combination: Esc cancels, Backspace asks for the default.
-component KeyCapture inherits Rectangle {
-    in property <string> value;
-    in property <bool> enabled: true;
-    in property <string> hint;
-    callback captured(string, bool, bool, bool, bool);
-    callback reset();
-    width: 200px;
-    height: 32px;
-    border-radius: 8px;
-    background: fs.has-focus ? #2a2342 : Theme.chip;
-    border-width: 1px;
-    border-color: fs.has-focus ? Theme.accent : #2b3140;
-    animate background { duration: 120ms; }
-    // Modifier state is also tracked from the key events themselves: some input paths (remote
-    // desktops, virtual keyboards) deliver the modifier key press without the modifier mask.
-    property <bool> m-ctrl;
-    property <bool> m-alt;
-    property <bool> m-shift;
-    property <bool> m-meta;
-    fs := FocusScope {
-        enabled: root.enabled;
-        changed has-focus => { m-ctrl = false; m-alt = false; m-shift = false; m-meta = false; }
-        key-pressed(e) => {
-            if (e.text == Key.Control || e.text == Key.ControlR) { m-ctrl = true; return accept; }
-            if (e.text == Key.Alt || e.text == Key.AltGr) { m-alt = true; return accept; }
-            if (e.text == Key.Shift || e.text == Key.ShiftR) { m-shift = true; return accept; }
-            if (e.text == Key.Meta || e.text == Key.MetaR) { m-meta = true; return accept; }
-            if (e.text == Key.Escape) { self.clear-focus(); return accept; }
-            if (e.text == Key.Backspace) { root.reset(); self.clear-focus(); return accept; }
-            root.captured(e.text, e.modifiers.control || m-ctrl, e.modifiers.alt || m-alt, e.modifiers.shift || m-shift, e.modifiers.meta || m-meta);
-            accept
-        }
-        key-released(e) => {
-            if (e.text == Key.Control || e.text == Key.ControlR) { m-ctrl = false; }
-            if (e.text == Key.Alt || e.text == Key.AltGr) { m-alt = false; }
-            if (e.text == Key.Shift || e.text == Key.ShiftR) { m-shift = false; }
-            if (e.text == Key.Meta || e.text == Key.MetaR) { m-meta = false; }
-            accept
-        }
-        TouchArea { clicked => { fs.focus(); } }
-    }
-    Text {
-        x: 10px;
-        width: parent.width - 20px;
-        height: parent.height;
-        vertical-alignment: center;
-        overflow: elide;
-        color: fs.has-focus ? white : Theme.text;
-        font-size: 13px;
-        text: fs.has-focus ? root.hint : root.value;
-    }
-}
-
-component Heading inherits Text {
-    color: white;
-    font-size: 22px;
-    font-weight: 700;
-}
-
-component Detail inherits Text {
-    color: Theme.text;
-    wrap: word-wrap;
-}
+import { Chip, Card, KeyCapture, Heading, Detail } from "widgets.slint";
+import { Theme } from "theme.slint";
+import { Tr } from "tr.slint";
+import { ShortcutRow, TrackRow, Clip, Action } from "types.slint";
+import { DashboardPage } from "pages/dashboard.slint";
+import { LibraryPage } from "pages/library.slint";
+import { PlayerPage } from "pages/player.slint";
+import { EditorPage } from "pages/editor.slint";
+import { SettingsPage } from "pages/settings.slint";
+export { Tr, Theme, ShortcutRow, TrackRow, Clip, Action }
 
 export component MainWindow inherits Window {
     title: "Shadowless";
@@ -242,474 +106,124 @@ export component MainWindow inherits Window {
     property <bool> connected: connection == "Connected";
     property <bool> actions-enabled: connected && !action-pending;
 
-    if page == "dashboard" : VerticalLayout {
+    if page == "dashboard" : DashboardPage {
         x: 200px;
         width: root.width - 200px;
-        alignment: start;
-        padding: 28px;
-        spacing: 16px;
-
-        HorizontalLayout {
-            spacing: 12px;
-            Heading { text: @tr("Dashboard"); horizontal-stretch: 1; }
-            Chip { label: Tr.message(root.connection, "", ""); active: root.connected; }
-        }
-
-        Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    Chip {
-                        label: !root.connected ? @tr("Replay · Unknown") : root.replay ? @tr("Replay · Running") : @tr("Replay · Stopped");
-                        active: root.connected && root.replay;
-                    }
-                    Chip {
-                        label: !root.connected ? @tr("Recording · Unknown") : root.recording ? @tr("Recording · Running") : @tr("Recording · Stopped");
-                        active: root.connected && root.recording;
-                    }
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    Button {
-                        text: @tr("Start replay");
-                        primary: true;
-                        enabled: root.actions-enabled && !root.replay && !root.recording;
-                        clicked => { root.action(Action.start-replay); }
-                    }
-                    Button {
-                        text: @tr("Start recording");
-                        enabled: root.actions-enabled && !root.replay && !root.recording;
-                        clicked => { root.action(Action.start-recording); }
-                    }
-                    if root.recording : Button {
-                        text: root.capture-paused ? @tr("Resume") : @tr("Pause");
-                        enabled: root.actions-enabled;
-                        clicked => { root.action(root.capture-paused ? Action.resume : Action.pause); }
-                    }
-                    Button {
-                        text: @tr("Stop");
-                        enabled: root.actions-enabled && (root.replay || root.recording);
-                        clicked => { root.action(Action.stop); }
-                    }
-                    Button {
-                        text: @tr("Save clip");
-                        enabled: root.actions-enabled && root.replay;
-                        clicked => { root.action(Action.save-clip); }
-                    }
-                }
-            }
-        }
-        if root.error-text != "" : Detail { text: root.error-text; color: #ffb5af; }
-        Detail { text: @tr("Last event · {}", root.last-event); }
-        Detail { text: root.caps-summary; }
+        action(a0) => { root.action(a0); }
+        actions-enabled: root.actions-enabled;
+        caps-summary: root.caps-summary;
+        capture-paused: root.capture-paused;
+        connected: root.connected;
+        connection: root.connection;
+        error-text: root.error-text;
+        last-event: root.last-event;
+        recording: root.recording;
+        replay: root.replay;
     }
 
-    if page == "library" : VerticalLayout {
+    if page == "library" : LibraryPage {
         x: 200px;
         width: root.width - 200px;
         height: root.height;
-        padding: 28px;
-        spacing: 16px;
-        alignment: stretch;
-
-        HorizontalLayout {
-            spacing: 12px;
-            Heading { text: @tr("Clips"); horizontal-stretch: 1; }
-            if root.selected-count >= 2 : Button {
-                horizontal-stretch: 0;
-                text: @tr("Merge selected");
-                enabled: root.actions-enabled;
-                clicked => { root.merge-selected(); }
-            }
-        }
-        if root.editor-status != "" : Detail { text: root.editor-status; }
-        if root.clips-message != "" : Detail { text: root.clips-message; vertical-alignment: top; vertical-stretch: 0; }
-        if root.clips.length > 0 : ListView {
-            vertical-stretch: 1;
-            // ListView only instantiates rows near the viewport.
-            for clip[idx] in root.clips : Rectangle {
-                height: 62px;
-                Card {
-                    width: parent.width;
-                    height: 54px;
-                    y: 0;
-                    TouchArea {
-                        enabled: root.player-available;
-                        clicked => { root.current-name = clip.name; root.page = "player"; root.open-clip(clip.name); }
-                    }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 12px;
-                        CheckBox {
-                            checked: clip.selected;
-                            toggled => { root.toggle-select(idx); }
-                        }
-                        Text {
-                            text: clip.name;
-                            color: white;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            min-width: 0px;
-                            horizontal-stretch: 1;
-                        }
-                        Text { text: clip.size; color: Theme.text; vertical-alignment: center; }
-                        Text { text: clip.modified; color: Theme.text; vertical-alignment: center; }
-                        Button {
-                            text: @tr("Trim");
-                            enabled: root.actions-enabled;
-                            clicked => { root.open-editor(clip.name); }
-                        }
-                        Button {
-                            text: @tr("Trash");
-                            enabled: root.actions-enabled;
-                            clicked => { root.delete-clip(clip.name); }
-                        }
-                    }
-                }
-            }
-        }
+        actions-enabled: root.actions-enabled;
+        clips: root.clips;
+        clips-message: root.clips-message;
+        current-name <=> root.current-name;
+        delete-clip(a0) => { root.delete-clip(a0); }
+        editor-status: root.editor-status;
+        merge-selected() => { root.merge-selected(); }
+        open-clip(a0) => { root.open-clip(a0); }
+        open-editor(a0) => { root.open-editor(a0); }
+        page <=> root.page;
+        player-available: root.player-available;
+        selected-count: root.selected-count;
+        toggle-select(a0) => { root.toggle-select(a0); }
     }
 
-    if page == "player" : VerticalLayout {
+    if page == "player" : PlayerPage {
         x: 200px;
         width: root.width - 200px;
         height: root.height;
-        padding: 20px;
-        spacing: 8px;
-        // libmpv draws underneath this transparent area (left margin 200px, bottom 96px).
-        Heading { text: root.current-name; }
-        if root.player-error != "" : Detail { text: root.player-error; color: #ffb5af; }
-        Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
-            spacing: 16px;
-            height: 28px;
-            Detail { text: @tr("Audio"); vertical-alignment: center; }
-            for track[i] in root.player-tracks : CheckBox {
-                text: track.label;
-                checked: track.on;
-                toggled => { root.toggle-player-track(i); }
-            }
-            if root.player-overlap : Detail { text: @tr("Track “all audio” already contains the app tracks: they will sound louder"); color: #e0b363; vertical-alignment: center; }
-            if root.player-tracks.length == 0 : Detail { text: @tr("This clip has no audio tracks"); vertical-alignment: center; }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            height: 28px;
-            Button { text: root.player-muted ? @tr("Unmute") : @tr("Mute"); clicked => { root.toggle-player-mute(); } }
-            Slider {
-                width: 200px;
-                minimum: 0; maximum: 130;
-                value: root.player-volume;
-                changed(v) => { root.player-volume = v; root.set-player-volume(v); }
-            }
-            Detail { text: Math.round(root.player-volume) + " %"; vertical-alignment: center; }
-            Detail { text: root.player-audio-info; vertical-alignment: center; }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            height: 40px;
-            Button { text: root.paused ? @tr("Play") : @tr("Pause"); clicked => { root.toggle-pause(); } }
-            Button { text: @tr("Back"); clicked => { root.leave-player(); root.page = "library"; } }
-            Detail { text: Math.round(root.position) + " / " + Math.round(root.duration) + " s"; vertical-alignment: center; }
-        }
-        Slider {
-            height: 24px;
-            minimum: 0;
-            maximum: 1;
-            value: root.duration > 0 ? root.position / root.duration : 0;
-            released(v) => { root.seek(v); }
-        }
+        current-name: root.current-name;
+        duration: root.duration;
+        leave-player() => { root.leave-player(); }
+        page <=> root.page;
+        paused: root.paused;
+        player-audio-info: root.player-audio-info;
+        player-error: root.player-error;
+        player-muted: root.player-muted;
+        player-overlap: root.player-overlap;
+        player-tracks: root.player-tracks;
+        player-volume <=> root.player-volume;
+        position: root.position;
+        seek(a0) => { root.seek(a0); }
+        set-player-volume(a0) => { root.set-player-volume(a0); }
+        toggle-pause() => { root.toggle-pause(); }
+        toggle-player-mute() => { root.toggle-player-mute(); }
+        toggle-player-track(a0) => { root.toggle-player-track(a0); }
     }
 
-    if page == "editor" : VerticalLayout {
+    if page == "editor" : EditorPage {
         x: 200px;
         width: root.width - 200px;
-        padding: 28px;
-        spacing: 16px;
-        alignment: start;
-        Heading { text: @tr("Trim clip"); }
-        Detail { text: root.editor-name; }
-        if root.editor-duration-ms > 0 : Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                Detail { text: @tr("Start") + " · " + Math.round(root.editor-start-ms / 100) / 10 + " s"; }
-                Slider {
-                    minimum: 0; maximum: root.editor-duration-ms;
-                    value: root.editor-start-ms;
-                    enabled: !root.editor-busy;
-                    changed(v) => { root.editor-start-ms = Math.min(v, root.editor-end-ms - 500); }
-                }
-                HorizontalLayout {
-                    height: 54px;
-                    for thumb in root.editor-thumbs : Image {
-                        source: thumb;
-                        image-fit: cover;
-                    }
-                }
-                Detail { text: @tr("End") + " · " + Math.round(root.editor-end-ms / 100) / 10 + " s"; }
-                Slider {
-                    minimum: 0; maximum: root.editor-duration-ms;
-                    value: root.editor-end-ms;
-                    enabled: !root.editor-busy;
-                    changed(v) => { root.editor-end-ms = Math.max(v, root.editor-start-ms + 500); }
-                }
-                Switch {
-                    text: @tr("Precise cut (re-encodes video, frame accurate)");
-                    checked: root.editor-precise;
-                    enabled: !root.editor-busy;
-                    toggled => { root.editor-precise = self.checked; }
-                }
-                Detail { text: root.editor-precise ? @tr("Precise: slower, slight quality loss, exact cut") : @tr("Fast: no re-encode, cut starts at the previous keyframe"); }
-                Detail { text: root.editor-tracks.length == 0 ? @tr("This clip has no audio tracks") : @tr("Audio tracks to keep"); }
-                for track[i] in root.editor-tracks : CheckBox {
-                    text: track.label;
-                    checked: track.on;
-                    enabled: !root.editor-busy;
-                    toggled => { root.editor-tracks[i].on = self.checked; }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Button {
-                        text: root.editor-precise ? @tr("Export (re-encode)") : @tr("Export (no re-encode)");
-                        enabled: !root.editor-busy && root.actions-enabled && root.editor-end-ms - root.editor-start-ms >= 500;
-                        clicked => { root.export-trim(root.editor-name, root.editor-start-ms, root.editor-end-ms, root.editor-precise); }
-                    }
-                    if root.editor-busy : Button {
-                        text: @tr("Cancel");
-                        clicked => { root.cancel-trim(); }
-                    }
-                    if root.editor-busy : Detail { text: root.editor-progress + " %"; vertical-alignment: center; }
-                }
-            }
-        }
-        if root.editor-status != "" : Detail { text: root.editor-status; }
-        Detail { text: @tr("The original clip is never overwritten; the result is saved as a new file."); }
-        Button { text: @tr("Back to clips"); clicked => { root.page = "library"; } }
+        actions-enabled: root.actions-enabled;
+        cancel-trim() => { root.cancel-trim(); }
+        clips: root.clips;
+        editor-busy: root.editor-busy;
+        editor-duration-ms: root.editor-duration-ms;
+        editor-end-ms <=> root.editor-end-ms;
+        editor-name: root.editor-name;
+        editor-precise <=> root.editor-precise;
+        editor-progress: root.editor-progress;
+        editor-start-ms <=> root.editor-start-ms;
+        editor-status: root.editor-status;
+        editor-thumbs: root.editor-thumbs;
+        editor-tracks <=> root.editor-tracks;
+        export-trim(a0, a1, a2, a3) => { root.export-trim(a0, a1, a2, a3); }
+        page <=> root.page;
     }
 
-    if page == "settings" : VerticalLayout {
+    if page == "settings" : SettingsPage {
         x: 200px;
         width: root.width - 200px;
-        padding: 28px;
-        spacing: 16px;
-        alignment: start;
-        Heading { text: @tr("Settings"); }
-        Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                Switch {
-                    text: @tr("Start Shadowless in the background at login");
-                    checked: root.setting-autostart;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("autostart", self.checked ? "on" : "off"); }
-                }
-                Switch {
-                    text: @tr("Discord Rich Presence while a known game is focused");
-                    checked: root.setting-presence;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("presence", self.checked ? "on" : "off"); }
-                }
-                Switch {
-                    text: @tr("File saved clips in a folder per game (needs Discord presence catalog and a known focused game)");
-                    checked: root.setting-game-folders;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("game_folders", self.checked ? "on" : "off"); }
-                }
-                Switch {
-                    text: @tr("Record microphone on its own track");
-                    checked: root.setting-mic;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("mic", self.checked ? "on" : "off"); }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Video codec"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["h264", "hevc", "av1"];
-                        current-value: root.setting-codec;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("codec", v); }
-                    }
-                    Detail { text: @tr("Frames per second"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["30", "60"];
-                        current-value: root.setting-fps;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("fps", v); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("System audio device"); vertical-alignment: center; }
-                    ComboBox {
-                        model: root.audio-output-labels;
-                        current-value: root.audio-output-current;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-audio("output", v); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Microphone device"); vertical-alignment: center; }
-                    ComboBox {
-                        model: root.audio-input-labels;
-                        current-value: root.audio-input-current;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-audio("input", v); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Application tracks (+ shares a track, comma separates tracks)"); vertical-alignment: center; }
-                    LineEdit {
-                        width: 320px;
-                        placeholder-text: @tr("e.g. Game+Chat, Music");
-                        text: root.audio-app-text;
-                        enabled: root.actions-enabled;
-                        accepted(v) => { root.change-audio("app", v); }
-                    }
-                }
-                Detail { text: @tr("Running applications: {}", root.audio-app-hint); visible: root.audio-app-hint != ""; }
-                Switch {
-                    text: @tr("With one application track, remove that application from the system track");
-                    checked: root.setting-isolate;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("isolate_apps", self.checked ? "on" : "off"); }
-                }
-                Detail { text: @tr("Replay length · {} s", root.setting-replay-secs); }
-                Slider {
-                    minimum: 5;
-                    maximum: 900;
-                    value: root.setting-replay-secs;
-                    enabled: root.actions-enabled;
-                    released(v) => { root.change-setting("replay_secs", "\{Math.round(v)}"); }
-                }
-            }
-        }
-        Heading { text: @tr("Overlay, indicator and notifications"); }
-        Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                Switch {
-                    text: @tr("Show the status indicator while capturing");
-                    checked: root.look-indicator;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("indicator", self.checked ? "on" : "off"); }
-                }
-                Switch {
-                    text: @tr("Play a sound when a clip is saved");
-                    checked: root.look-sound;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("sound", self.checked ? "on" : "off"); }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Indicator position"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["top-right", "top-left", "bottom-right", "bottom-left"];
-                        current-value: root.look-ipos;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("indicator_pos", v); }
-                    }
-                    Detail { text: @tr("Icon colour"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["violet", "mint", "blue", "rose", "amber"];
-                        current-value: root.look-icon;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("icon", v); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Notification style"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["tile", "ring", "rail", "glass"];
-                        current-value: root.look-nstyle;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("notify_style", v); }
-                    }
-                    Detail { text: @tr("Size"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["compact", "large"];
-                        current-value: root.look-nsize;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("notify_size", v); }
-                    }
-                    Detail { text: @tr("Position"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["top-right", "top-left", "bottom-right", "bottom-left"];
-                        current-value: root.look-npos;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("notify_pos", v); }
-                    }
-                }
-                Detail { text: @tr("Notification duration · {} ms", root.look-nms); }
-                Slider {
-                    minimum: 1000;
-                    maximum: 15000;
-                    value: root.look-nms;
-                    enabled: root.actions-enabled;
-                    released(v) => { root.change-setting("notify_ms", "\{Math.round(v)}"); }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Replay size limit (MB, 0 = off)"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["0", "250", "500", "1000", "2000", "5000", "10000"];
-                        current-value: root.look-limit;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("size_limit_mb", v); }
-                    }
-                }
-                Detail { text: @tr("The size limit is stored but the Linux capture engine (gpu-screen-recorder) keeps a time-based buffer and cannot enforce it."); }
-            }
-        }
-        Detail { text: root.error-text; color: #ff8a8a; visible: root.error-text != ""; }
-        Heading { text: @tr("Global shortcuts"); }
-        Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 8px;
-                for row in root.shortcut-rows : HorizontalLayout {
-                    spacing: 12px;
-                    Detail {
-                        width: 220px;
-                        vertical-alignment: center;
-                        text: row.id == "toggle-overlay" ? @tr("Show or hide the overlay") :
-                              row.id == "save-replay" ? @tr("Save clip") :
-                              row.id == "toggle-capture" ? @tr("Start or stop capture") : @tr("Pause or resume");
-                    }
-                    KeyCapture {
-                        value: row.trigger;
-                        hint: @tr("Press the combination… (Esc cancels, Backspace = default)");
-                        enabled: root.actions-enabled;
-                        captured(text, ctrl, alt, shift, meta) => { root.capture-shortcut(row.id, text, ctrl, alt, shift, meta); }
-                        reset => { root.change-setting("shortcut_" + (row.id == "toggle-overlay" ? "overlay" : row.id == "save-replay" ? "save" : row.id == "toggle-capture" ? "capture" : "pause"), "default"); }
-                    }
-                    Detail {
-                        vertical-alignment: center;
-                        text: row.state == "active" ? @tr("Active") :
-                              row.state == "conflict" ? @tr("Already used by another shortcut") :
-                              row.state == "unassigned" ? @tr("Not assigned by the desktop") : @tr("Pending");
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Button { text: @tr("Refresh status"); clicked => { root.refresh-shortcuts(); } }
-                    Detail { vertical-alignment: center; text: root.shortcut-counters; }
-                    Detail { vertical-alignment: center; text: root.shortcut-backend == "none" ? @tr("Global shortcuts unavailable. Bind the Core command in your compositor instead.") + " " + root.shortcut-note : @tr("Portal shortcuts · click a field and press the new combination"); }
-                }
-            }
-        }
-        Detail { text: @tr("Microphone applies the next time replay starts; replay length, codec, frame rate and audio devices apply when Core restarts; the application track applies the next time replay starts.") + " " + root.caps-summary; }
+        actions-enabled: root.actions-enabled;
+        audio-app-hint: root.audio-app-hint;
+        audio-app-text: root.audio-app-text;
+        audio-input-current: root.audio-input-current;
+        audio-input-labels: root.audio-input-labels;
+        audio-output-current: root.audio-output-current;
+        audio-output-labels: root.audio-output-labels;
+        caps-summary: root.caps-summary;
+        capture-shortcut(a0, a1, a2, a3, a4, a5) => { root.capture-shortcut(a0, a1, a2, a3, a4, a5); }
+        change-audio(a0, a1) => { root.change-audio(a0, a1); }
+        change-setting(a0, a1) => { root.change-setting(a0, a1); }
+        clips: root.clips;
+        duration: root.duration;
+        error-text: root.error-text;
+        look-icon: root.look-icon;
+        look-indicator: root.look-indicator;
+        look-ipos: root.look-ipos;
+        look-limit: root.look-limit;
+        look-nms: root.look-nms;
+        look-npos: root.look-npos;
+        look-nsize: root.look-nsize;
+        look-nstyle: root.look-nstyle;
+        look-sound: root.look-sound;
+        position: root.position;
+        refresh-shortcuts() => { root.refresh-shortcuts(); }
+        replay: root.replay;
+        setting-autostart: root.setting-autostart;
+        setting-codec: root.setting-codec;
+        setting-fps: root.setting-fps;
+        setting-game-folders: root.setting-game-folders;
+        setting-isolate: root.setting-isolate;
+        setting-mic: root.setting-mic;
+        setting-presence: root.setting-presence;
+        setting-replay-secs: root.setting-replay-secs;
+        shortcut-backend: root.shortcut-backend;
+        shortcut-counters: root.shortcut-counters;
+        shortcut-note: root.shortcut-note;
+        shortcut-rows: root.shortcut-rows;
     }
 
     Rectangle {
@@ -727,7 +241,7 @@ export component MainWindow inherits Window {
             border-radius: 8px;
             border-width: keys.has-focus ? 1px : 0px;
             border-color: Theme.accent;
-            background: root.page == item.k ? #7c5cff40 : (nav.has-hover ? Theme.chip : transparent);
+            background: root.page == item.k ? Theme.accent-subtle : (nav.has-hover ? Theme.chip : transparent);
             animate background { duration: 120ms; }
             accessible-role: button;
             accessible-label: item.t;
@@ -753,7 +267,7 @@ export component MainWindow inherits Window {
         width: 280px;
         height: 56px;
         border-radius: 12px;
-        background: #1e232d;
+        background: Theme.chip;
         border-width: 1px;
         border-color: Theme.accent;
         animate y { duration: 220ms; easing: ease-out; }

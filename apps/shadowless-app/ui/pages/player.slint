@@ -1,0 +1,71 @@
+import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
+import { Theme } from "../theme.slint";
+import { Tr } from "../tr.slint";
+import { ShortcutRow, TrackRow, Clip, Action } from "../types.slint";
+
+// Player page (extracted from main.slint). Owner of this file owns its Core API; properties/callbacks below are the page contract.
+export component PlayerPage inherits VerticalLayout {
+    in property <string> current-name;
+    in property <float> duration;
+    in-out property <string> page;
+    in property <bool> paused;
+    in property <string> player-audio-info;
+    in property <string> player-error;
+    in property <bool> player-muted;
+    in property <bool> player-overlap;
+    in property <[TrackRow]> player-tracks;
+    in-out property <float> player-volume;
+    in property <float> position;
+    callback leave-player();
+    callback seek(float);
+    callback set-player-volume(float);
+    callback toggle-pause();
+    callback toggle-player-mute();
+    callback toggle-player-track(int);
+        padding: 20px;
+        spacing: 8px;
+        // libmpv draws underneath this transparent area (left margin 200px, bottom 96px).
+        Heading { text: root.current-name; }
+        if root.player-error != "" : Detail { text: root.player-error; color: Theme.error; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 16px;
+            height: 28px;
+            Detail { text: @tr("Audio"); vertical-alignment: center; }
+            for track[i] in root.player-tracks : CheckBox {
+                text: track.label;
+                checked: track.on;
+                toggled => { root.toggle-player-track(i); }
+            }
+            if root.player-overlap : Detail { text: @tr("Track “all audio” already contains the app tracks: they will sound louder"); color: Theme.error; vertical-alignment: center; }
+            if root.player-tracks.length == 0 : Detail { text: @tr("This clip has no audio tracks"); vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            height: 28px;
+            Button { text: root.player-muted ? @tr("Unmute") : @tr("Mute"); clicked => { root.toggle-player-mute(); } }
+            Slider {
+                width: 200px;
+                minimum: 0; maximum: 130;
+                value: root.player-volume;
+                changed(v) => { root.player-volume = v; root.set-player-volume(v); }
+            }
+            Detail { text: Math.round(root.player-volume) + " %"; vertical-alignment: center; }
+            Detail { text: root.player-audio-info; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            height: 40px;
+            Button { text: root.paused ? @tr("Play") : @tr("Pause"); clicked => { root.toggle-pause(); } }
+            Button { text: @tr("Back"); clicked => { root.leave-player(); root.page = "library"; } }
+            Detail { text: Math.round(root.position) + " / " + Math.round(root.duration) + " s"; vertical-alignment: center; }
+        }
+        Slider {
+            height: 24px;
+            minimum: 0;
+            maximum: 1;
+            value: root.duration > 0 ? root.position / root.duration : 0;
+            released(v) => { root.seek(v); }
+        }
+}

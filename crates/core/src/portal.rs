@@ -1,11 +1,15 @@
 use crate::token_store::{PortalSession, RestoreTokenStore};
 use contracts::{
     AudioPlan, BackendError, Capabilities, CaptureBackend, CaptureMode, Event, EventSink,
-    PermissionKind,
+    CaptureCapabilities, CaptureConfig, EffectiveCapture, PermissionKind,
 };
 use gsr_adapter::GsrBackend;
 use std::path::Path;
 use std::time::Duration;
+
+type ConfiguredStart<B> = fn(
+    &mut PortalBackend<B>, CaptureMode, &AudioPlan, &CaptureConfig,
+) -> Result<Option<EffectiveCapture>, BackendError>;
 
 type PortalStart<B> = fn(&mut B, CaptureMode, &AudioPlan, &Path) -> Result<(), BackendError>;
 
@@ -16,18 +20,37 @@ pub struct PortalBackend<B: CaptureBackend> {
     session: Option<PortalSession>,
     store: RestoreTokenStore,
     start: PortalStart<B>,
+    configured_start: Option<ConfiguredStart<B>>,
     lock_timeout: Duration,
     sink: Option<EventSink>,
 }
 
 impl PortalBackend<GsrBackend> {
     pub fn gsr(backend: GsrBackend, store: RestoreTokenStore, lock_timeout: Duration) -> Self {
-        Self::new(
+        let mut portal = Self::new(
             backend,
             store,
             lock_timeout,
             GsrBackend::start_with_portal_token,
-        )
+        );
+        portal.configured_start = Some(Self::start_gsr);
+        portal
+    }
+
+    fn start_gsr(
+        &mut self, mode: CaptureMode, audio: &AudioPlan, config: &CaptureConfig,
+    ) -> Result<Option<EffectiveCapture>, BackendError> {
+        let Some(effective) = self.backend.resolve_capture(config) else {
+            self.start(mode, audio)?;
+            return Ok(None);
+        };
+        if effective.config.source.as_deref() == Some("portal") {
+            self.start_portal(|backend, token| {
+                backend.start_resolved(mode, audio, effective, Some(token))
+            }).map(Some)
+        } else {
+            self.backend.start_resolved(mode, audio, effective, None).map(Some)
+        }
     }
 }
 
@@ -43,9 +66,33 @@ impl<B: CaptureBackend> PortalBackend<B> {
             session: None,
             store,
             start,
+            configured_start: None,
             lock_timeout,
             sink: None,
         }
+    }
+
+    fn start_portal<T>(
+        &mut self,
+        start: impl FnOnce(&mut B, &Path) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        if self.session.is_some() {
+            return Err(BackendError::Transient(
+                "Portal session already active".into(),
+            ));
+        }
+        let session = self.store.begin(self.lock_timeout).map_err(|error| {
+            BackendError::Transient(format!("Could not open the portal token store: {error}"))
+        })?;
+        self.session = Some(session);
+        let session = self.session.as_ref().unwrap();
+        let result = start(&mut self.backend, session.token_file());
+        if result.is_ok() {
+            self.adopt(session);
+        } else {
+            self.stop();
+        }
+        result
     }
 
     fn adopt(&self, session: &PortalSession) {
@@ -74,23 +121,23 @@ impl<B: CaptureBackend> CaptureBackend for PortalBackend<B> {
     }
 
     fn start(&mut self, mode: CaptureMode, audio: &AudioPlan) -> Result<(), BackendError> {
-        if self.session.is_some() {
-            return Err(BackendError::Transient(
-                "Portal session already active".into(),
-            ));
-        }
-        let session = self.store.begin(self.lock_timeout).map_err(|error| {
-            BackendError::Transient(format!("Could not open the portal token store: {error}"))
-        })?;
-        self.session = Some(session);
-        let session = self.session.as_ref().unwrap();
-        let result = (self.start)(&mut self.backend, mode, audio, session.token_file());
-        if result.is_ok() {
-            self.adopt(session);
+        let start = self.start;
+        self.start_portal(|backend, token| start(backend, mode, audio, token))
+    }
+
+    fn capture_capabilities(&self) -> CaptureCapabilities {
+        self.backend.capture_capabilities()
+    }
+
+    fn start_configured(
+        &mut self, mode: CaptureMode, audio: &AudioPlan, config: &CaptureConfig,
+    ) -> Result<Option<EffectiveCapture>, BackendError> {
+        if let Some(start) = self.configured_start {
+            start(self, mode, audio, config)
         } else {
-            self.stop();
+            self.start(mode, audio)?;
+            Ok(None)
         }
-        result
     }
 
     fn save_clip(&mut self) -> Result<(), BackendError> {
@@ -106,9 +153,8 @@ impl<B: CaptureBackend> CaptureBackend for PortalBackend<B> {
     }
 
     fn stop(&mut self) {
-        if self.session.is_some() {
-            self.backend.stop();
-            let session = self.session.take().unwrap();
+        self.backend.stop();
+        if let Some(session) = self.session.take() {
             self.adopt(&session);
         }
     }

@@ -118,8 +118,12 @@ fn parses_track_roles_and_preserves_sparse_track_numbers_in_gsr() {
     let command = gsr_command(
         Path::new("/gsr"),
         Path::new("/clips"),
-        86400,
-        &("hevc".to_string(), 60),
+        &CaptureConfig {
+            replay_secs: Some(86400),
+            codec: Some("hevc".into()),
+            fps: Some(60),
+            ..Default::default()
+        },
         &AudioDevices::default(),
         CaptureMode::Replay,
         &AudioPlan::Tracks(tracks[..3].to_vec()),
@@ -251,9 +255,9 @@ fn audio_none_requests_no_audio_source() {
 
 #[test]
 fn gsr_command_per_capture_mode() {
-    let video = ("h264".to_string(), 30);
+    let video = CaptureConfig { replay_secs: Some(20), ..Default::default() };
     let args = |mode| {
-        gsr_command(Path::new("/gsr"), Path::new("/clips"), 20, &video, &AudioDevices::default(), mode, &AudioPlan::Mixed)
+        gsr_command(Path::new("/gsr"), Path::new("/clips"), &video, &AudioDevices::default(), mode, &AudioPlan::Mixed)
             .get_args()
             .map(|a| a.to_str().unwrap().to_owned())
             .collect::<Vec<_>>()
@@ -279,8 +283,7 @@ fn selected_devices_and_apps_reach_the_recorder_arguments() {
     let args: Vec<_> = gsr_command(
         Path::new("/gsr"),
         Path::new("/clips"),
-        20,
-        &("h264".to_string(), 30),
+        &CaptureConfig::default(),
         &devices,
         CaptureMode::Replay,
         &plan,
@@ -292,7 +295,7 @@ fn selected_devices_and_apps_reach_the_recorder_arguments() {
         assert!(args.windows(2).any(|a| a[0] == "-a" && a[1] == expected), "{expected} in {args:?}");
     }
     let mixed: Vec<_> = gsr_command(
-        Path::new("/gsr"), Path::new("/clips"), 20, &("h264".to_string(), 30), &devices, CaptureMode::Replay, &AudioPlan::Mixed,
+        Path::new("/gsr"), Path::new("/clips"), &CaptureConfig::default(), &devices, CaptureMode::Replay, &AudioPlan::Mixed,
     )
     .get_args()
     .map(|a| a.to_str().unwrap().to_owned())
@@ -305,7 +308,7 @@ fn apps_share_a_track_and_the_single_app_is_isolated_from_the_system_track() {
     let app = |n: u8, name: &str| AudioTrack { number: n.try_into().unwrap(), role: TrackRole::Application(AppIdentity(name.into())) };
     let system = AudioTrack { number: 1.try_into().unwrap(), role: TrackRole::System };
     let args = |devices: &AudioDevices, tracks: Vec<AudioTrack>| -> Vec<String> {
-        gsr_command(Path::new("/gsr"), Path::new("/clips"), 20, &("h264".to_string(), 30), devices, CaptureMode::Replay, &AudioPlan::Tracks(tracks))
+        gsr_command(Path::new("/gsr"), Path::new("/clips"), &CaptureConfig::default(), devices, CaptureMode::Replay, &AudioPlan::Tracks(tracks))
             .get_args()
             .map(|a| a.to_str().unwrap().to_owned())
             .collect()
@@ -319,4 +322,32 @@ fn apps_share_a_track_and_the_single_app_is_isolated_from_the_system_track() {
     // Several apps on one track.
     let shared = args(&AudioDevices::default(), vec![system, app(2, "Zen"), app(2, "Discord")]);
     assert!(shared.contains(&"name:Track 2 (app)|app:Zen|app:Discord".to_string()), "{shared:?}");
+}
+
+#[test]
+fn capture_preferences_reach_the_gsr_command_without_shell_expansion() {
+    let config = CaptureConfig {
+        source: Some("monitor:DP-2".into()),
+        container: Some("mkv".into()),
+        fps: Some(120),
+        video_bitrate_kbps: Some(20_000),
+        resolution: contracts::Resolution::parse("2560x1440"),
+        ..Default::default()
+    };
+    let clips = Path::new("/clips with spaces");
+    let command = gsr_command(
+        Path::new("/gsr"),
+        clips,
+        &config,
+        &AudioDevices::default(),
+        CaptureMode::Recording,
+        &AudioPlan::Mixed,
+    );
+    let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    for pair in [["-w", "DP-2"], ["-c", "mkv"], ["-f", "120"], ["-s", "2560x1440"], ["-bm", "cbr"], ["-q", "20000"]] {
+        assert!(args.windows(2).any(|args| args == pair), "missing {pair:?}");
+    }
+    let path = Path::new(args[args.iter().position(|&arg| arg == "-o").unwrap() + 1]);
+    assert_eq!(path.parent(), Some(clips));
+    assert_eq!(path.extension(), Some(OsStr::new("mkv")));
 }

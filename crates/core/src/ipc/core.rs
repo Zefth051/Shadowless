@@ -20,6 +20,9 @@ const LINE_LIMIT: usize = 4096;
 const TOAST_DURATION: Duration = Duration::from_millis(2500);
 const OUTPUT_QUEUE: usize = 32;
 
+#[path = "capture.rs"]
+mod capture;
+
 #[path = "media.rs"]
 mod media;
 
@@ -44,6 +47,7 @@ pub(super) enum Feed {
 pub(super) struct Client {
     feed: Feed,
     subscribed: bool,
+    capture_subscribed: bool,
     output: SyncSender<String>,
     pending_lines: VecDeque<String>,
 }
@@ -87,6 +91,7 @@ pub(super) fn attach_io<W: Write + Send + 'static>(
         let client = Client {
             feed,
             subscribed: false,
+            capture_subscribed: false,
             output,
             pending_lines: VecDeque::new(),
         };
@@ -138,6 +143,8 @@ pub(super) struct Core {
     game_detector: Option<Box<dyn Fn() -> Option<String> + Send>>,
     settings_path: Option<std::path::PathBuf>,
     clips_dir: Option<std::path::PathBuf>,
+    default_clips_dir: Option<std::path::PathBuf>,
+    output_override: Option<std::path::PathBuf>,
     inbox: Receiver<Message>,
     sender: Inbox,
     clients: HashMap<ClientId, Client>,
@@ -182,6 +189,8 @@ impl Core {
                 game_detector: None,
                 settings_path: None,
                 clips_dir: None,
+                default_clips_dir: None,
+                output_override: None,
                 inbox: messages,
                 sender: inbox.clone(),
                 clients: HashMap::new(),
@@ -251,11 +260,18 @@ impl Core {
     }
 
     pub(super) fn with_clips_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.default_clips_dir = Some(dir.clone());
         self.clips_dir = Some(dir);
         self
     }
 
     fn change_setting(&mut self, key: &str, value: &str) -> Result<String, contracts::BackendError> {
+        if matches!(key, "capture_source" | "container" | "video_bitrate_kbps" | "resolution" | "replay_on_launch" | "output_root")
+            || (key == "fps" && value.parse::<u32>().is_ok_and(|fps| fps > 144))
+        {
+            self.apply_capture(&[(key, value)]).map_err(capture::ApplyError::into_backend)?;
+            return Ok("ok".into());
+        }
         let mut next = self.settings.clone();
         next.set(key, value)
             .map_err(contracts::BackendError::Transient)?;
@@ -267,10 +283,7 @@ impl Core {
         if key == "autostart" {
             crate::autostart::apply(next.autostart == Some(true)).map_err(contracts::BackendError::Transient)?;
         }
-        if let Some(path) = &self.settings_path {
-            next.save(path)
-                .map_err(|e| contracts::BackendError::Transient(e.to_string()))?;
-        }
+        self.persist_settings(&next).map_err(|e| contracts::BackendError::Transient(e.to_string()))?;
         #[cfg(any(target_os = "linux", windows))]
         if let (true, Some(shortcuts)) = (crate::shortcuts::KEYS.contains(&key), &self.shortcuts) {
             shortcuts.set(&next.shortcuts);
@@ -288,6 +301,13 @@ impl Core {
     }
 
     pub(super) fn run(mut self) -> io::Result<u64> {
+        self.load_output_override();
+        if self.settings.replay_on_launch == Some(true) {
+            if let Err(error) = self.start_capture(CaptureMode::Replay) {
+                self.overlay_toast("error", "Could not start Instant Replay", &error.to_string());
+                eprintln!("Shadowless: replay on launch: {error}");
+            }
+        }
         let result = self.receive();
         self.media.cancel();
         let _ = self.supervisor.stop();
@@ -378,8 +398,8 @@ impl Core {
     fn shortcut_action(&mut self, id: &str) {
         let result = match id {
             "save-replay" => self.request_save(),
-            "toggle-capture" if self.overlay.replay || self.overlay.recording => self.supervisor.stop(),
-            "toggle-capture" => self.supervisor.start(CaptureMode::Replay, self.audio.clone()),
+            "toggle-capture" if self.overlay.replay || self.overlay.recording => self.stop_capture(),
+            "toggle-capture" => self.start_capture(CaptureMode::Replay),
             "pause-recording" => self.supervisor.set_paused(!self.paused),
             "toggle-overlay" => {
                 self.set_interactive(!self.overlay.interactive);
@@ -407,7 +427,7 @@ impl Core {
     }
 
     fn control_input(&mut self, id: ClientId, line: &str) {
-        if self.media_input(id, line) {
+        if self.capture_input(id, line) || self.media_input(id, line) {
             return;
         }
         let reply = match line {
@@ -415,17 +435,15 @@ impl Core {
                 self.clients.get_mut(&id).unwrap().subscribed = true;
                 Ok("ok".into())
             }
-            "start" => self
-                .supervisor
-                .start(CaptureMode::Replay, self.audio.clone())
+            "subscribe capture" => {
+                self.clients.get_mut(&id).unwrap().capture_subscribed = true;
+                Ok("ok".into())
+            }
+            "start" => self.start_capture(CaptureMode::Replay)
                 .map(|()| "ok".into()),
-            "start recording" => self
-                .supervisor
-                .start(CaptureMode::Recording, self.audio.clone())
+            "start recording" => self.start_capture(CaptureMode::Recording)
                 .map(|()| "ok".into()),
-            "start both" => self
-                .supervisor
-                .start(CaptureMode::RecordingWithReplay, self.audio.clone())
+            "start both" => self.start_capture(CaptureMode::RecordingWithReplay)
                 .map(|()| "ok".into()),
             "record on" | "record off" => self
                 .supervisor
@@ -435,7 +453,7 @@ impl Core {
                 .supervisor
                 .set_paused(line == "pause on")
                 .map(|()| "ok".into()),
-            "stop" => self.supervisor.stop().map(|()| "ok".into()),
+            "stop" => self.stop_capture().map(|()| "ok".into()),
             "save" => self.request_save().map(|()| "ok".into()),
             "caps" => self.supervisor.capabilities().map(|c| {
                 let audio = match self.audio.resolve(&c) {
@@ -566,8 +584,8 @@ impl Core {
 
     fn overlay_action(&mut self, action: &str) {
         let result = match action {
-            "replay-toggle" if self.overlay.replay => self.supervisor.stop(),
-            "replay-toggle" => self.supervisor.start(CaptureMode::Replay, self.audio.clone()),
+            "replay-toggle" if self.overlay.replay => self.stop_capture(),
+            "replay-toggle" => self.start_capture(CaptureMode::Replay),
             "record-toggle" => self.supervisor.set_recording(!self.overlay.recording),
             "pause-toggle" => self.supervisor.set_paused(!self.paused),
             "sound-toggle" | "indicator-toggle" => {
@@ -658,6 +676,7 @@ impl Core {
         }
         let control = match event {
             Event::StateChanged(state) => {
+                self.refresh_clips_dir();
                 let replay = state == State::Replaying;
                 let recording = state == State::Recording;
                 let changed = self.overlay.replay != replay || self.overlay.recording != recording;
@@ -716,6 +735,15 @@ impl Core {
             }
             Event::AuthenticationChanged(on) => format!("event authenticating {on}"),
             Event::FinalizationProgress => "event finalization-progress".into(),
+            Event::CaptureEffective(effective) => {
+                let frame = format!("event capture-effective {}", capture::effective_json(effective.as_deref()));
+                if frame.len() < LINE_LIMIT {
+                    self.clients.retain(|_, client| {
+                        !client.capture_subscribed || client.output.try_send(frame.clone()).is_ok()
+                    });
+                }
+                return;
+            }
             Event::Diagnostic(message) => {
                 format!("event diagnostic {}", message.replace(['\r', '\n'], " "))
             }
@@ -732,6 +760,9 @@ impl Core {
     }
 
     fn broadcast(&mut self, feed: Feed, frame: &str) {
+        if frame.len() >= LINE_LIMIT {
+            return;
+        }
         self.clients.retain(|_, client| {
             client.feed != feed
                 || (feed == Feed::Control && !client.subscribed)
@@ -740,6 +771,7 @@ impl Core {
     }
 
     fn reply(&mut self, id: ClientId, frame: String) {
+        let frame = capture::bounded_frame(frame);
         if let Some(client) = self.clients.get(&id) {
             if client.output.try_send(frame).is_err() {
                 self.clients.remove(&id);

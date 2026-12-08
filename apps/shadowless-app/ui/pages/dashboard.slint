@@ -1,0 +1,80 @@
+import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
+import { Theme } from "../theme.slint";
+import { Tr } from "../tr.slint";
+import { ShortcutRow, TrackRow, Clip, Action } from "../types.slint";
+
+// Dashboard page (extracted from main.slint). Owner of this file owns its Core API; properties/callbacks below are the page contract.
+export component DashboardPage inherits VerticalLayout {
+    in property <bool> actions-enabled;
+    in property <string> caps-summary;
+    in property <bool> capture-paused;
+    in property <bool> connected;
+    in property <string> connection;
+    in property <string> error-text;
+    in property <string> last-event;
+    in property <bool> recording;
+    in property <bool> replay;
+    callback action(Action);
+        alignment: start;
+        padding: 28px;
+        spacing: 16px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Heading { text: @tr("Dashboard"); horizontal-stretch: 1; }
+            Chip { label: Tr.message(root.connection, "", ""); active: root.connected; }
+        }
+
+        Card {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Chip {
+                        label: !root.connected ? @tr("Replay · Unknown") : root.replay ? @tr("Replay · Running") : @tr("Replay · Stopped");
+                        active: root.connected && root.replay;
+                    }
+                    Chip {
+                        label: !root.connected ? @tr("Recording · Unknown") : root.recording ? @tr("Recording · Running") : @tr("Recording · Stopped");
+                        active: root.connected && root.recording;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Button {
+                        text: @tr("Start replay");
+                        primary: true;
+                        enabled: root.actions-enabled && !root.replay && !root.recording;
+                        clicked => { root.action(Action.start-replay); }
+                    }
+                    Button {
+                        text: @tr("Start recording");
+                        enabled: root.actions-enabled && !root.replay && !root.recording;
+                        clicked => { root.action(Action.start-recording); }
+                    }
+                    if root.recording : Button {
+                        text: root.capture-paused ? @tr("Resume") : @tr("Pause");
+                        enabled: root.actions-enabled;
+                        clicked => { root.action(root.capture-paused ? Action.resume : Action.pause); }
+                    }
+                    Button {
+                        text: @tr("Stop");
+                        enabled: root.actions-enabled && (root.replay || root.recording);
+                        clicked => { root.action(Action.stop); }
+                    }
+                    Button {
+                        text: @tr("Save clip");
+                        enabled: root.actions-enabled && root.replay;
+                        clicked => { root.action(Action.save-clip); }
+                    }
+                }
+            }
+        }
+        if root.error-text != "" : Detail { text: root.error-text; color: Theme.error; }
+        Detail { text: @tr("Last event · {}", root.last-event); }
+        Detail { text: root.caps-summary; }
+}
