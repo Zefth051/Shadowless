@@ -8,7 +8,11 @@ import { LibraryPage } from "pages/library.slint";
 import { PlayerPage } from "pages/player.slint";
 import { EditorPage } from "pages/editor.slint";
 import { SettingsPage } from "pages/settings.slint";
-export { Tr, Theme, ShortcutRow, TrackRow, Clip, Action }
+import { ShellFrame } from "shell.slint";
+import { ConfirmDialog, NoticeBanner } from "popups.slint";
+import { OverlaysPage, OverlayLayer } from "pages/overlays.slint";
+import { SavingOverlay } from "player-parts.slint";
+export { Tr, Theme, ShortcutRow, TrackRow, Clip, Action, OverlayLayer }
 
 export component MainWindow inherits Window {
     title: "Shadowless";
@@ -16,9 +20,6 @@ export component MainWindow inherits Window {
     preferred-height: 700px;
     min-width: 760px;
     min-height: 470px;
-
-    // No window background: on the player page libmpv draws into the uncovered area.
-    Rectangle { x: 200px; width: parent.width - 200px; height: parent.height; background: root.page == "player" ? transparent : Theme.bg; }
 
     in property <[Clip]> clips;
     in property <string> clips-message;
@@ -48,6 +49,13 @@ export component MainWindow inherits Window {
     callback set-player-volume(float);
     callback toggle-player-mute();
     in-out property <string> current-name;
+    in property <string> speed-text: "1x";
+    in property <bool> speed-shown;
+    in property <bool> has-previous;
+    in property <bool> has-next;
+    callback previous-replay();
+    callback next-replay();
+    callback change-speed(int);
     in-out property <bool> paused;
     in-out property <float> position;
     in-out property <float> duration;
@@ -101,14 +109,48 @@ export component MainWindow inherits Window {
     in-out property <string> shortcut-counters;
     callback refresh-shortcuts();
     callback capture-shortcut(string, string, bool, bool, bool, bool);
+    // Cancel/Done semantics: the settings page stages edits, Done commits them, Cancel drops them (src/staging.rs).
+    in-out property <int> pending-count: 0;
+    in-out property <bool> committing: false;   // Done is draining the batch; the page is left only when all applied
+    callback stage-setting(string, string);
+    callback stage-audio(string, string);
+    callback commit-settings();
+    callback discard-settings();
+    in-out property <string> language: "en";
+    callback set-language(string);
+    callback open-link(string);
+    callback check-updates();
+    in property <string> version-text: "v0.0.0";
+    in property <bool> update-available;
+    in-out property <string> notice-title;
+    in-out property <string> notice-message;
+    in-out property <string> confirm-clip;     // clip waiting for delete confirmation
 
     in-out property <string> page: "dashboard";
     property <bool> connected: connection == "Connected";
     property <bool> actions-enabled: connected && !action-pending;
 
+    ShellFrame {
+        width: root.width;
+        height: root.height;
+        body-transparent: root.page == "player";
+        settings-open: root.page == "settings";
+        busy: root.committing;
+        language: root.language;
+        version-text: root.version-text;
+        update-available: root.update-available;
+        open-overlays() => { root.page = "overlays"; }
+        set-language(c) => { root.set-language(c); }
+        open-link(u) => { root.open-link(u); }
+        check-updates() => { root.check-updates(); }
+        open-settings() => { root.page = "settings"; }
+        cancel-settings() => { root.discard-settings(); root.page = "dashboard"; }
+        done() => { root.commit-settings(); }
+        close() => { if (root.page == "player") { root.leave-player(); } if (root.page == "settings") { root.discard-settings(); } root.page = "dashboard"; }
+
     if page == "dashboard" : DashboardPage {
-        x: 200px;
-        width: root.width - 200px;
+        width: parent.width;
+        height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
         action(a0) => { root.action(a0); }
         actions-enabled: root.actions-enabled;
         caps-summary: root.caps-summary;
@@ -119,12 +161,17 @@ export component MainWindow inherits Window {
         last-event: root.last-event;
         recording: root.recording;
         replay: root.replay;
+        clips: root.clips;
+        clips-message: root.clips-message;
+        open-clip(a0) => { root.current-name = a0; root.page = "player"; root.open-clip(a0); }
+        delete-clip(a0) => { root.confirm-clip = a0; }
+        open-library() => { root.page = "library"; }
+        open-setting(a0) => { root.page = "settings"; }
     }
 
     if page == "library" : LibraryPage {
-        x: 200px;
-        width: root.width - 200px;
-        height: root.height;
+        width: parent.width;
+        height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
         actions-enabled: root.actions-enabled;
         clips: root.clips;
         clips-message: root.clips-message;
@@ -141,10 +188,16 @@ export component MainWindow inherits Window {
     }
 
     if page == "player" : PlayerPage {
-        x: 200px;
-        width: root.width - 200px;
-        height: root.height;
+        width: parent.width;
+        height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
         current-name: root.current-name;
+        speed-text: root.speed-text;
+        speed-shown: root.speed-shown;
+        has-previous: root.has-previous;
+        has-next: root.has-next;
+        previous-replay() => { root.previous-replay(); }
+        next-replay() => { root.next-replay(); }
+        change-speed(a0) => { root.change-speed(a0); }
         duration: root.duration;
         leave-player() => { root.leave-player(); }
         page <=> root.page;
@@ -164,8 +217,8 @@ export component MainWindow inherits Window {
     }
 
     if page == "editor" : EditorPage {
-        x: 200px;
-        width: root.width - 200px;
+        width: parent.width;
+        height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
         actions-enabled: root.actions-enabled;
         cancel-trim() => { root.cancel-trim(); }
         clips: root.clips;
@@ -183,10 +236,18 @@ export component MainWindow inherits Window {
         page <=> root.page;
     }
 
+    if page == "overlays" : OverlaysPage {
+        width: parent.width;
+        height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
+        // Scene Core API missing (UI_PARITY U12): the page renders empty until the owner wires layers/callbacks.
+    }
+
     if page == "settings" : SettingsPage {
-        x: 200px;
-        width: root.width - 200px;
+        width: parent.width;
+        height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
         actions-enabled: root.actions-enabled;
+        pending-count: root.pending-count;
+        replay: root.replay;
         audio-app-hint: root.audio-app-hint;
         audio-app-text: root.audio-app-text;
         audio-input-current: root.audio-input-current;
@@ -194,24 +255,15 @@ export component MainWindow inherits Window {
         audio-output-current: root.audio-output-current;
         audio-output-labels: root.audio-output-labels;
         caps-summary: root.caps-summary;
-        capture-shortcut(a0, a1, a2, a3, a4, a5) => { root.capture-shortcut(a0, a1, a2, a3, a4, a5); }
-        change-audio(a0, a1) => { root.change-audio(a0, a1); }
-        change-setting(a0, a1) => { root.change-setting(a0, a1); }
-        clips: root.clips;
-        duration: root.duration;
         error-text: root.error-text;
         look-icon: root.look-icon;
         look-indicator: root.look-indicator;
         look-ipos: root.look-ipos;
         look-limit: root.look-limit;
-        look-nms: root.look-nms;
         look-npos: root.look-npos;
         look-nsize: root.look-nsize;
         look-nstyle: root.look-nstyle;
         look-sound: root.look-sound;
-        position: root.position;
-        refresh-shortcuts() => { root.refresh-shortcuts(); }
-        replay: root.replay;
         setting-autostart: root.setting-autostart;
         setting-codec: root.setting-codec;
         setting-fps: root.setting-fps;
@@ -224,41 +276,11 @@ export component MainWindow inherits Window {
         shortcut-counters: root.shortcut-counters;
         shortcut-note: root.shortcut-note;
         shortcut-rows: root.shortcut-rows;
+        capture-shortcut(a0, a1, a2, a3, a4, a5) => { root.capture-shortcut(a0, a1, a2, a3, a4, a5); }
+        refresh-shortcuts() => { root.refresh-shortcuts(); }
+        stage-setting(k, v) => { root.stage-setting(k, v); }
+        stage-audio(k, v) => { root.stage-audio(k, v); }
     }
-
-    Rectangle {
-        x: 0px;
-        y: 0px;
-        width: 200px;
-        height: parent.height;
-        background: Theme.panel;
-        Text { x: 16px; y: 16px; text: "Shadowless"; color: white; font-size: 20px; font-weight: 700; }
-        for item[i] in [{k: "dashboard", t: @tr("Dashboard")}, {k: "library", t: @tr("Clips")}, {k: "settings", t: @tr("Settings")}] : Rectangle {
-            x: 16px;
-            y: 64px + i * 44px;
-            width: 168px;
-            height: 36px;
-            border-radius: 8px;
-            border-width: keys.has-focus ? 1px : 0px;
-            border-color: Theme.accent;
-            background: root.page == item.k ? Theme.accent-subtle : (nav.has-hover ? Theme.chip : transparent);
-            animate background { duration: 120ms; }
-            accessible-role: button;
-            accessible-label: item.t;
-            accessible-action-default => { root.page = item.k; }
-            Text { x: 12px; y: (parent.height - self.height) / 2; text: item.t; color: white; }
-            keys := FocusScope {
-                key-pressed(event) => {
-                    if (event.text == Key.Return || event.text == " ") {
-                        root.page = item.k;
-                        accept
-                    } else {
-                        reject
-                    }
-                }
-            }
-            nav := TouchArea { clicked => { keys.focus(); if (root.page == "player") { root.leave-player(); } root.page = item.k; } }
-        }
     }
 
     Rectangle {
@@ -281,5 +303,33 @@ export component MainWindow inherits Window {
             vertical-alignment: center;
             overflow: elide;
         }
+    }
+
+    ConfirmDialog {
+        width: root.width;
+        height: root.height;
+        open: root.confirm-clip != "";
+        title: @tr("Delete this replay?");
+        subject: root.confirm-clip;
+        message: @tr("File will be moved to Recycle Bin.");
+        confirm-text: @tr("Delete");
+        cancel-text: @tr("Cancel");
+        confirmed() => { root.delete-clip(root.confirm-clip); root.confirm-clip = ""; }
+        cancelled() => { root.confirm-clip = ""; }
+    }
+
+    NoticeBanner {
+        x: (root.width - self.width) / 2;
+        shown: root.notice-message != "";
+        title: root.notice-title != "" ? root.notice-title : @tr("Error");
+        message: root.notice-message;
+    }
+
+    SavingOverlay {
+        width: root.width;
+        height: root.height;
+        open: root.editor-busy;
+        status: @tr("Saving clip…");
+        progress: root.editor-progress;
     }
 }

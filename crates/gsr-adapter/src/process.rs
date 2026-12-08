@@ -19,8 +19,13 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    pub(crate) fn spawn(mut command: Command) -> io::Result<Self> {
+    pub(crate) fn spawn(mut command: Command, levels: Option<&contracts::AudioLevels>) -> io::Result<Self> {
         let runtime = RuntimeDir::create()?;
+        if let Some(levels) = levels {
+            let path = runtime.0.join("audio-levels");
+            crate::audio::write_levels(&path, levels)?;
+            command.env("SHADOWLESS_AUDIO_LEVELS_FILE", path);
+        }
         let child = command
             .arg("-ipc")
             .arg(runtime.socket())
@@ -42,6 +47,10 @@ impl Recorder {
         })?;
         thread::Builder::new().spawn(move || read_log(stderr, tx))?;
         Ok(recorder)
+    }
+
+    pub(crate) fn levels_path(&self) -> PathBuf {
+        self.runtime.0.join("audio-levels")
     }
 
     pub(crate) fn socket(&self) -> PathBuf {

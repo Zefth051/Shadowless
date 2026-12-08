@@ -4,7 +4,9 @@ mod launch;
 mod model;
 #[cfg(feature = "mpv")]
 mod player;
+mod language;
 mod selftest;
+mod staging;
 mod worker;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -58,7 +60,19 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     slint::BackendSelector::new().renderer_name("femtovg".into()).select()?;
     let window = MainWindow::new()?;
     // The bundle is registered by the first component, so select the language after creating it.
-    select_language();
+    select_language(&window);
+    // Development aid for screenshots in a headless compositor: `SHADOWLESS_DEBUG_PAGE=settings|overlays|player:<clip>`.
+    if let Ok(page) = std::env::var("SHADOWLESS_DEBUG_PAGE") {
+        match page.split_once(':') {
+            Some(("player", clip)) => {
+                window.set_current_name(clip.into());
+                window.set_page("player".into());
+                let (weak, clip) = (window.as_weak(), clip.to_owned());
+                slint::Timer::single_shot(Duration::from_millis(800), move || if let Some(w) = weak.upgrade() { w.invoke_open_clip(clip.as_str().into()); });
+            }
+            _ => window.set_page(page.as_str().into()),
+        }
+    }
     #[cfg(feature = "mpv")]
     let _player = player::attach(&window, options.clips_dir.clone(), endpoint.as_ref().ok().cloned());
     let _worker = start_worker(&window, endpoint, options.clips_dir)?;
@@ -66,15 +80,13 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Language from `SHADOWLESS_LANG`, else `LANG` (`es_ES.UTF-8` -> `es`); English is the fallback.
-fn select_language() {
-    let tag = env::var("SHADOWLESS_LANG").or_else(|_| env::var("LANG")).unwrap_or_default();
-    let lang = tag.split(['_', '.', '@']).next().unwrap_or("");
-    if !lang.is_empty() && lang != "C" {
-        if let Err(err) = slint::select_bundled_translation(lang) {
-            eprintln!("Shadowless: language {lang} unavailable ({err:?}); using English");
-        }
+/// Initial UI language (see `language::initial`); English is the fallback.
+fn select_language(window: &MainWindow) {
+    let code = language::initial();
+    if let Err(err) = slint::select_bundled_translation(code) {
+        eprintln!("Shadowless: language {code} unavailable ({err:?}); using English");
     }
+    window.set_language(code.into());
 }
 
 fn start_worker(
@@ -138,6 +150,7 @@ fn apply_update(window: &MainWindow, update: Update) {
         Update::ActionFinished(dashboard) => {
             apply_dashboard(window, dashboard);
             window.set_action_pending(false);
+            staging::pump(window);
         }
         Update::Toast(text) => {
             let generation = window.get_toast_generation().wrapping_add(1);
@@ -242,7 +255,10 @@ fn apply_update(window: &MainWindow, update: Update) {
                     "codec" => window.set_setting_codec(value.into()),
                     "fps" => window.set_setting_fps(value.into()),
                     "game_folders" => window.set_setting_game_folders(value == "on"),
-                    "icon" => window.set_look_icon(value.into()),
+                    "icon" => {
+                        window.global::<Theme>().set_accent_name(value.as_str().into());
+                        window.set_look_icon(value.into())
+                    }
                     "indicator" => window.set_look_indicator(value == "on"),
                     "indicator_pos" => window.set_look_ipos(value.into()),
                     "notify_style" => window.set_look_nstyle(value.into()),
@@ -327,7 +343,7 @@ fn refresh_audio(window: &MainWindow) {
     });
 }
 
-fn apply_audio_choice(window: &MainWindow, actions: &SyncSender<Command>, kind: &str, label: &str) {
+pub(crate) fn apply_audio_choice(window: &MainWindow, actions: &SyncSender<Command>, kind: &str, label: &str) {
     let default = localize(window, "System default");
     let id_of = |label: &str| {
         AUDIO.with(|a| a.borrow().devices.devices.iter().find(|(_, l)| l == label).map(|(id, _)| id.clone()))
@@ -368,6 +384,7 @@ fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
 }
 
 fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
+    staging::set_actions(actions.clone());
     let setting_actions = actions.clone();
     let (probe_actions, trim_actions, cancel_actions, merge_actions) =
         (actions.clone(), actions.clone(), actions.clone(), actions.clone());
@@ -467,6 +484,45 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             window.set_editor_status(localize(&window, "Cancelling…"));
         }
     });
+    let weak = window.as_weak();
+    window.on_stage_setting(move |key, value| {
+        if let Some(window) = weak.upgrade() {
+            staging::stage(&window, staging::Staged::Setting(key.to_string(), value.to_string()));
+        }
+    });
+    let weak = window.as_weak();
+    window.on_stage_audio(move |kind, label| {
+        if let Some(window) = weak.upgrade() {
+            staging::stage(&window, staging::Staged::Audio(kind.to_string(), label.to_string()));
+        }
+    });
+    let weak = window.as_weak();
+    window.on_commit_settings(move || {
+        if let Some(window) = weak.upgrade() {
+            staging::commit(&window);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_discard_settings(move || {
+        if let Some(window) = weak.upgrade() {
+            staging::discard(&window);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_set_language(move |code| {
+        if let Some(window) = weak.upgrade() {
+            window.set_language(language::apply(&code).into());
+        }
+    });
+    window.on_open_link(|url| {
+        // Only the project's own GitHub pages are ever opened from the About popup.
+        if url.starts_with("https://github.com/Zefth051/Shadowless") {
+            #[cfg(windows)]
+            let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
+            #[cfg(not(windows))]
+            let _ = std::process::Command::new("xdg-open").arg(url.as_str()).spawn();
+        }
+    });
     let refresh_actions = setting_actions.clone();
     window.on_refresh_shortcuts(move || {
         let _ = refresh_actions.try_send(Command::RefreshShortcuts);
@@ -480,7 +536,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             }
         }
     });
-    let (weak, capture_actions) = (window.as_weak(), setting_actions.clone());
+    let weak = window.as_weak();
     window.on_capture_shortcut(move |id, text, ctrl, alt, shift, meta| {
         let Some(window) = weak.upgrade() else { return };
         if std::env::var_os("SHADOWLESS_DEBUG_KEYS").is_some() { eprintln!("key capture: text={:?} ctrl={ctrl} alt={alt} shift={shift} meta={meta}", text.as_str()); }
@@ -491,9 +547,17 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             "toggle-capture" => "shortcut_capture",
             _ => "shortcut_pause",
         };
-        if !window.get_action_pending() && window.get_connection() == "Connected" {
-            send_command(&window, &capture_actions, Command::Setting(key.into(), combo));
+        // Staged like every other settings edit; the row shows the pending combination until Done/Cancel.
+        let model = window.get_shortcut_rows();
+        if let Some(rows) = model.as_any().downcast_ref::<VecModel<ShortcutRow>>() {
+            if let Some(i) = rows.iter().position(|r| r.id == id) {
+                let mut row = rows.row_data(i).unwrap();
+                row.trigger = combo.clone().into();
+                row.state = "pending".into();
+                rows.set_row_data(i, row);
+            }
         }
+        staging::stage(&window, staging::Staged::Setting(key.into(), combo));
     });
     let weak = window.as_weak();
     window.on_change_setting(move |key, value| {

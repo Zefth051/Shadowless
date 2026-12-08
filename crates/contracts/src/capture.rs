@@ -107,6 +107,7 @@ impl CaptureCapabilities {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureConfig {
+    pub audio: Option<crate::AudioConfig>,
     pub source: Option<String>,
     pub codec: Option<String>,
     pub container: Option<String>,

@@ -1,0 +1,63 @@
+import { SettingsGroup } from "../../controls.slint";
+import { SectionHeader, SettingRow, StackedRow, SegmentStrip, DarkCombo } from "../../settings-controls.slint";
+
+// VIDEO section (SettingsWindow.xaml 1000-1262). Source, bitrate, resolution and GPU have no Core key yet: shown disabled.
+export component VideoSection inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <string> codec;
+    in property <string> fps;
+    callback stage(string, string);
+    spacing: 8px;
+    SectionHeader { text: @tr("VIDEO"); }
+    SettingsGroup {
+        VerticalLayout {
+            StackedRow {
+                divider: false;
+                label: @tr("Source");
+                help-body: @tr("Desktop records the selected monitor and automatically switches to direct Game Capture when a fullscreen game appears. Game Capture waits for any fullscreen game and never records the desktop. The replay buffer stays active in both modes.");
+                enabled: false;
+                SegmentStrip { labels: [@tr("Desktop"), @tr("Game")]; values: ["desktop", "game"]; current: "desktop"; enabled: false; }
+            }
+            StackedRow {
+                label: @tr("Codec");
+                help-body: @tr("H.264 — uses more space, but opens almost everywhere.");
+                enabled: root.enabled;
+                SegmentStrip {
+                    labels: ["AV1", "HEVC", "H.264"];
+                    values: ["av1", "hevc", "h264"];
+                    current: root.codec;
+                    picked(v) => { root.stage("codec", v); }
+                }
+            }
+            SettingRow {
+                label: @tr("Bitrate");
+                help-body: @tr("How much video data is written each second. Higher values keep fast motion cleaner, but use more RAM and disk space. 50 Mbps is roughly 375 MB per minute. Auto adapts to codec, resolution and FPS.");
+                enabled: false;
+                DarkCombo { labels: [@tr("Auto · adaptive load"), @tr("10 Mbps"), @tr("20 Mbps"), @tr("35 Mbps"), @tr("50 Mbps"), @tr("80 Mbps"), @tr("Custom")]; values: ["auto", "10", "20", "35", "50", "80", "custom"]; current: "auto"; enabled: false; }
+            }
+            SettingRow {
+                label: @tr("Recording resolution");
+                help-body: @tr("Source keeps the original dimensions. Lower resolution reduces GPU load, RAM use and file size, but also removes detail. It does not change monitor resolution.");
+                enabled: false;
+                DarkCombo { labels: [@tr("Same as source")]; values: ["source"]; current: "source"; enabled: false; }
+            }
+            StackedRow {
+                label: @tr("Frame rate");
+                help-body: @tr("60 FPS is enough for normal playback. 120–240 FPS records real extra frames for smooth slow motion; Shadowless does not invent frames. The game must render fast enough, and higher FPS increases GPU and memory use.");
+                enabled: root.enabled;
+                SegmentStrip {
+                    labels: ["30", "60"];
+                    values: ["30", "60"];
+                    current: root.fps;
+                    picked(v) => { root.stage("fps", v); }
+                }
+            }
+            SettingRow {
+                label: @tr("Recording GPU");
+                help-body: @tr("Prefers discrete graphics by default. Choose integrated graphics to use the power-saving GPU. If the preferred GPU type is unavailable, Windows uses an available GPU. Changing this restarts capture.");
+                enabled: false;
+                DarkCombo { labels: [@tr("Discrete (default)"), @tr("Integrated / power saving")]; values: ["discrete", "integrated"]; current: "discrete"; enabled: false; }
+            }
+        }
+    }
+}

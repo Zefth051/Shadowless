@@ -20,6 +20,9 @@ const LINE_LIMIT: usize = 4096;
 const TOAST_DURATION: Duration = Duration::from_millis(2500);
 const OUTPUT_QUEUE: usize = 32;
 
+#[path = "audio.rs"]
+mod audio;
+
 #[path = "capture.rs"]
 mod capture;
 
@@ -48,6 +51,8 @@ pub(super) struct Client {
     feed: Feed,
     subscribed: bool,
     capture_subscribed: bool,
+    audio_subscribed: bool,
+    audio_catalog: Option<Vec<contracts::AudioEntry>>,
     output: SyncSender<String>,
     pending_lines: VecDeque<String>,
 }
@@ -92,6 +97,8 @@ pub(super) fn attach_io<W: Write + Send + 'static>(
             feed,
             subscribed: false,
             capture_subscribed: false,
+            audio_subscribed: false,
+            audio_catalog: None,
             output,
             pending_lines: VecDeque::new(),
         };
@@ -134,6 +141,9 @@ pub(super) struct Core {
     supervisor: Supervisor,
     audio: AudioPlan,
     settings: Settings,
+    last_audio_frame: Option<String>,
+    /// Degradations already announced; a restart with the same condition stays quiet.
+    audio_notified: Vec<String>,
     #[cfg(any(unix, windows))]
     presence: Option<crate::presence::Presence>,
     #[cfg(any(target_os = "linux", windows))]
@@ -181,6 +191,8 @@ impl Core {
                 supervisor,
                 audio,
                 settings: Settings::default(),
+                last_audio_frame: None,
+                audio_notified: Vec::new(),
                 #[cfg(any(unix, windows))]
                 presence: None,
                 #[cfg(any(target_os = "linux", windows))]
@@ -214,9 +226,6 @@ impl Core {
     #[cfg(any(unix, windows))]
     pub(super) fn with_settings_path(mut self, path: std::path::PathBuf) -> Self {
         self.settings = Settings::load(&path);
-        if let Some(plan) = self.settings.audio_plan() {
-            self.audio = plan;
-        }
         self.settings_path = Some(path);
         self
     }
@@ -272,6 +281,10 @@ impl Core {
             self.apply_capture(&[(key, value)]).map_err(capture::ApplyError::into_backend)?;
             return Ok("ok".into());
         }
+        if crate::settings::AUDIO_KEYS.contains(&key) {
+            self.apply_audio(&[(key, value)]).map_err(audio::ApplyError::into_backend)?;
+            return Ok("ok".into());
+        }
         let mut next = self.settings.clone();
         next.set(key, value)
             .map_err(contracts::BackendError::Transient)?;
@@ -287,9 +300,6 @@ impl Core {
         #[cfg(any(target_os = "linux", windows))]
         if let (true, Some(shortcuts)) = (crate::shortcuts::KEYS.contains(&key), &self.shortcuts) {
             shortcuts.set(&next.shortcuts);
-        }
-        if let (true, Some(plan)) = (key == "mic" || key == "app_audio", next.audio_plan()) {
-            self.audio = plan;
         }
         let look_changed = crate::settings::LOOK_KEYS.contains(&key) || key == "replay_secs";
         self.settings = next;
@@ -427,7 +437,7 @@ impl Core {
     }
 
     fn control_input(&mut self, id: ClientId, line: &str) {
-        if self.capture_input(id, line) || self.media_input(id, line) {
+        if self.capture_input(id, line) || self.audio_input(id, line) || self.media_input(id, line) {
             return;
         }
         let reply = match line {
@@ -437,6 +447,10 @@ impl Core {
             }
             "subscribe capture" => {
                 self.clients.get_mut(&id).unwrap().capture_subscribed = true;
+                Ok("ok".into())
+            }
+            "subscribe audio" => {
+                self.clients.get_mut(&id).unwrap().audio_subscribed = true;
                 Ok("ok".into())
             }
             "start" => self.start_capture(CaptureMode::Replay)
@@ -456,7 +470,7 @@ impl Core {
             "stop" => self.stop_capture().map(|()| "ok".into()),
             "save" => self.request_save().map(|()| "ok".into()),
             "caps" => self.supervisor.capabilities().map(|c| {
-                let audio = match self.audio.resolve(&c) {
+                let audio = match self.settings.requested_audio(&self.audio).plan.resolve(&c) {
                     Ok(plan) => format_audio_plan(&plan),
                     Err(degraded) => {
                         let reason = match degraded.reason {
@@ -735,6 +749,23 @@ impl Core {
             }
             Event::AuthenticationChanged(on) => format!("event authenticating {on}"),
             Event::FinalizationProgress => "event finalization-progress".into(),
+            Event::AudioEffective(effective) => {
+                let _ = self.announce_audio_degradation(effective.as_deref());
+                self.publish_audio_state();
+                return;
+            }
+            Event::AudioPlanChanged { .. } => return,
+            Event::AudioCatalogChanged => {
+                for client in self.clients.values_mut() {
+                    client.audio_catalog = None;
+                }
+                self.publish_audio("event audio-catalog-changed", false);
+                return;
+            }
+            Event::AudioMeters(meters) => {
+                self.publish_audio_meters(&meters);
+                return;
+            }
             Event::CaptureEffective(effective) => {
                 let frame = format!("event capture-effective {}", capture::effective_json(effective.as_deref()));
                 if frame.len() < LINE_LIMIT {

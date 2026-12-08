@@ -125,6 +125,22 @@ impl<B: CaptureBackend> CaptureBackend for PortalBackend<B> {
         self.start_portal(|backend, token| start(backend, mode, audio, token))
     }
 
+    fn audio_capabilities(&self) -> Result<contracts::AudioCapabilities, BackendError> {
+        self.backend.audio_capabilities()
+    }
+
+    fn audio_catalog(&self) -> Result<Vec<contracts::AudioEntry>, BackendError> {
+        self.backend.audio_catalog()
+    }
+
+    fn resolve_audio(&self, requested: &contracts::AudioConfig, caps: &Capabilities) -> contracts::EffectiveAudio {
+        self.backend.resolve_audio(requested, caps)
+    }
+
+    fn update_audio(&mut self, previous: &contracts::AudioConfig, candidate: &contracts::AudioConfig) -> Result<(), BackendError> {
+        self.backend.update_audio(previous, candidate)
+    }
+
     fn capture_capabilities(&self) -> CaptureCapabilities {
         self.backend.capture_capabilities()
     }

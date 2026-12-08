@@ -1,0 +1,33 @@
+import { Theme } from "../../theme.slint";
+import { SettingsGroup, SubtleButton } from "../../controls.slint";
+import { SectionHeader, SettingRow, ToggleRow } from "../../settings-controls.slint";
+
+// STORAGE section (SettingsWindow.xaml 1431-1535). The folder is a launch option on Linux for now (no Core setting).
+export component StorageSection inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <string> folder;
+    in property <string> disk-text;
+    in property <bool> game-folders;
+    callback stage(string, string);
+    spacing: 8px;
+    SectionHeader { text: @tr("STORAGE"); }
+    SettingsGroup {
+        VerticalLayout {
+            SettingRow {
+                divider: false;
+                label: @tr("Replay folder");
+                hint: root.folder != "" ? root.folder : @tr("Drive unavailable");
+                enabled: false;
+                SubtleButton { text: @tr("Change…"); enabled: false; }
+            }
+            if root.disk-text != "" : SettingRow { label: root.disk-text; }
+            ToggleRow {
+                label: @tr("Organize games into folders");
+                hint: @tr("Detected games save into their own folders. Replays saved while Desktop is active stay in the main folder.");
+                enabled: root.enabled;
+                checked: root.game-folders;
+                toggled(v) => { root.stage("game_folders", v ? "on" : "off"); }
+            }
+        }
+    }
+}

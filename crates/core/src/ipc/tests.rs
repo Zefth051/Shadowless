@@ -556,3 +556,186 @@ fn replay_on_launch_uses_only_the_persisted_opt_in() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn audio_routes_are_validated_as_one_batch() {
+    fn req(client: &mut BufReader<File>, command: &str) -> String {
+        send(client, command);
+        receive(client)
+    }
+    let (core, inbox) = Core::new(Box::new(MockBackend::new("/mock".into())), AudioPlan::Mixed).unwrap();
+    let server = thread::spawn(move || core.run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+
+    assert!(req(&mut control, "audio-apply audio_routes=1=system,1=mic").starts_with("err audio-apply "));
+    assert!(req(&mut control, "audio-apply audio_routes=1=app:Zen,2=app:zen").starts_with("err audio-apply "));
+    assert!(req(&mut control, "audio-apply audio_routes=7=mic").starts_with("err audio-apply "));
+    assert_eq!(req(&mut control, "audio-settings"), "audio-settings");
+    assert_eq!(req(&mut control, "audio-apply audio_routes=1=system,3=mic,2=app:My%20Game,2=app:Other system_audio=off app_audio_disabled=other"), "ok");
+    let stored = req(&mut control, "audio-settings");
+    assert!(stored.contains("audio_routes=1=system,2=app:My%20Game,2=app:Other,3=mic"));
+    assert!(stored.contains("app_audio_disabled=other"));
+    assert_eq!(req(&mut control, "start"), "ok");
+    let line = req(&mut control, "audio-effective");
+    let state: serde_json::Value = serde_json::from_str(line.strip_prefix("audio-effective ").unwrap()).unwrap();
+    assert_eq!(state["effective"]["tracks"], serde_json::json!([
+        {"number": 2, "role": "application", "id": "My Game"},
+        {"number": 3, "role": "microphone"}
+    ]));
+
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
+}
+
+#[test]
+fn live_audio_is_atomic_and_reports_restart_only_edits() {
+    use contracts::{AudioCapabilities, AudioConfig, AudioEntry, AudioEntryKind, AudioMeter};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct AudioFixture {
+        config: AudioConfig,
+        updates: Vec<AudioConfig>,
+        sink: Option<EventSink>,
+        reject: bool,
+        block_commit: Option<std::path::PathBuf>,
+    }
+
+    struct Backend(Arc<Mutex<AudioFixture>>);
+    impl CaptureBackend for Backend {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities { separate_mic: true, dynamic_audio_tracks: Some(6), ..Default::default() }
+        }
+        fn audio_capabilities(&self) -> Result<AudioCapabilities, BackendError> {
+            Ok(AudioCapabilities { live_levels: true, endpoints: true, meters: true,
+                catalog_changes: true, ..self.capabilities().into() })
+        }
+        fn audio_catalog(&self) -> Result<Vec<AudioEntry>, BackendError> {
+            Ok((0..50).map(|n| AudioEntry {
+                kind: AudioEntryKind::Output,
+                id: format!("output-{n:02}"),
+                label: "USB device ".repeat(20),
+                is_default: n == 0,
+            }).collect())
+        }
+        fn events(&mut self, sink: EventSink) {
+            self.0.lock().unwrap().sink = Some(sink);
+        }
+        fn start_configured(
+            &mut self, _: CaptureMode, _: &AudioPlan, config: &contracts::CaptureConfig,
+        ) -> Result<Option<contracts::EffectiveCapture>, BackendError> {
+            self.0.lock().unwrap().config = config.audio.clone().unwrap();
+            Ok(None)
+        }
+        fn update_audio(&mut self, previous: &AudioConfig, candidate: &AudioConfig) -> Result<(), BackendError> {
+            let mut state = self.0.lock().unwrap();
+            assert_eq!(&state.config, previous);
+            if state.reject {
+                return Err(BackendError::Transient("fixture rejection".into()));
+            }
+            if let Some(path) = state.block_commit.take() {
+                std::fs::create_dir(path).unwrap();
+            }
+            state.config = candidate.clone();
+            state.updates.push(candidate.clone());
+            Ok(())
+        }
+        fn start(&mut self, _: CaptureMode, _: &AudioPlan) -> Result<(), BackendError> {
+            unreachable!("expected configured start")
+        }
+        fn save_clip(&mut self) -> Result<(), BackendError> { Err(BackendError::Unsupported) }
+        fn stop(&mut self) {}
+    }
+
+    fn req(client: &mut BufReader<File>, command: &str) -> String {
+        send(client, command);
+        receive(client)
+    }
+    fn json_frame(line: &str, prefix: &str) -> serde_json::Value {
+        serde_json::from_str(line.strip_prefix(prefix).unwrap()).unwrap()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings");
+    let fixture = Arc::new(Mutex::new(AudioFixture::default()));
+    let (core, inbox) = Core::new(Box::new(Backend(fixture.clone())), AudioPlan::Mixed).unwrap();
+    let core = core.with_settings_path(settings.clone());
+    let server = thread::spawn(move || core.run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    let (mut audio, _) = peer(Feed::Control, &inbox);
+    assert_eq!(req(&mut audio, "subscribe audio"), "ok");
+    assert_eq!(req(&mut control, "start"), "ok");
+    assert_eq!(json_frame(&receive(&mut audio), "event audio-effective ")["effective"]["mode"], "mixed");
+
+    fixture.lock().unwrap().block_commit = Some(settings.clone());
+    let failure = req(&mut control, "audio-apply system_gain=25 mic_mute=on");
+    assert_eq!(json_frame(&failure, "err audio-apply ")["code"], "persist");
+    assert_eq!(req(&mut control, "audio-settings"), "audio-settings");
+    {
+        let state = fixture.lock().unwrap();
+        assert_eq!(state.updates.len(), 2);
+        assert_eq!(state.updates[0].levels.system_gain, Some(25));
+        assert_eq!(state.updates[0].levels.mic_mute, Some(true));
+        assert_eq!(state.config, AudioConfig::default());
+    }
+    std::fs::remove_dir(&settings).unwrap();
+
+    assert_eq!(req(&mut control, "audio-apply system_gain=75 mic_mute=on input_device=mic.usb"), "ok");
+    let active = json_frame(&receive(&mut audio), "event audio-effective ");
+    assert_eq!(active["effective"]["system_gain"], 75);
+    assert_eq!(active["effective"]["mic_mute"], true);
+    assert!(active["effective"]["input_device"].is_null());
+    assert_eq!(active["restart_required"], serde_json::json!(["input_device"]));
+    let saved = std::fs::read_to_string(&settings).unwrap();
+    assert!(saved.contains("system_gain=75"));
+    assert!(saved.contains("input_device=mic.usb"));
+
+    fixture.lock().unwrap().reject = true;
+    let failure = req(&mut control, "audio-apply system_gain=60 mic_mute=off");
+    assert_eq!(json_frame(&failure, "err audio-apply ")["code"], "backend");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), saved);
+    assert_eq!(json_frame(&req(&mut control, "audio-effective"), "audio-effective "), active);
+
+    let first = json_frame(&req(&mut control, "audio-catalog"), "audio-catalog ");
+    assert_eq!(first["total"], 50);
+    let next = first["next"].as_u64().unwrap();
+    let second = json_frame(&req(&mut control, &format!("audio-catalog {next}")), "audio-catalog ");
+    assert_eq!(second["entries"][0]["id"], format!("output-{next:02}"));
+    let sink = fixture.lock().unwrap().sink.clone().unwrap();
+    sink(Event::AudioMeters(vec![AudioMeter { kind: AudioEntryKind::Output, id: "output-00".into(), peak: 342 }]));
+    assert_eq!(json_frame(&receive(&mut audio), "event audio-meters ")[0]["peak"], 342);
+    sink(Event::AudioCatalogChanged);
+    assert_eq!(receive(&mut audio), "event audio-catalog-changed");
+    assert!(req(&mut control, &format!("audio-catalog {next}")).starts_with("err "));
+
+    assert_eq!(req(&mut control, "stop"), "ok");
+    assert!(json_frame(&receive(&mut audio), "event audio-effective ")["effective"].is_null());
+    assert_eq!(receive(&mut audio), "event audio-meters []");
+    assert_eq!(req(&mut control, "start"), "ok");
+    let restarted = json_frame(&receive(&mut audio), "event audio-effective ");
+    assert_eq!(restarted["effective"]["input_device"], "mic.usb");
+    assert_eq!(restarted["restart_required"], serde_json::json!([]));
+    assert_eq!(req(&mut control, "quit"), "bye");
+    server.join().unwrap();
+}
+
+#[test]
+fn audio_degradation_is_announced_once_per_distinct_condition() {
+    use contracts::{AppIdentity, AudioConfig, EffectiveAudio};
+    let (mut core, _inbox) = Core::new(Box::new(MockBackend::new("/mock".into())), AudioPlan::Mixed).unwrap();
+    let degraded = |apps: &[&str], reasons: &[&str]| EffectiveAudio {
+        config: AudioConfig::default(),
+        fallback: reasons.iter().map(|r| r.to_string()).collect(),
+        skipped_apps: apps.iter().map(|a| AppIdentity(a.to_string()).0).collect(),
+    };
+    let one = degraded(&["Firefox"], &["ApplicationAudioUnavailable"]);
+    assert!(core.announce_audio_degradation(Some(&one)), "first occurrence is announced");
+    // Capture restart with the same condition, and the stopped state in between: silent.
+    assert!(!core.announce_audio_degradation(None));
+    assert!(!core.announce_audio_degradation(Some(&one)));
+    // Unconfirmed support is informational only.
+    let info = degraded(&[], &["ApplicationAudioUnconfirmed"]);
+    assert!(!core.announce_audio_degradation(Some(&info)), "unconfirmed is not announced and clears the memory");
+    // The same condition after it had cleared is news again; a different app set is news too.
+    assert!(core.announce_audio_degradation(Some(&one)));
+    assert!(core.announce_audio_degradation(Some(&degraded(&["Firefox", "Zen"], &["ApplicationAudioUnavailable"]))));
+}

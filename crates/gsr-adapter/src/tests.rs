@@ -503,3 +503,114 @@ fn capture_backend_reports_exit_without_waiting_for_a_command() {
     );
     backend.stop();
 }
+
+mod app_audio_support {
+    use super::*;
+    use contracts::{AppAudioSupport, AppIdentity, AudioConfig, AudioTrack, TrackRole};
+    use std::num::NonZeroU8;
+
+    fn backend(per_app_audio: bool, support: AppAudioSupport) -> GsrBackend {
+        GsrBackend::configured(
+            |_, _, _| Ok(Command::new("true")),
+            Capabilities { per_app_audio, separate_mic: true, dynamic_audio_tracks: Some(6), ..Capabilities::default() },
+            PathBuf::from("/tmp"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Default::default,
+            None,
+        )
+        .with_audio_discovery(
+            |_| Ok(vec![
+                contracts::AudioEntry { kind: contracts::AudioEntryKind::Output, id: "default_output".into(), label: "Default output".into(), is_default: true },
+                contracts::AudioEntry { kind: contracts::AudioEntryKind::Input, id: "default_input".into(), label: "Default input".into(), is_default: true },
+            ]),
+            move || support,
+        )
+    }
+
+    fn track(number: u8, role: TrackRole) -> AudioTrack {
+        AudioTrack { number: NonZeroU8::new(number).unwrap(), role }
+    }
+
+    fn requested() -> AudioConfig {
+        AudioConfig {
+            plan: AudioPlan::Tracks(vec![
+                track(1, TrackRole::System),
+                track(2, TrackRole::Application(AppIdentity("Firefox".into()))),
+                track(3, TrackRole::Microphone),
+            ]),
+            ..AudioConfig::default()
+        }
+    }
+
+    fn apps(effective: &contracts::EffectiveAudio) -> Vec<String> {
+        match &effective.config.plan {
+            AudioPlan::Tracks(tracks) => tracks.iter().filter_map(|t| match &t.role {
+                TrackRole::Application(app) => Some(app.0.clone()),
+                _ => None,
+            }).collect(),
+            AudioPlan::Mixed => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn confirmed_support_keeps_application_tracks_without_notes() {
+        let b = backend(true, AppAudioSupport::Supported);
+        let effective = b.resolve_audio(&requested(), &b.capabilities());
+        assert_eq!(apps(&effective), ["Firefox"]);
+        assert!(effective.skipped_apps.is_empty());
+        assert!(!effective.fallback.iter().any(|r| r.starts_with("ApplicationAudio")), "{:?}", effective.fallback);
+        assert_eq!(b.audio_capabilities().unwrap().app_support, AppAudioSupport::Supported);
+    }
+
+    #[test]
+    fn old_recorder_without_an_answer_still_attempts_application_tracks_and_says_so() {
+        let b = backend(true, AppAudioSupport::Unconfirmed);
+        let effective = b.resolve_audio(&requested(), &b.capabilities());
+        assert_eq!(apps(&effective), ["Firefox"], "unconfirmed must not drop the user's tracks");
+        assert!(effective.skipped_apps.is_empty());
+        assert_eq!(effective.fallback, ["ApplicationAudioUnconfirmed"]);
+        let caps = b.audio_capabilities().unwrap();
+        assert!(caps.per_app, "applications stay selectable");
+        assert_eq!(caps.app_support, AppAudioSupport::Unconfirmed);
+    }
+
+    #[test]
+    fn explicit_no_skips_only_the_application_tracks_and_never_substitutes_system_audio() {
+        let b = backend(true, AppAudioSupport::Unsupported);
+        let requested = requested();
+        let effective = b.resolve_audio(&requested, &b.capabilities());
+        assert!(apps(&effective).is_empty());
+        assert_eq!(effective.skipped_apps, ["Firefox"]);
+        assert!(effective.fallback.contains(&"ApplicationAudioUnavailable".to_string()), "{:?}", effective.fallback);
+        // Not downgraded to a mixed plan: system and microphone keep their own tracks.
+        match &effective.config.plan {
+            AudioPlan::Tracks(tracks) => {
+                assert!(tracks.iter().any(|t| t.role == TrackRole::System && t.number.get() == 1));
+                assert!(tracks.iter().any(|t| t.role == TrackRole::Microphone && t.number.get() == 3));
+            }
+            AudioPlan::Mixed => panic!("an application track must not turn the plan into mixed system audio"),
+        }
+        // The request itself (the user's stored configuration) is untouched.
+        assert_eq!(apps(&contracts::EffectiveAudio { config: requested, fallback: vec![], skipped_apps: vec![] }), ["Firefox"]);
+        let caps = b.audio_capabilities().unwrap();
+        assert!(!caps.per_app);
+        assert_eq!(caps.app_support, AppAudioSupport::Unsupported);
+    }
+
+    #[test]
+    fn backend_without_the_capability_reports_unsupported_not_unconfirmed() {
+        let b = backend(false, AppAudioSupport::Supported);
+        assert_eq!(b.audio_capabilities().unwrap().app_support, AppAudioSupport::Unsupported);
+    }
+
+    #[test]
+    fn tracks_without_applications_are_never_noted() {
+        let b = backend(true, AppAudioSupport::Unsupported);
+        let mut plain = requested();
+        plain.plan = AudioPlan::Tracks(vec![track(1, TrackRole::System), track(2, TrackRole::Microphone)]);
+        let effective = b.resolve_audio(&plain, &b.capabilities());
+        assert!(effective.skipped_apps.is_empty());
+        assert!(!effective.fallback.iter().any(|r| r.starts_with("ApplicationAudio")));
+    }
+}

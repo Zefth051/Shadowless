@@ -1,6 +1,6 @@
 use super::{HostProcess, ProcessSpawner, POLL_INTERVAL};
 use contracts::{
-    AppIdentity, AudioDegradation, AudioPlan, AudioTrack, BackendError, Capabilities,
+    AppIdentity, AudioCapabilities, AudioConfig, AudioDegradation, AudioEntry, AudioPlan, AudioTrack, BackendError, Capabilities,
     CaptureBackend, CaptureCapabilities, CaptureConfig, CaptureMode, EffectiveCapture, Event, EventSink, TrackRole,
 };
 use serde_json::{json, Value};
@@ -13,11 +13,15 @@ use std::time::{Instant, SystemTime};
 
 #[path = "replay_capture.rs"]
 mod capture;
+#[path = "replay_audio.rs"]
+mod audio;
 
 type Reply<T> = Sender<T>;
 
 enum Command {
-    Capabilities(Reply<Value>),
+    Capabilities(Reply<Result<Value, BackendError>>),
+    AudioCatalog(Reply<Result<Vec<AudioEntry>, BackendError>>),
+    UpdateAudio(Value, Reply<Result<(), BackendError>>),
     Start(Value, Option<Box<EffectiveCapture>>, EventSink, Reply<Result<(), BackendError>>),
     Save(Reply<Result<(), BackendError>>),
     Stop(Reply<()>),
@@ -91,19 +95,28 @@ impl ReplayBackend {
 
 impl CaptureBackend for ReplayBackend {
     fn capabilities(&self) -> Capabilities {
-        let caps = self.command(Command::Capabilities).unwrap_or_default();
-        Capabilities {
-            per_app_audio: caps["processAudio"] == true,
-            dynamic_audio_tracks: caps["tracks"].as_u64().and_then(|n| u8::try_from(n).ok()),
-            separate_mic: caps["separateMic"] == true,
-            game_capture: caps["gameCapture"] == true,
-            replay_in_ram: caps["replay"] == true,
-            ..Capabilities::default()
-        }
+        audio::base_capabilities(&self.command(Command::Capabilities).and_then(|r| r).unwrap_or_default())
     }
 
     fn capture_capabilities(&self) -> CaptureCapabilities {
-        capture::capabilities(&self.command(Command::Capabilities).unwrap_or_default(), &self.settings)
+        capture::capabilities(&self.command(Command::Capabilities).and_then(|r| r).unwrap_or_default(), &self.settings)
+    }
+
+    fn audio_capabilities(&self) -> Result<AudioCapabilities, BackendError> {
+        self.command(Command::Capabilities)?.map(|host| audio::capabilities(&host))
+    }
+
+    fn audio_catalog(&self) -> Result<Vec<AudioEntry>, BackendError> {
+        self.command(Command::AudioCatalog)?
+    }
+
+    fn resolve_audio(&self, requested: &AudioConfig, caps: &Capabilities) -> contracts::EffectiveAudio {
+        let audio_caps = self.audio_capabilities().unwrap_or_default();
+        audio::resolve(requested, caps, &audio_caps, &self.settings)
+    }
+
+    fn update_audio(&mut self, previous: &AudioConfig, candidate: &AudioConfig) -> Result<(), BackendError> {
+        self.command(|reply| Command::UpdateAudio(audio::changed_controls(previous, candidate), reply))?
     }
 
     fn start(&mut self, mode: CaptureMode, audio: &AudioPlan) -> Result<(), BackendError> {
@@ -117,7 +130,10 @@ impl CaptureBackend for ReplayBackend {
             return Err(BackendError::Unsupported);
         }
         let mut settings = self.settings.clone();
-        let caps = self.capture_capabilities();
+        if let Some(audio) = &config.audio {
+            audio::prepare(&mut settings, audio);
+        }
+        let caps = capture::capabilities(&self.command(Command::Capabilities)??, &settings);
         let effective = capture::prepare(&mut settings, &caps, config);
         self.start_with(mode, audio, settings, Some(Box::new(effective.clone())))?;
         Ok(Some(effective))
@@ -165,14 +181,24 @@ fn run<S: ProcessSpawner>(
         match inbox.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
             Ok(Command::Capabilities(reply)) => {
                 let result = connect(&mut spawner, &mut host).and_then(Session::capabilities);
-                let capabilities = match result {
-                    Ok(caps) => caps,
-                    Err(error) => {
-                        lose(&mut host, &error, outcomes);
-                        Value::Null
-                    }
-                };
+                let capabilities = result.map_err(|error| lose(&mut host, &error, outcomes));
                 let _ = reply.send(capabilities);
+            }
+            Ok(Command::AudioCatalog(reply)) => {
+                let result = connect(&mut spawner, &mut host).and_then(Session::audio_catalog);
+                // Optional telemetry failures must leave a running capture alone.
+                let _ = reply.send(result.unwrap_or_else(|error| Err(BackendError::Transient(error.to_string()))));
+            }
+            Ok(Command::UpdateAudio(settings, reply)) => {
+                let result = match host.as_mut().filter(|host| host.sink.is_some()) {
+                    Some(session) if audio::supports_controls(&settings, &session.audio_caps) => {
+                        let result = session.mutate("replay-audio-update", Some(settings));
+                        finish_mutation(result, &mut host, outcomes).map(drop)
+                    }
+                    Some(_) => Err(BackendError::Unsupported),
+                    None => Err(BackendError::NotRunning),
+                };
+                let _ = reply.send(result);
             }
             Ok(Command::Start(settings, effective, sink, reply)) => {
                 let expected_codec = settings["codec"].as_str().unwrap_or("h264").to_owned();
@@ -326,6 +352,9 @@ struct Session<P> {
     save_fenced: bool,
     state: Option<String>,
     audio: Option<(AudioPlan, Option<AudioDegradation>)>,
+    audio_fallback: Option<String>,
+    audio_catalog_revision: Option<u64>,
+    audio_caps: AudioCapabilities,
     effective: Option<(Box<EffectiveCapture>, String)>,
 }
 
@@ -341,6 +370,9 @@ impl<P: HostProcess> Session<P> {
             save_fenced: false,
             state: None,
             audio: None,
+            audio_fallback: None,
+            audio_catalog_revision: None,
+            audio_caps: AudioCapabilities::default(),
             effective: None,
         }
     }
@@ -407,7 +439,23 @@ impl<P: HostProcess> Session<P> {
         if reply["ev"] != "caps" || !caps.is_object() {
             return Err(invalid("Expected EngineHost caps reply"));
         }
+        self.audio_caps = audio::capabilities(caps);
         Ok(reply["caps"].take())
+    }
+
+    fn audio_catalog(&mut self) -> io::Result<Result<Vec<AudioEntry>, BackendError>> {
+        let caps = audio::capabilities(&self.capabilities()?);
+        if !caps.endpoints && !caps.applications {
+            return Ok(Err(BackendError::Unsupported));
+        }
+        let id = self.next_id()?;
+        let reply = self.process.exchange(&json!({"cmd": "audio-catalog", "id": id}))?;
+        correlate(&reply, id, self.generation)?;
+        match reply["ev"].as_str() {
+            Some("audio-catalog") => Ok(audio::catalog(&reply["entries"], &caps)),
+            Some("error") => Ok(Err(host_error(&reply))),
+            _ => Err(invalid("Expected EngineHost audio-catalog reply")),
+        }
     }
 
     fn status(&mut self) -> io::Result<Value> {
@@ -497,13 +545,32 @@ impl<P: HostProcess> Session<P> {
             }
         }
         let audio = effective_audio(replay)?;
-        if self.audio.as_ref() != Some(&audio) {
+        let fallback = replay["audioFallback"].as_str().filter(|code| code.len() <= 64);
+        if self.audio.as_ref() != Some(&audio) || self.audio_fallback.as_deref() != fallback {
             let summary = format!("Effective Windows audio plan: {:?}", audio.0);
             outcomes(Event::Diagnostic(summary.chars().take(1000).collect()));
             if let Some(reason) = audio.1 {
                 outcomes(Event::AudioDegraded { reason });
             }
+            self.audio_fallback = fallback.map(str::to_owned);
+            if let Some(sink) = &self.sink {
+                sink(Event::AudioPlanChanged { plan: audio.0.clone(), fallback: self.audio_fallback.clone() });
+            }
             self.audio = Some(audio);
+        }
+        if let Some(sink) = &self.sink {
+            if self.audio_caps.catalog_changes {
+                if let Some(revision) = reply["audioCatalogRevision"].as_u64() {
+                    if self.audio_catalog_revision.replace(revision) != Some(revision) {
+                        sink(Event::AudioCatalogChanged);
+                    }
+                }
+            }
+            if self.audio_caps.meters {
+                if let Some(meters) = audio::meters(&replay["audioMeters"]) {
+                    sink(Event::AudioMeters(meters));
+                }
+            }
         }
         Ok(())
     }

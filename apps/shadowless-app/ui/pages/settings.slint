@@ -1,33 +1,39 @@
-import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
-import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
 import { Theme } from "../theme.slint";
-import { Tr } from "../tr.slint";
-import { ShortcutRow, TrackRow, Clip, Action } from "../types.slint";
+import { ShortcutRow } from "../types.slint";
+import { UnsavedBar } from "../popups.slint";
+import { ReplaySection } from "settings/replay.slint";
+import { VideoSection } from "settings/video.slint";
+import { AudioSection } from "settings/audio.slint";
+import { StorageSection } from "settings/storage.slint";
+import { HotkeysSection } from "settings/hotkeys.slint";
+import { AppearanceSection } from "settings/appearance.slint";
 
-// Settings page (extracted from main.slint). Owner of this file owns its Core API; properties/callbacks below are the page contract.
-export component SettingsPage inherits VerticalLayout {
+// Settings page = the original 460 px settings column (SettingsWindow.xaml `SettingsPanel`).
+// Cancel/Done semantics: controls edit page-local drafts (d-*, which stop following Core once touched) and stage the
+// change (`stage-setting`/`stage-audio`); the shell's Done commits the staged list, Cancel drops it and the page is
+// recreated from Core's committed values next time it opens.
+export component SettingsPage inherits Rectangle {
     in property <bool> actions-enabled;
+    in property <int> pending-count;
+    in property <bool> replay;
+    in property <string> caps-summary;
+    in property <string> error-text;
+    in property <string> folder-text;
+    in property <string> disk-text;
     in property <string> audio-app-hint;
     in property <string> audio-app-text;
     in property <string> audio-input-current;
     in property <[string]> audio-input-labels;
     in property <string> audio-output-current;
     in property <[string]> audio-output-labels;
-    in property <string> caps-summary;
-    in property <[Clip]> clips;
-    in property <float> duration;
-    in property <string> error-text;
     in property <string> look-icon;
     in property <bool> look-indicator;
     in property <string> look-ipos;
     in property <string> look-limit;
-    in property <int> look-nms;
     in property <string> look-npos;
     in property <string> look-nsize;
     in property <string> look-nstyle;
     in property <bool> look-sound;
-    in property <float> position;
-    in property <bool> replay;
     in property <bool> setting-autostart;
     in property <string> setting-codec;
     in property <string> setting-fps;
@@ -41,221 +47,127 @@ export component SettingsPage inherits VerticalLayout {
     in property <string> shortcut-note;
     in property <[ShortcutRow]> shortcut-rows;
     callback capture-shortcut(string, string, bool, bool, bool, bool);
-    callback change-audio(string, string);
-    callback change-setting(string, string);
+    callback stage-setting(string, string);
+    callback stage-audio(string, string);
     callback refresh-shortcuts();
-        padding: 28px;
-        spacing: 16px;
-        alignment: start;
-        Heading { text: @tr("Settings"); }
-        Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                Switch {
-                    text: @tr("Start Shadowless in the background at login");
-                    checked: root.setting-autostart;
+
+    // drafts
+    property <bool> d-replay: root.replay;
+    property <bool> d-indicator: root.look-indicator;
+    property <string> d-ipos: root.look-ipos;
+    property <int> d-secs: root.setting-replay-secs;
+    property <string> d-limit: root.look-limit;
+    property <bool> d-autostart: root.setting-autostart;
+    property <bool> d-presence: root.setting-presence;
+    property <string> d-codec: root.setting-codec;
+    property <string> d-fps: root.setting-fps;
+    property <bool> d-mic: root.setting-mic;
+    property <bool> d-isolate: root.setting-isolate;
+    property <bool> d-game-folders: root.setting-game-folders;
+    property <string> d-accent: root.look-icon;
+    property <string> d-nstyle: root.look-nstyle;
+    property <string> d-nsize: root.look-nsize;
+    property <string> d-npos: root.look-npos;
+    property <bool> d-sound: root.look-sound;
+    property <string> d-output: root.audio-output-current;
+    property <string> d-input: root.audio-input-current;
+
+    function stage(key: string, value: string) {
+        if (key == "replay_enabled") { d-replay = value == "on"; }
+        else if (key == "indicator") { d-indicator = value == "on"; }
+        else if (key == "indicator_pos") { d-ipos = value; }
+        else if (key == "replay_secs") { d-secs = value.to-float(); }
+        else if (key == "size_limit_mb") { d-limit = value; }
+        else if (key == "autostart") { d-autostart = value == "on"; }
+        else if (key == "presence") { d-presence = value == "on"; }
+        else if (key == "codec") { d-codec = value; }
+        else if (key == "fps") { d-fps = value; }
+        else if (key == "mic") { d-mic = value == "on"; }
+        else if (key == "isolate_apps") { d-isolate = value == "on"; }
+        else if (key == "game_folders") { d-game-folders = value == "on"; }
+        else if (key == "icon") { d-accent = value; }
+        else if (key == "notify_style") { d-nstyle = value; }
+        else if (key == "notify_size") { d-nsize = value; }
+        else if (key == "notify_pos") { d-npos = value; }
+        else if (key == "sound") { d-sound = value == "on"; }
+        root.stage-setting(key, value);
+    }
+    function stage-device(kind: string, label: string) {
+        if (kind == "output") { d-output = label; }
+        else if (kind == "input") { d-input = label; }
+        root.stage-audio(kind, label);
+    }
+
+    VerticalLayout {
+        width: 460px;
+        x: (parent.width - self.width) / 2;
+        UnsavedBar { shown: root.pending-count > 0; }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: col.preferred-height + 24px;
+            col := VerticalLayout {
+                width: parent.width - 26px;
+                x: 16px;
+                spacing: 16px;
+                padding-top: 8px;
+                ReplaySection {
                     enabled: root.actions-enabled;
-                    toggled => { root.change-setting("autostart", self.checked ? "on" : "off"); }
+                    replay: root.d-replay;
+                    indicator: root.d-indicator;
+                    indicator-pos: root.d-ipos;
+                    replay-secs: root.d-secs;
+                    size-limit: root.d-limit;
+                    autostart: root.d-autostart;
+                    presence: root.d-presence;
+                    stage(k, v) => { root.stage(k, v); }
                 }
-                Switch {
-                    text: @tr("Discord Rich Presence while a known game is focused");
-                    checked: root.setting-presence;
+                VideoSection {
                     enabled: root.actions-enabled;
-                    toggled => { root.change-setting("presence", self.checked ? "on" : "off"); }
+                    codec: root.d-codec;
+                    fps: root.d-fps;
+                    stage(k, v) => { root.stage(k, v); }
                 }
-                Switch {
-                    text: @tr("File saved clips in a folder per game (needs Discord presence catalog and a known focused game)");
-                    checked: root.setting-game-folders;
+                AudioSection {
                     enabled: root.actions-enabled;
-                    toggled => { root.change-setting("game_folders", self.checked ? "on" : "off"); }
+                    mic: root.d-mic;
+                    isolate: root.d-isolate;
+                    output-labels: root.audio-output-labels;
+                    input-labels: root.audio-input-labels;
+                    output-current: root.d-output;
+                    input-current: root.d-input;
+                    app-text: root.audio-app-text;
+                    app-hint: root.audio-app-hint;
+                    stage(k, v) => { root.stage(k, v); }
+                    stage-audio(k, v) => { root.stage-device(k, v); }
                 }
-                Switch {
-                    text: @tr("Record microphone on its own track");
-                    checked: root.setting-mic;
+                StorageSection {
                     enabled: root.actions-enabled;
-                    toggled => { root.change-setting("mic", self.checked ? "on" : "off"); }
+                    folder: root.folder-text;
+                    disk-text: root.disk-text;
+                    game-folders: root.d-game-folders;
+                    stage(k, v) => { root.stage(k, v); }
                 }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Video codec"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["h264", "hevc", "av1"];
-                        current-value: root.setting-codec;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("codec", v); }
-                    }
-                    Detail { text: @tr("Frames per second"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["30", "60"];
-                        current-value: root.setting-fps;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("fps", v); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("System audio device"); vertical-alignment: center; }
-                    ComboBox {
-                        model: root.audio-output-labels;
-                        current-value: root.audio-output-current;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-audio("output", v); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Microphone device"); vertical-alignment: center; }
-                    ComboBox {
-                        model: root.audio-input-labels;
-                        current-value: root.audio-input-current;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-audio("input", v); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Application tracks (+ shares a track, comma separates tracks)"); vertical-alignment: center; }
-                    LineEdit {
-                        width: 320px;
-                        placeholder-text: @tr("e.g. Game+Chat, Music");
-                        text: root.audio-app-text;
-                        enabled: root.actions-enabled;
-                        accepted(v) => { root.change-audio("app", v); }
-                    }
-                }
-                Detail { text: @tr("Running applications: {}", root.audio-app-hint); visible: root.audio-app-hint != ""; }
-                Switch {
-                    text: @tr("With one application track, remove that application from the system track");
-                    checked: root.setting-isolate;
+                HotkeysSection {
                     enabled: root.actions-enabled;
-                    toggled => { root.change-setting("isolate_apps", self.checked ? "on" : "off"); }
+                    rows: root.shortcut-rows;
+                    backend: root.shortcut-backend;
+                    note: root.shortcut-note;
+                    counters: root.shortcut-counters;
+                    capture(a, b, c, d, e, f) => { root.capture-shortcut(a, b, c, d, e, f); }
+                    stage(k, v) => { root.stage(k, v); }
                 }
-                Detail { text: @tr("Replay length · {} s", root.setting-replay-secs); }
-                Slider {
-                    minimum: 5;
-                    maximum: 900;
-                    value: root.setting-replay-secs;
+                AppearanceSection {
                     enabled: root.actions-enabled;
-                    released(v) => { root.change-setting("replay_secs", "\{Math.round(v)}"); }
+                    accent: root.d-accent;
+                    notify-style: root.d-nstyle;
+                    notify-size: root.d-nsize;
+                    notify-pos: root.d-npos;
+                    sound: root.d-sound;
+                    stage(k, v) => { root.stage(k, v); }
                 }
+                if root.error-text != "" : Text { text: root.error-text; color: Theme.error; font-size: 12px; wrap: word-wrap; }
+                Text { text: root.caps-summary; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
             }
         }
-        Heading { text: @tr("Overlay, indicator and notifications"); }
-        Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                Switch {
-                    text: @tr("Show the status indicator while capturing");
-                    checked: root.look-indicator;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("indicator", self.checked ? "on" : "off"); }
-                }
-                Switch {
-                    text: @tr("Play a sound when a clip is saved");
-                    checked: root.look-sound;
-                    enabled: root.actions-enabled;
-                    toggled => { root.change-setting("sound", self.checked ? "on" : "off"); }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Indicator position"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["top-right", "top-left", "bottom-right", "bottom-left"];
-                        current-value: root.look-ipos;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("indicator_pos", v); }
-                    }
-                    Detail { text: @tr("Icon colour"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["violet", "mint", "blue", "rose", "amber"];
-                        current-value: root.look-icon;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("icon", v); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Notification style"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["tile", "ring", "rail", "glass"];
-                        current-value: root.look-nstyle;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("notify_style", v); }
-                    }
-                    Detail { text: @tr("Size"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["compact", "large"];
-                        current-value: root.look-nsize;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("notify_size", v); }
-                    }
-                    Detail { text: @tr("Position"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["top-right", "top-left", "bottom-right", "bottom-left"];
-                        current-value: root.look-npos;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("notify_pos", v); }
-                    }
-                }
-                Detail { text: @tr("Notification duration · {} ms", root.look-nms); }
-                Slider {
-                    minimum: 1000;
-                    maximum: 15000;
-                    value: root.look-nms;
-                    enabled: root.actions-enabled;
-                    released(v) => { root.change-setting("notify_ms", "\{Math.round(v)}"); }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Detail { text: @tr("Replay size limit (MB, 0 = off)"); vertical-alignment: center; }
-                    ComboBox {
-                        model: ["0", "250", "500", "1000", "2000", "5000", "10000"];
-                        current-value: root.look-limit;
-                        enabled: root.actions-enabled;
-                        selected(v) => { root.change-setting("size_limit_mb", v); }
-                    }
-                }
-                Detail { text: @tr("The size limit is stored but the Linux capture engine (gpu-screen-recorder) keeps a time-based buffer and cannot enforce it."); }
-            }
-        }
-        Detail { text: root.error-text; color: Theme.error; visible: root.error-text != ""; }
-        Heading { text: @tr("Global shortcuts"); }
-        Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 8px;
-                for row in root.shortcut-rows : HorizontalLayout {
-                    spacing: 12px;
-                    Detail {
-                        width: 220px;
-                        vertical-alignment: center;
-                        text: row.id == "toggle-overlay" ? @tr("Show or hide the overlay") :
-                              row.id == "save-replay" ? @tr("Save clip") :
-                              row.id == "toggle-capture" ? @tr("Start or stop capture") : @tr("Pause or resume");
-                    }
-                    KeyCapture {
-                        value: row.trigger;
-                        hint: @tr("Press the combination… (Esc cancels, Backspace = default)");
-                        enabled: root.actions-enabled;
-                        captured(text, ctrl, alt, shift, meta) => { root.capture-shortcut(row.id, text, ctrl, alt, shift, meta); }
-                        reset => { root.change-setting("shortcut_" + (row.id == "toggle-overlay" ? "overlay" : row.id == "save-replay" ? "save" : row.id == "toggle-capture" ? "capture" : "pause"), "default"); }
-                    }
-                    Detail {
-                        vertical-alignment: center;
-                        text: row.state == "active" ? @tr("Active") :
-                              row.state == "conflict" ? @tr("Already used by another shortcut") :
-                              row.state == "unassigned" ? @tr("Not assigned by the desktop") : @tr("Pending");
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Button { text: @tr("Refresh status"); clicked => { root.refresh-shortcuts(); } }
-                    Detail { vertical-alignment: center; text: root.shortcut-counters; }
-                    Detail { vertical-alignment: center; text: root.shortcut-backend == "none" ? @tr("Global shortcuts unavailable. Bind the Core command in your compositor instead.") + " " + root.shortcut-note : @tr("Portal shortcuts · click a field and press the new combination"); }
-                }
-            }
-        }
-        Detail { text: @tr("Microphone applies the next time replay starts; replay length, codec, frame rate and audio devices apply when Core restarts; the application track applies the next time replay starts.") + " " + root.caps-summary; }
+    }
 }

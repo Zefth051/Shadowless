@@ -1,11 +1,15 @@
-import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
-import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
+import { Slider } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { Tr } from "../tr.slint";
-import { ShortcutRow, TrackRow, Clip, Action } from "../types.slint";
+import { TrackRow } from "../types.slint";
+import { Icon, Icons } from "../icons.slint";
+import { SubtleButton, IconButton } from "../controls.slint";
+import { SectionHeader } from "../settings-controls.slint";
+import { PlayerHelpPopup, SpeedFeedback } from "../player-parts.slint";
 
-// Player page (extracted from main.slint). Owner of this file owns its Core API; properties/callbacks below are the page contract.
-export component PlayerPage inherits VerticalLayout {
+// Player page = original PreviewModePanel: video area (libmpv draws underneath, transparent), then the transport
+// (progress, previous/play/next, time, speed, volume) and the audio-track rows. Contract unchanged from the prototype;
+// previous/next replay and speed are new and wait for player.rs support (UI_PARITY U7).
+export component PlayerPage inherits Rectangle {
     in property <string> current-name;
     in property <float> duration;
     in-out property <string> page;
@@ -17,55 +21,108 @@ export component PlayerPage inherits VerticalLayout {
     in property <[TrackRow]> player-tracks;
     in-out property <float> player-volume;
     in property <float> position;
+    in property <string> speed-text: "1x";
+    in property <bool> speed-shown;
+    in property <bool> has-previous;
+    in property <bool> has-next;
     callback leave-player();
     callback seek(float);
     callback set-player-volume(float);
     callback toggle-pause();
     callback toggle-player-mute();
     callback toggle-player-track(int);
-        padding: 20px;
-        spacing: 8px;
-        // libmpv draws underneath this transparent area (left margin 200px, bottom 96px).
-        Heading { text: root.current-name; }
-        if root.player-error != "" : Detail { text: root.player-error; color: Theme.error; }
-        Rectangle { vertical-stretch: 1; }
+    callback previous-replay();
+    callback next-replay();
+    callback change-speed(int);        // -1 slower, +1 faster
+
+    function clock(s: float) -> string {
+        Math.floor(s / 60) + ":" + (Math.mod(Math.floor(s), 60) < 10 ? "0" : "") + Math.mod(Math.floor(s), 60)
+    }
+
+    // header
+    Rectangle {
+        y: 0px;
+        height: 44px;
         HorizontalLayout {
-            spacing: 16px;
-            height: 28px;
-            Detail { text: @tr("Audio"); vertical-alignment: center; }
-            for track[i] in root.player-tracks : CheckBox {
-                text: track.label;
-                checked: track.on;
-                toggled => { root.toggle-player-track(i); }
-            }
-            if root.player-overlap : Detail { text: @tr("Track “all audio” already contains the app tracks: they will sound louder"); color: Theme.error; vertical-alignment: center; }
-            if root.player-tracks.length == 0 : Detail { text: @tr("This clip has no audio tracks"); vertical-alignment: center; }
-        }
-        HorizontalLayout {
+            padding-left: 40px;
+            padding-right: 40px;
             spacing: 12px;
-            height: 28px;
-            Button { text: root.player-muted ? @tr("Unmute") : @tr("Mute"); clicked => { root.toggle-player-mute(); } }
+            Rectangle { width: bk.natural-width; bk := SubtleButton { y: (parent.height - 32px) / 2; text: @tr("Back"); clicked => { root.leave-player(); root.page = "library"; } } }
+            Text { text: root.current-name; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Rectangle {
+                width: 28px;
+                Rectangle {
+                    y: (parent.height - 28px) / 2; height: 28px; border-radius: 14px; border-width: 1px;
+                    border-color: hp.has-hover ? Theme.accent-dim : Theme.border-control;
+                    Text { text: "?"; font-weight: 700; color: hp.has-hover ? Theme.accent : Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                    hp := TouchArea { clicked => { help.show(); } }
+                }
+            }
+        }
+    }
+    if root.player-error != "" : Text { y: 52px; x: 40px; width: parent.width - 80px; text: root.player-error; color: Theme.error; font-size: 12px; wrap: word-wrap; }
+    SpeedFeedback { x: (parent.width - self.width) / 2; y: 64px; text: root.speed-text; shown: root.speed-shown; }
+
+    // transport (the bottom 190 px stay out of mpv's video margin)
+    Rectangle {
+        y: parent.height - 190px;
+        height: 190px;
+        VerticalLayout {
+            padding-left: 40px;
+            padding-right: 40px;
+            spacing: 10px;
+            alignment: end;
+            // progress
             Slider {
-                width: 200px;
-                minimum: 0; maximum: 130;
-                value: root.player-volume;
-                changed(v) => { root.player-volume = v; root.set-player-volume(v); }
+                height: 20px;
+                minimum: 0; maximum: 1;
+                value: root.duration > 0 ? root.position / root.duration : 0;
+                released(v) => { root.seek(v); }
             }
-            Detail { text: Math.round(root.player-volume) + " %"; vertical-alignment: center; }
-            Detail { text: root.player-audio-info; vertical-alignment: center; }
+            HorizontalLayout {
+                height: 40px;
+                spacing: 8px;
+                IconButton { width: 36px; height: 36px; icon: "M19 20L9 12l10-8z M5 19V5"; tip: @tr("Previous replay"); enabled: root.has-previous; clicked => { root.previous-replay(); } }
+                Rectangle {
+                    width: 40px; height: 40px; border-radius: 20px; background: pl.has-hover ? Theme.accent-hover : Theme.accent;
+                    accessible-role: button; accessible-label: root.paused ? @tr("Play") : @tr("Pause"); accessible-action-default => { root.toggle-pause(); }
+                    if root.paused : Icon { d: Icons.play; size: 16px; stroke: 1.8px; tint: Theme.on-accent; }
+                    if !root.paused : Icon { d: "M6 4h4v16H6z M14 4h4v16h-4z"; size: 16px; stroke: 1.8px; tint: Theme.on-accent; }
+                    pl := TouchArea { clicked => { root.toggle-pause(); } }
+                }
+                IconButton { width: 36px; height: 36px; icon: "M5 4l10 8-10 8z M19 5v14"; tip: @tr("Next replay"); enabled: root.has-next; clicked => { root.next-replay(); } }
+                Text { text: root.clock(root.position) + " / " + root.clock(root.duration); font-family: "monospace"; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle { width: 70px; SubtleButton { y: 4px; text: root.speed-text; font-size: 11px; clicked => { root.change-speed(1); } } }
+                IconButton { width: 36px; height: 36px; icon: Icons.speaker; tip: root.player-muted ? @tr("Unmute") : @tr("Mute"); clicked => { root.toggle-player-mute(); } }
+                Slider {
+                    width: 120px;
+                    minimum: 0; maximum: 130;
+                    value: root.player-volume;
+                    changed(v) => { root.player-volume = v; root.set-player-volume(v); }
+                }
+                Text { width: 44px; text: Math.round(root.player-volume) + "%"; font-family: "monospace"; font-size: 11px; color: Theme.text-secondary; vertical-alignment: center; }
+            }
+            // audio tracks
+            HorizontalLayout {
+                height: 32px;
+                spacing: 8px;
+                SectionHeader { text: @tr("AUDIO TRACKS"); vertical-alignment: center; }
+                for track[i] in root.player-tracks : Rectangle {
+                    width: tl.preferred-width + 28px; height: 28px; border-radius: 14px;
+                    background: track.on ? Theme.accent-chip-bg : Theme.control;
+                    border-width: 1px; border-color: track.on ? Theme.accent-dim : Theme.border-control;
+                    accessible-role: checkbox; accessible-label: track.label; accessible-checked: track.on;
+                    accessible-action-default => { root.toggle-player-track(i); }
+                    tl := Text { text: track.label; font-size: 11.5px; color: track.on ? Theme.accent : Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.toggle-player-track(i); } }
+                }
+                if root.player-tracks.length == 0 : Text { text: @tr("This replay has no audio tracks."); font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if root.player-overlap : Text { text: @tr("Track “all audio” already contains the app tracks: they will sound louder"); font-size: 11px; color: Theme.error; }
+            if root.player-audio-info != "" : Text { text: root.player-audio-info; font-size: 11px; color: Theme.text-muted; overflow: elide; }
         }
-        HorizontalLayout {
-            spacing: 12px;
-            height: 40px;
-            Button { text: root.paused ? @tr("Play") : @tr("Pause"); clicked => { root.toggle-pause(); } }
-            Button { text: @tr("Back"); clicked => { root.leave-player(); root.page = "library"; } }
-            Detail { text: Math.round(root.position) + " / " + Math.round(root.duration) + " s"; vertical-alignment: center; }
-        }
-        Slider {
-            height: 24px;
-            minimum: 0;
-            maximum: 1;
-            value: root.duration > 0 ? root.position / root.duration : 0;
-            released(v) => { root.seek(v); }
-        }
+    }
+    help := PlayerHelpPopup { x: parent.width - 340px; y: 48px; }
 }

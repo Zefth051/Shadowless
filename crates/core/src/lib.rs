@@ -26,7 +26,10 @@ mod token_store;
 mod win_security;
 
 #[cfg(unix)]
-pub use audio_devices::{available_ids as available_audio_ids, note_fallback as note_audio_fallback, set_recorder};
+pub use audio_devices::{
+    available_ids as available_audio_ids, catalog as recorder_audio_catalog,
+    note_fallback as note_audio_fallback, set_recorder, supports_app_audio as recorder_supports_app_audio,
+};
 #[cfg(unix)]
 pub fn recorder_capture_capabilities(binary: &std::path::Path) -> contracts::CaptureCapabilities {
     let info = audio_devices::probe(binary, "--info");

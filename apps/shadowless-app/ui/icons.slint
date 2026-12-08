@@ -1,0 +1,83 @@
+// Icon geometries ported 1:1 from the original WPF `Themes/Theme.xaml` (24x24 viewbox, Feather-style, stroked).
+import { Theme } from "theme.slint";
+
+export global Icons {
+    out property <string> gear: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33 1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82 1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
+    out property <string> close: "M6 6l12 12 M18 6L6 18";
+    out property <string> download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3";
+    out property <string> folder: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
+    out property <string> refresh: "M20 7v5h-5 M20 12a8 8 0 1 0-2.34 5.66";
+    out property <string> speaker: "M4 9h4l5-4v14l-5-4H4z M16 9.5a4 4 0 0 1 0 5 M18.5 7a7.5 7.5 0 0 1 0 10";
+    out property <string> mic: "M9 4a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M6 10v1a6 6 0 0 0 12 0v-1 M12 17v4 M9 21h6";
+    out property <string> trash: "M3 6h18 M8 6V3h8v3 M19 6l-1 15H6L5 6 M10 11v6 M14 11v6";
+    out property <string> play: "M8 5v14l11-7z";
+    out property <string> info: "M12 10v7 M12 7h.01 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z";
+    // Original ring: round-capped arc, dash 32:8 -> 80% of the circle, starting at 12 o'clock, clockwise.
+    out property <string> ring-arc: "M 50 4 A 46 46 0 1 1 6.25 35.78";
+    out property <string> ring-full: "M 50 4 A 46 46 0 1 1 50 96 A 46 46 0 1 1 50 4";
+    out property <string> chevron: "M 1 1 L 5 5 L 9 1";
+}
+
+export component Icon inherits Rectangle {
+    in property <string> d;
+    in property <color> tint: Theme.text-secondary;
+    in property <length> size: 16px;
+    in property <length> stroke: 1.8px;
+    width: size;
+    height: size;
+    Path {
+        width: 100%;
+        height: 100%;
+        commands: root.d;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: root.stroke;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// Status/mode ring (original `Ellipse` with `StrokeDashArray`): optional track, optional slow spin.
+export component Ring inherits Rectangle {
+    in property <length> size: 46px;
+    in property <length> thickness: 3px;
+    in property <color> tint: Theme.accent;
+    in property <bool> dashed: true;
+    in property <bool> track: false;
+    in property <bool> spin: false;
+    in property <bool> dot: true;
+    in property <length> dot-size: 8px;
+    width: size;
+    height: size;
+    if root.track : Path {
+        width: 100%;
+        height: 100%;
+        commands: Icons.ring-full;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.divider;
+        stroke-width: root.thickness;
+    }
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        transform-rotation: root.spin ? animation-tick() / 3s * 360deg : 0deg;
+        Path {
+            width: 100%;
+            height: 100%;
+            commands: root.dashed ? Icons.ring-arc : Icons.ring-full;
+            viewbox-width: 100;
+            viewbox-height: 100;
+            stroke: root.tint;
+            stroke-width: root.thickness;
+            stroke-line-cap: round;
+        }
+    }
+    if root.dot : Rectangle {
+        width: root.dot-size;
+        height: root.dot-size;
+        border-radius: root.dot-size / 2;
+        background: root.tint;
+    }
+}

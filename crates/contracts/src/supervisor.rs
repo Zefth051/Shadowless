@@ -1,5 +1,6 @@
 use crate::{
-    AudioDegradation, AudioPlan, BackendError, Capabilities, CaptureBackend, CaptureMode, Event,
+    AudioApplyError, AudioCapabilities, AudioCommit, AudioConfig, AudioDegradation, AudioEntry,
+    AudioPlan, AudioStatus, EffectiveAudio, BackendError, Capabilities, CaptureBackend, CaptureMode, Event,
     CaptureCapabilities, CaptureConfig, EffectiveCapture, State,
 };
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -32,6 +33,10 @@ enum Message {
     Capabilities(Reply<Capabilities>),
     CaptureCapabilities(Reply<CaptureCapabilities>),
     EffectiveCapture(Reply<Option<Box<EffectiveCapture>>>),
+    AudioCapabilities(Reply<AudioCapabilities>),
+    AudioCatalog(Reply<Vec<AudioEntry>>),
+    AudioStatus(Reply<AudioStatus>),
+    AudioApply(Box<AudioConfig>, AudioCommit, Sender<Result<(), AudioApplyError>>),
     Subscribe(Sender<Event>),
     EngineEvent(u64, Event),
     Shutdown,
@@ -55,6 +60,7 @@ impl Supervisor {
             subscribers: Vec::new(),
             session: None,
             effective_capture: None,
+            effective_audio: None,
             generation: 0,
             attempts: 0,
             retry: None,
@@ -97,6 +103,28 @@ impl Supervisor {
 
     pub fn effective_capture(&self) -> Result<Option<Box<EffectiveCapture>>, BackendError> {
         self.request(Message::EffectiveCapture)
+    }
+
+    pub fn audio_capabilities(&self) -> Result<AudioCapabilities, BackendError> {
+        self.request(Message::AudioCapabilities)
+    }
+
+    pub fn audio_catalog(&self) -> Result<Vec<AudioEntry>, BackendError> {
+        self.request(Message::AudioCatalog)
+    }
+
+    pub fn audio_status(&self) -> Result<AudioStatus, BackendError> {
+        self.request(Message::AudioStatus)
+    }
+
+    pub fn apply_audio(&self, requested: AudioConfig, commit: AudioCommit) -> Result<(), AudioApplyError> {
+        let disconnected = || AudioApplyError::Backend(
+            BackendError::Transient("capture supervisor stopped".into())
+        );
+        let (reply, result) = mpsc::channel();
+        self.inbox.send(Message::AudioApply(Box::new(requested), commit, reply))
+            .map_err(|_| disconnected())?;
+        result.recv().map_err(|_| disconnected())?
     }
 
     pub fn save_clip(&self) -> Result<(), BackendError> {
@@ -167,6 +195,7 @@ struct Worker<B> {
     subscribers: Vec<Sender<Event>>,
     session: Option<Session>,
     effective_capture: Option<Box<EffectiveCapture>>,
+    effective_audio: Option<Box<EffectiveAudio>>,
     generation: u64,
     attempts: u32,
     retry: Option<(Instant, Duration)>,
@@ -213,6 +242,23 @@ impl<B: CaptureBackend> Worker<B> {
                 }
                 Ok(Message::EffectiveCapture(reply)) => {
                     let _ = reply.send(Ok(self.effective_capture.clone()));
+                }
+                Ok(Message::AudioCapabilities(reply)) => {
+                    let _ = reply.send(self.backend.audio_capabilities());
+                }
+                Ok(Message::AudioCatalog(reply)) => {
+                    let _ = reply.send(self.backend.audio_catalog());
+                }
+                Ok(Message::AudioStatus(reply)) => {
+                    let _ = reply.send(Ok(AudioStatus {
+                        effective: self.effective_audio.clone(),
+                        session: self.session.as_ref()
+                            .and_then(|s| s.config.as_ref()?.audio.clone())
+                            .map(Box::new),
+                    }));
+                }
+                Ok(Message::AudioApply(requested, commit, reply)) => {
+                    let _ = reply.send(self.apply_audio(&requested, commit));
                 }
                 Ok(Message::Subscribe(subscriber)) => {
                     if subscriber.send(Event::StateChanged(self.state())).is_ok() {
@@ -274,6 +320,13 @@ impl<B: CaptureBackend> Worker<B> {
         {
             return Err(BackendError::Unsupported);
         }
+        let mut config = session.config.clone();
+        let effective_audio = config.as_mut().and_then(|config| {
+            let requested = config.audio.as_ref()?;
+            let effective = self.backend.resolve_audio(requested, &capabilities);
+            config.audio = Some(effective.config.clone());
+            Some(Box::new(effective))
+        });
         let (audio, degradation) = match session.saved_audio.resolve(&capabilities) {
             Ok(plan) => (plan, None),
             Err(degraded) => (degraded.to, Some(degraded.reason)),
@@ -286,10 +339,11 @@ impl<B: CaptureBackend> Worker<B> {
         self.backend.events(Arc::new(move |event| {
             let _ = inbox.send(Message::EngineEvent(generation, event));
         }));
-        let effective = if let Some(config) = &session.config {
-            self.backend.start_configured(session.mode, &audio, config)?
+        let audio = effective_audio.as_ref().map_or(&audio, |state| &state.config.plan);
+        let effective = if let Some(config) = &config {
+            self.backend.start_configured(session.mode, audio, config)?
         } else {
-            self.backend.start(session.mode, &audio)?;
+            self.backend.start(session.mode, audio)?;
             None
         };
 
@@ -302,6 +356,10 @@ impl<B: CaptureBackend> Worker<B> {
             self.broadcast(Event::AudioDegraded { reason });
         }
         self.set_state(state);
+        if effective_audio.is_some() {
+            self.effective_audio = effective_audio;
+            self.broadcast(Event::AudioEffective(self.effective_audio.clone()));
+        }
         if let Some(effective) = effective {
             self.effective_capture = Some(Box::new(effective));
             self.broadcast(Event::CaptureEffective(self.effective_capture.clone()));
@@ -334,6 +392,70 @@ impl<B: CaptureBackend> Worker<B> {
         result
     }
 
+    fn apply_audio(&mut self, requested: &AudioConfig, commit: AudioCommit) -> Result<(), AudioApplyError> {
+        let Some(mut candidate) = self.effective_audio.as_deref().cloned() else {
+            return commit().map_err(AudioApplyError::Persist);
+        };
+        let Some(mut session) = self.session.as_ref().and_then(|s| s.config.as_ref()?.audio.clone()) else {
+            return commit().map_err(AudioApplyError::Persist);
+        };
+        let changed = requested.changed_keys(&session);
+        if changed.iter().all(|key| !matches!(*key,
+            "system_gain" | "system_mute" | "mic_gain" | "mic_mute" | "mic_boost_db" |
+            "output_device" | "input_device"
+        )) {
+            return commit().map_err(AudioApplyError::Persist);
+        }
+        let caps = self.backend.audio_capabilities().map_err(AudioApplyError::Backend)?;
+        let mut live = false;
+        macro_rules! replace_live {
+            ($cap:ident, $($($field:ident).+),+ $(,)?) => {
+                if caps.$cap {
+                    $(if requested.$($field).+ != session.$($field).+ {
+                        session.$($field).+ = requested.$($field).+.clone();
+                        candidate.config.$($field).+ = requested.$($field).+.clone();
+                        live = true;
+                    })+
+                }
+            }
+        }
+        replace_live!(live_levels, levels.system_gain, levels.system_mute, levels.mic_gain,
+            levels.mic_mute, levels.mic_boost_db);
+        replace_live!(live_devices, output_device, input_device);
+        if !live {
+            return commit().map_err(AudioApplyError::Persist);
+        }
+
+        let previous = &self.effective_audio.as_ref().unwrap().config;
+        if let Err(error) = self.backend.update_audio(previous, &candidate.config) {
+            self.fence_audio_error(&error);
+            return Err(AudioApplyError::Backend(error));
+        }
+
+        if let Err(error) = commit() {
+            if self.backend.update_audio(&candidate.config, previous).is_err() {
+                // The committed preferences remain authoritative. Rebuild from them
+                // if the backend cannot restore the previous controls in place.
+                self.handle_failure(BackendError::EngineCrashed { code: -1 });
+            }
+            return Err(AudioApplyError::Persist(error));
+        }
+        self.session.as_mut().unwrap().config.as_mut().unwrap().audio = Some(session);
+        self.effective_audio = Some(Box::new(candidate));
+        self.broadcast(Event::AudioEffective(self.effective_audio.clone()));
+        Ok(())
+    }
+
+    fn fence_audio_error(&mut self, error: &BackendError) {
+        match error {
+            BackendError::EngineCrashed { .. } => self.handle_failure(error.clone()),
+            BackendError::UnknownResult { .. } => {
+                self.handle_failure(BackendError::EngineCrashed { code: -1 })
+            }
+            _ => {}
+        }
+    }
+
     fn engine_event(&mut self, generation: u64, event: Event) {
         if generation != self.generation || !self.state().is_capturing() {
             return;
@@ -342,6 +464,25 @@ impl<B: CaptureBackend> Worker<B> {
             Event::Failed(error) => self.handle_failure(error),
             Event::StateChanged(state) if state.is_capturing() => self.set_state(state),
             Event::StateChanged(_) => {}
+            Event::AudioPlanChanged { plan, fallback } => {
+                if let Some(effective) = &mut self.effective_audio {
+                    let mut changed = effective.config.plan != plan;
+                    if let AudioPlan::Tracks(tracks) = &plan {
+                        effective.config.system_enabled = Some(tracks.iter()
+                            .any(|track| track.role == crate::TrackRole::System));
+                        effective.config.mic_enabled = Some(tracks.iter()
+                            .any(|track| track.role == crate::TrackRole::Microphone));
+                    }
+                    effective.config.plan = plan;
+                    if let Some(reason) = fallback.filter(|reason| !effective.fallback.contains(reason)) {
+                        effective.fallback.push(reason);
+                        changed = true;
+                    }
+                    if changed {
+                        self.broadcast(Event::AudioEffective(self.effective_audio.clone()));
+                    }
+                }
+            }
             Event::CaptureEffective(effective) => {
                 self.effective_capture = effective.clone();
                 self.broadcast(Event::CaptureEffective(effective));
@@ -374,6 +515,10 @@ impl<B: CaptureBackend> Worker<B> {
         let previous = std::mem::replace(&mut *self.state.lock().unwrap(), state);
         if !state.is_capturing() && self.effective_capture.take().is_some() {
             self.broadcast(Event::CaptureEffective(None));
+        }
+        if !state.is_capturing() && self.effective_audio.take().is_some() {
+            self.broadcast(Event::AudioEffective(None));
+            self.broadcast(Event::AudioMeters(Vec::new()));
         }
         if previous != state {
             self.broadcast(Event::StateChanged(state));

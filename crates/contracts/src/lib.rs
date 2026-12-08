@@ -1,10 +1,12 @@
 //! Headless capture contracts. The supervisor owns the engine and publishes events
 //! independently of the lifetime of any UI subscriber.
 
+mod audio;
 mod capture;
 mod mocks;
 mod supervisor;
 
+pub use audio::*;
 pub use capture::{resolve_value, CaptureCapabilities, CaptureConfig, EffectiveCapture, Gpu, Monitor, Range, Resolution};
 pub use mocks::{GsrControl, GsrLike, ObsLike};
 pub use supervisor::{RecoveryPolicy, Supervisor};
@@ -112,6 +114,11 @@ pub enum Event {
     StateChanged(State),
     ClipSaved { path: PathBuf, ts: SystemTime },
     AudioDegraded { reason: AudioDegradation },
+    AudioEffective(Option<Box<EffectiveAudio>>),
+    /// A backend supplies a new readback, while the supervisor retains session preferences.
+    AudioPlanChanged { plan: AudioPlan, fallback: Option<String> },
+    AudioCatalogChanged,
+    AudioMeters(Vec<AudioMeter>),
     Failed(BackendError),
     RecordingChanged(bool),
     PauseChanged(bool),
@@ -196,6 +203,24 @@ pub trait CaptureBackend: Send + 'static {
     fn capture_capabilities(&self) -> CaptureCapabilities {
         CaptureCapabilities::default()
     }
+    fn audio_capabilities(&self) -> Result<AudioCapabilities, BackendError> {
+        Ok(self.capabilities().into())
+    }
+
+    fn audio_catalog(&self) -> Result<Vec<AudioEntry>, BackendError> {
+        Err(BackendError::Unsupported)
+    }
+
+    /// Prepare the launch controls without changing the user's preferences.
+    fn resolve_audio(&self, requested: &AudioConfig, caps: &Capabilities) -> EffectiveAudio {
+        requested.resolve(caps, &self.audio_capabilities().unwrap_or_default())
+    }
+
+    /// Apply all live controls in one operation. Rejections leave the previous
+    /// controls in effect. An uncertain result must fence the session.
+    fn update_audio(&mut self, _previous: &AudioConfig, _candidate: &AudioConfig) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported)
+    }
     /// Start using the saved preferences and report what the backend accepted.
     fn start_configured(
         &mut self,
@@ -234,6 +259,22 @@ impl<B: CaptureBackend + ?Sized> CaptureBackend for Box<B> {
 
     fn capture_capabilities(&self) -> CaptureCapabilities {
         (**self).capture_capabilities()
+    }
+
+    fn audio_capabilities(&self) -> Result<AudioCapabilities, BackendError> {
+        (**self).audio_capabilities()
+    }
+
+    fn audio_catalog(&self) -> Result<Vec<AudioEntry>, BackendError> {
+        (**self).audio_catalog()
+    }
+
+    fn resolve_audio(&self, requested: &AudioConfig, caps: &Capabilities) -> EffectiveAudio {
+        (**self).resolve_audio(requested, caps)
+    }
+
+    fn update_audio(&mut self, previous: &AudioConfig, candidate: &AudioConfig) -> Result<(), BackendError> {
+        (**self).update_audio(previous, candidate)
     }
 
     fn start_configured(

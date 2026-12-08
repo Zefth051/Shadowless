@@ -1,0 +1,124 @@
+// Original window shell (SettingsWindow.xaml:150-420): 80 px header, page area, 52 px footer, 40 px side margins.
+import { Theme } from "theme.slint";
+import { Icon, Icons, Ring } from "icons.slint";
+import { SubtleButton, AccentButton, IconButton } from "controls.slint";
+import { LanguagePopup, AboutPopup } from "popups.slint";
+
+export component ShellFrame inherits Rectangle {
+    in property <bool> settings-open;
+    in property <bool> busy;                 // Done is applying changes        // gear pressed: Cancel + Done replace the gear
+    in property <string> language: "en";
+    in property <string> version-text: "v0.0.0";
+    in property <bool> update-available;
+    callback set-language(string);
+    callback open-link(string);
+    callback check-updates();
+    callback open-overlays();
+    callback open-settings();
+    callback cancel-settings();
+    callback done();
+    callback close();
+    in property <bool> body-transparent;
+
+    // header (opaque even over the player: mpv's video margin leaves it free)
+    Rectangle {
+        y: 0px;
+        height: 80px;
+        background: Theme.desktop;
+        HorizontalLayout {
+            padding-left: 40px;
+            padding-right: 40px;
+            spacing: 0px;
+            Rectangle { width: 20px; Ring { size: 20px; thickness: 2.4px; dot-size: 5px; y: (parent.height - 20px) / 2; } }
+            Rectangle { width: 10px; }
+            Text { text: @tr("Shadowless"); font-size: 20px; font-weight: 800; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+            Rectangle { width: ov.natural-width; ov := SubtleButton { y: (parent.height - 32px) / 2; text: @tr("Capture overlays"); clicked => { root.open-overlays(); } } }
+            Rectangle { width: 12px; }
+            Rectangle {   // LanguageTriggerButton
+                width: 44px;
+                Rectangle {
+                    y: (parent.height - 32px) / 2;
+                    height: 32px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: lang.has-hover ? Theme.accent-dim : Theme.border-control;
+                    background: lang.has-hover ? Theme.chip : Theme.control;
+                    accessible-role: button;
+                    accessible-label: @tr("Language");
+                    accessible-action-default => { lang-pop.show(); }
+                    Text { text: root.language.to-uppercase(); font-size: 10.5px; font-weight: 800; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                    lang := TouchArea { clicked => { lang-pop.show(); } }
+                }
+            }
+            if !root.settings-open : Rectangle { width: 40px; IconButton { y: (parent.height - 40px) / 2; icon: Icons.gear; tip: @tr("Settings"); clicked => { root.open-settings(); } } }
+            if root.settings-open : Rectangle { width: 6px; }
+            if root.settings-open : Rectangle { width: cw.natural-width; cw := SubtleButton { y: (parent.height - 32px) / 2; text: @tr("Cancel"); clicked => { root.cancel-settings(); } } }
+            if root.settings-open : Rectangle { width: 6px; }
+            if root.settings-open : Rectangle { width: 76px; AccentButton { y: (parent.height - 32px) / 2; height: 32px; enabled: !root.busy; text: @tr("Done"); font-size: 12.5px; clicked => { root.done(); } } }
+            Rectangle { width: 12px; }
+            Rectangle {   // Esc + close
+                width: 12px + esc.preferred-width + 12px + 13px + 12px;
+                Rectangle {
+                    y: (parent.height - 40px) / 2;
+                    height: 40px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: x-ta.has-hover ? Theme.accent-dim : Theme.border-control;
+                    background: x-ta.has-hover ? Theme.chip : Theme.control;
+                    accessible-role: button;
+                    accessible-label: @tr("Close");
+                    accessible-action-default => { root.close(); }
+                    Icon { x: 12px + esc.preferred-width + 12px; y: (parent.height - 13px) / 2; d: Icons.close; size: 13px; tint: Theme.text-secondary; }
+                    x-ta := TouchArea { clicked => { root.close(); } }
+                }
+                esc := Text { x: 12px; text: "Esc"; font-family: "monospace"; font-size: 11.5px; color: Theme.text-secondary; vertical-alignment: center; height: parent.height; }
+            }
+        }
+    }
+
+    // page area: the original scales a 1000x608 panel down (Viewbox, DownOnly) inside 32/16 margins.
+    Rectangle {
+        y: 80px;
+        height: parent.height - 132px;
+        clip: true;   // scrolled pages must not run under the header/footer
+        background: root.body-transparent ? transparent : Theme.desktop;
+        @children
+    }
+
+    // footer: 1px divider, About on the right
+    Rectangle {
+        y: parent.height - 52px;
+        height: 52px;
+        background: Theme.desktop;
+        Rectangle { x: 40px; width: parent.width - 80px; height: 1px; background: Theme.divider; }
+        Rectangle {
+            x: parent.width - 40px - self.width;
+            y: 12px;
+            width: 12px + 13px + 6px + about-t.preferred-width + 12px;
+            height: 30px;
+            border-radius: 8px;
+            background: ab.has-hover ? Theme.chip : transparent;
+            accessible-role: button;
+            accessible-label: @tr("About");
+            accessible-action-default => { about-pop.show(); }
+            Icon { x: 12px; y: (parent.height - 13px) / 2; d: Icons.info; size: 13px; tint: ab.has-hover ? Theme.text : Theme.text-muted; }
+            about-t := Text { x: 12px + 13px + 6px; height: parent.height; text: @tr("About"); font-size: 11.5px; vertical-alignment: center; color: ab.has-hover ? Theme.text : Theme.text-muted; }
+            ab := TouchArea { clicked => { about-pop.show(); } }
+        }
+    }
+
+    lang-pop := LanguagePopup {
+        x: parent.width - 448px;
+        y: 74px;
+        current: root.language;
+        picked(code) => { lang-pop.close(); root.set-language(code); }
+    }
+    about-pop := AboutPopup {
+        x: parent.width - 40px - self.width;
+        y: parent.height - 52px - self.height;
+        version-text: root.version-text;
+        update-available: root.update-available;
+        open-link(url) => { root.open-link(url); }
+        check-updates() => { root.check-updates(); }
+    }
+}

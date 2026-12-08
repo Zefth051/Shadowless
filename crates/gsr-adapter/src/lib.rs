@@ -1,6 +1,8 @@
 //! Linux control and supervision for GPU Screen Recorder sessions.
 
 #[cfg(unix)]
+mod audio;
+#[cfg(unix)]
 mod backend;
 #[cfg(unix)]
 mod capture;
@@ -76,6 +78,16 @@ impl Adapter {
         output: PathBuf,
         timeout: Duration,
     ) -> Result<Self, BackendError> {
+        Self::spawn_configured(command, mode, output, timeout, None)
+    }
+
+    fn spawn_configured(
+        command: Command,
+        mode: CaptureMode,
+        output: PathBuf,
+        timeout: Duration,
+        levels: Option<&contracts::AudioLevels>,
+    ) -> Result<Self, BackendError> {
         if command.get_args().any(|arg| arg == "-ipc") {
             return Err(BackendError::Transient(
                 "The adapter supplies the GSR IPC path".into(),
@@ -89,7 +101,7 @@ impl Adapter {
         }
 
         Ok(Self {
-            recorder: Recorder::spawn(command).map_err(backend_io)?,
+            recorder: Recorder::spawn(command, levels).map_err(backend_io)?,
             mode,
             output,
             timeout,

@@ -16,6 +16,8 @@ struct Pipe {
     save_result: Option<Value>,
     fail_stop: bool,
     active_codec: Option<String>,
+    audio_extensions: bool,
+    old_windows: bool,
 }
 
 struct FakeSpawner(Arc<Mutex<Pipe>>);
@@ -67,13 +69,29 @@ impl HostProcess for FakeChild {
         pipe.requests.push((self.pid, request.clone()));
         let cmd = request["cmd"].as_str().unwrap();
         if cmd == "caps" {
+            let process_audio = !pipe.old_windows;
             return Ok(json!({"ev": "caps", "caps": {
-                "processAudio": true, "tracks": 6, "gameCapture": true,
-                "separateMic": true, "replay": true, "recording": true, "monitorCaptureMethod": "wgc"
+                "processAudio": process_audio, "tracks": 6, "gameCapture": true,
+                "processAudioAvailability": if process_audio {"Available"} else {"UnsupportedWindowsVersion"},
+                "separateMic": process_audio, "replay": true, "recording": true,
+                "monitorCaptureMethod": "wgc",
+                "audioRouting": if pipe.audio_extensions {
+                    json!({"endpoints": true, "applications": true, "catalogChanges": true,
+                        "meters": true, "liveLevels": true, "liveDevices": true})
+                } else { Value::Null },
             }}));
         }
 
         let id = request["id"].as_i64().unwrap();
+        if cmd == "audio-catalog" {
+            assert!(pipe.audio_extensions);
+            return Ok(json!({
+                "ev": cmd, "id": id, "generation": self.generation, "entries": [
+                    {"kind": "output", "id": "speaker", "label": "Speaker", "default": true},
+                    {"kind": "application", "id": "first.exe", "label": "First", "default": false}
+                ]
+            }));
+        }
         if cmd == "status" {
             let save = self.save.map(|id| {
                 let mut save = pipe
@@ -85,13 +103,14 @@ impl HostProcess for FakeChild {
             });
             return Ok(json!({
                 "ev": cmd, "id": id, "pid": self.pid, "generation": self.generation,
-                "lastRequestId": self.last_mutation, "replay": {
+                "lastRequestId": self.last_mutation, "audioCatalogRevision": 1, "replay": {
                     "state": if self.active { "active" } else { "stopped" },
                     "save": save, "audioFallback": "NoFreeSystemTrack", "codec": pipe.active_codec,
                     "audio": {"mode": "tracks", "tracks": [
                         {"number": 1, "role": "application", "executable": "first.exe"},
                         {"number": 6, "role": "microphone"}
-                    ]}
+                    ]},
+                    "audioMeters": [{"kind": "application", "id": "first.exe", "peak": 617}]
                 }
             }));
         }
@@ -113,6 +132,9 @@ impl HostProcess for FakeChild {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
             }
+            "replay-audio-update" => {
+                assert!(self.active && pipe.audio_extensions);
+            }
             "replay-stop" => {
                 self.active = false;
                 if pipe.save_result.is_none() {
@@ -133,6 +155,68 @@ impl HostProcess for FakeChild {
     }
 
     fn shutdown(&mut self) {}
+}
+
+#[test]
+fn engine_host_audio_extensions_are_capability_gated() {
+    let mut fixture = Fixture::new(false);
+    let caps = fixture.backend.audio_capabilities().unwrap();
+    assert_eq!(caps.bitrate_kbps, Some(contracts::Range { min: 64, max: 512 }));
+    assert!(!caps.endpoints && !caps.live_levels && !caps.meters);
+    assert_eq!(fixture.backend.audio_catalog(), Err(BackendError::Unsupported));
+
+    fixture.wire.lock().unwrap().old_windows = true;
+    let requested = AudioConfig {
+        explicit_routes: true,
+        plan: AudioPlan::Tracks(vec![
+            AudioTrack { number: 1.try_into().unwrap(), role: TrackRole::System },
+            AudioTrack { number: 2.try_into().unwrap(), role: TrackRole::Application(AppIdentity("game.exe".into())) },
+            AudioTrack { number: 3.try_into().unwrap(), role: TrackRole::Microphone },
+        ]),
+        codec: Some("opus".into()),
+        bitrate_kbps: Some(128),
+        ..AudioConfig::default()
+    };
+    let base = fixture.backend.capabilities();
+    let fallback = fixture.backend.resolve_audio(&requested, &base);
+    assert_eq!(fallback.config.plan, AudioPlan::Mixed);
+    assert_eq!(fallback.config.system_enabled, Some(true));
+    assert_eq!(fallback.config.mic_enabled, Some(true));
+    assert_eq!(fallback.fallback, ["UnsupportedWindowsVersion"]);
+
+    let (sink, events) = mpsc::channel();
+    fixture.backend.events(Arc::new(move |event| { let _ = sink.send(event); }));
+    {
+        let mut pipe = fixture.wire.lock().unwrap();
+        pipe.old_windows = false;
+        pipe.audio_extensions = true;
+    }
+    let caps = fixture.backend.audio_capabilities().unwrap();
+    assert!(caps.endpoints && caps.applications && caps.live_levels && caps.live_devices && caps.meters);
+    let rows = fixture.backend.audio_catalog().unwrap();
+    assert_eq!((&*rows[0].id, rows[0].is_default, &*rows[1].id), ("speaker", true, "first.exe"));
+    let effective = fixture.backend.resolve_audio(&requested, &fixture.backend.capabilities()).config;
+    let capture = CaptureConfig { audio: Some(effective.clone()), ..Default::default() };
+    let video = fixture.backend.start_configured(CaptureMode::Replay, &effective.plan, &capture)
+        .unwrap().unwrap();
+    assert_eq!(video.config.container.as_deref(), Some("mkv"));
+    let mut after = effective.clone();
+    after.output_device = Some("speaker".into());
+    after.levels.mic_mute = Some(true);
+    fixture.backend.update_audio(&effective, &after).unwrap();
+    {
+        let pipe = fixture.wire.lock().unwrap();
+        let request = |cmd: &str| &pipe.requests.iter().find(|(_, row)| row["cmd"] == cmd).unwrap().1;
+        let settings = &request("replay-start")["settings"];
+        assert_eq!(settings["audioCodec"], "opus");
+        assert_eq!(settings["audioBitrateKbps"], 128);
+        assert_eq!(settings["advancedMicrophoneTrack"], 3);
+        let update = request("replay-audio-update");
+        assert_eq!(update["generation"], 1);
+        assert_eq!(update["settings"], json!({"systemAudioDeviceId": "speaker", "microphoneMuted": true}));
+    }
+    event_matching(&events, |event| *event == Event::AudioCatalogChanged);
+    event_matching(&events, |event| matches!(event, Event::AudioMeters(rows) if rows.len() == 1 && rows[0].peak == 617));
 }
 
 impl Drop for FakeChild {

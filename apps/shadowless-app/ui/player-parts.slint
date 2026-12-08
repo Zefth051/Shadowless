@@ -1,0 +1,94 @@
+// Player/editor parts still missing from the first Slint pages (ClipEditorWindow.xaml: PlayerHelpPopup,
+// OutputSettingsPopup, SavingOverlay, speed feedback). Standalone components: pages embed them as Core support lands.
+import { Theme } from "theme.slint";
+import { Icon, Icons, Ring } from "icons.slint";
+import { SubtleButton } from "controls.slint";
+import { DarkCombo, SettingRow } from "settings-controls.slint";
+import { ToggleSwitch } from "controls.slint";
+
+// Keyboard shortcut cheat sheet (Library.Shortcut* strings).
+export component PlayerHelpPopup inherits PopupWindow {
+    width: 300px;
+    height: 12px + 6 * 44px + 12px;
+    Rectangle { background: #151a1d; border-width: 1px; border-color: Theme.border; border-radius: 12px; }
+    VerticalLayout {
+        padding: 12px;
+        for row in [
+            { k: "Space", t: @tr("Play / pause"), h: @tr("Toggle playback") },
+            { k: "← →", t: @tr("Seek"), h: @tr("Back or forward 5 seconds") },
+            { k: "↑ ↓", t: @tr("Playback speed"), h: @tr("Down slower · Up faster") },
+            { k: "Wheel", t: @tr("Volume"), h: @tr("Quieter or louder") },
+            { k: "F", t: @tr("Full screen"), h: @tr("Toggle player view") },
+            { k: "Esc", t: @tr("Close"), h: @tr("Exit full screen or close player") },
+        ] : Rectangle {
+            height: 44px;
+            Text { x: 0px; y: 5px; text: row.t; font-size: 12.5px; font-weight: 600; color: Theme.text; }
+            Text { x: 0px; y: 23px; text: row.h; font-size: 11px; color: Theme.text-secondary; }
+            Rectangle {
+                x: parent.width - self.width; y: 9px; width: key.preferred-width + 16px; height: 24px; border-radius: 6px; background: Theme.control; border-width: 1px; border-color: Theme.border-control;
+                key := Text { text: row.k; font-family: "monospace"; font-size: 11px; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+// OutputSettingsPopup: codec/resolution/bitrate used when saving, overwriting and exporting + merge audio.
+export component OutputSettingsPopup inherits PopupWindow {
+    in property <[string]> video-codecs: ["AV1", "HEVC", "H.264"];
+    in property <string> video-codec: "h264";
+    in property <string> audio-codec: "aac";
+    in property <string> resolution: "source";
+    in property <string> bitrate: "auto";
+    in property <bool> merge-audio;
+    callback changed(string, string);   // "video_codec"|"audio_codec"|"resolution"|"bitrate"|"merge_audio", value
+    callback reset();
+    width: 340px;
+    height: 20px + 24px + 4 * 48px + 52px + 20px;
+    Rectangle { background: #151a1d; border-width: 1px; border-color: Theme.border; border-radius: 12px; }
+    VerticalLayout {
+        padding: 10px;
+        HorizontalLayout {
+            height: 32px;
+            padding-left: 4px;
+            Text { text: @tr("Video settings"); font-size: 13px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+            Rectangle { width: rs.natural-width; rs := SubtleButton { text: @tr("Reset"); clicked => { root.reset(); } } }
+        }
+        SettingRow { divider: false; label: @tr("Video codec"); DarkCombo { width: 130px; labels: root.video-codecs; values: ["av1", "hevc", "h264"]; current: root.video-codec; picked(v) => { root.changed("video_codec", v); } } }
+        SettingRow { label: @tr("Audio codec"); DarkCombo { width: 130px; labels: ["AAC", "Opus"]; values: ["aac", "opus"]; current: root.audio-codec; picked(v) => { root.changed("audio_codec", v); } } }
+        SettingRow { label: @tr("Resolution"); DarkCombo { width: 130px; labels: [@tr("Same as source"), "1080p", "720p"]; values: ["source", "1080", "720"]; current: root.resolution; picked(v) => { root.changed("resolution", v); } } }
+        SettingRow { label: @tr("Bitrate"); DarkCombo { width: 130px; labels: [@tr("Auto · adaptive load"), "10 Mbps", "20 Mbps", "50 Mbps"]; values: ["auto", "10", "20", "50"]; current: root.bitrate; picked(v) => { root.changed("bitrate", v); } } }
+        Text { text: @tr("Changes apply to saving, overwriting, and exporting."); font-size: 10.5px; color: Theme.text-muted; wrap: word-wrap; }
+    }
+}
+
+// SavingOverlay: modal "Saving replay / Saving clip…" with the original spinner ring and optional percentage.
+export component SavingOverlay inherits Rectangle {
+    in property <bool> open;
+    in property <string> status: @tr("Saving clip…");
+    in property <int> progress: -1;      // 0..100, -1 = indeterminate
+    visible: open || self.opacity > 0.01;
+    opacity: open ? 1.0 : 0.0;
+    animate opacity { duration: 140ms; }
+    background: #b30b0d0f;
+    TouchArea { }
+    Rectangle {
+        width: 240px; height: 120px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        background: Theme.card; border-width: 1px; border-color: Theme.border; border-radius: 12px;
+        Rectangle { y: 22px; height: 40px; Ring { x: (parent.width - 40px) / 2; size: 40px; thickness: 3px; dot: false; spin: root.open; } }
+        Text { y: 74px; width: parent.width; text: root.progress >= 0 ? root.status + " " + root.progress + "%" : root.status; font-size: 12.5px; color: Theme.text; horizontal-alignment: center; }
+    }
+}
+
+// Transient speed feedback shown over the video while changing playback speed (SpeedFeedback).
+export component SpeedFeedback inherits Rectangle {
+    in property <string> text;
+    in property <bool> shown;
+    width: t.preferred-width + 28px;
+    height: 32px;
+    border-radius: 16px;
+    background: #cc0b0d0f;
+    opacity: shown ? 1.0 : 0.0;
+    animate opacity { duration: 160ms; }
+    t := Text { text: root.text; font-family: "monospace"; font-size: 12px; font-weight: 700; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+}

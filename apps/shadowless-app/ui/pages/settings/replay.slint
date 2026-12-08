@@ -1,0 +1,61 @@
+import { Theme } from "../../theme.slint";
+import { SettingsGroup } from "../../controls.slint";
+import { SectionHeader, SettingRow, StackedRow, ToggleRow, SegmentStrip, DarkCombo } from "../../settings-controls.slint";
+
+// REPLAY section (SettingsWindow.xaml 779-1000). Rows without a Core key yet are shown disabled (see UI_PARITY U3).
+export component ReplaySection inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <bool> replay;
+    in property <bool> indicator;
+    in property <string> indicator-pos;
+    in property <int> replay-secs;
+    in property <string> size-limit;
+    in property <bool> autostart;
+    in property <bool> presence;
+    callback stage(string, string);
+    spacing: 8px;
+    SectionHeader { text: @tr("REPLAY"); }
+    SettingsGroup {
+        VerticalLayout {
+            ToggleRow { divider: false; label: @tr("Instant Replay"); enabled: root.enabled; checked: root.replay; toggled(v) => { root.stage("replay_enabled", v ? "on" : "off"); } }
+            ToggleRow { label: @tr("Warn when a game starts"); hint: @tr("Notifies you if replay is off"); help-body: @tr("Shows one quiet notification when a game is detected while Instant Replay is disabled. It does not turn recording on automatically."); enabled: false; checked: false; }
+            ToggleRow { label: @tr("Recording indicator"); hint: @tr("Small status icon in the selected screen corner"); enabled: root.enabled; checked: root.indicator; toggled(v) => { root.stage("indicator", v ? "on" : "off"); } }
+            StackedRow {
+                label: @tr("Indicator position");
+                enabled: root.enabled && root.indicator;
+                SegmentStrip {
+                    labels: [@tr("Top left"), @tr("Top right"), @tr("Bottom left"), @tr("Bottom right")];
+                    values: ["top-left", "top-right", "bottom-left", "bottom-right"];
+                    current: root.indicator-pos;
+                    enabled: root.enabled;
+                    picked(v) => { root.stage("indicator_pos", v); }
+                }
+            }
+            StackedRow {
+                label: @tr("Buffer length");
+                enabled: root.enabled;
+                SegmentStrip {
+                    labels: [@tr("15s"), @tr("30s"), @tr("1m"), @tr("2m"), @tr("5m"), @tr("10m"), @tr("15m")];
+                    values: ["15", "30", "60", "120", "300", "600", "900"];
+                    current: "\{root.replay-secs}";
+                    picked(v) => { root.stage("replay_secs", v); }
+                }
+            }
+            SettingRow {
+                label: @tr("Buffer limit");
+                hint: @tr("Limits RAM use and duration");
+                help-body: @tr("Hard limit for compressed replay data in RAM. If this limit is reached first, the available replay will be shorter. Leave “Duration only” unless you need predictable memory use.");
+                enabled: root.enabled;
+                DarkCombo {
+                    labels: [@tr("Duration only"), @tr("250 MB"), @tr("500 MB"), @tr("1 GB"), @tr("2 GB"), @tr("5 GB"), @tr("10 GB")];
+                    values: ["0", "250", "500", "1000", "2000", "5000", "10000"];
+                    current: root.size-limit;
+                    picked(v) => { root.stage("size_limit_mb", v); }
+                }
+            }
+            ToggleRow { label: @tr("Start with Windows"); enabled: root.enabled; checked: root.autostart; toggled(v) => { root.stage("autostart", v ? "on" : "off"); } }
+            ToggleRow { label: @tr("Start Instant Clip when Shadowless opens"); enabled: false; checked: false; }
+            ToggleRow { label: @tr("Discord Rich Presence"); hint: @tr("Show the recognized game on Discord only while capturing. No elapsed timer is shared."); enabled: root.enabled; checked: root.presence; toggled(v) => { root.stage("presence", v ? "on" : "off"); } }
+        }
+    }
+}

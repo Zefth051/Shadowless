@@ -1,6 +1,6 @@
 use crate::{backend_io, Adapter, Request};
 use contracts::{
-    AudioPlan, BackendError, Capabilities, CaptureBackend, CaptureMode, Event, EventSink,
+    AudioCapabilities, AudioConfig, AudioEntry, EffectiveAudio, AudioPlan, BackendError, Capabilities, CaptureBackend, CaptureMode, Event, EventSink, TrackRole,
     CaptureCapabilities, CaptureConfig, EffectiveCapture, PermissionKind,
 };
 use std::{
@@ -12,6 +12,12 @@ use std::{
 };
 
 type CommandFactory = dyn FnMut(CaptureMode, &AudioPlan, &CaptureConfig) -> Result<Command, BackendError> + Send;
+type AudioProbe = dyn Fn(bool) -> Result<Vec<AudioEntry>, BackendError> + Send;
+
+struct AudioDiscovery {
+    catalog: Box<AudioProbe>,
+    supports_apps: Box<dyn Fn() -> contracts::AppAudioSupport + Send>,
+}
 type Reply = Sender<Result<(), BackendError>>;
 
 /// What the session worker can be asked to do: save the replay, or forward another request.
@@ -25,6 +31,7 @@ enum Job {
 pub struct GsrBackend {
     command: Box<CommandFactory>,
     capabilities: Capabilities,
+    audio_discovery: Option<AudioDiscovery>,
     capture_probe: Option<Box<dyn Fn() -> CaptureCapabilities + Send>>,
     replay_override: Option<u32>,
     output: PathBuf,
@@ -69,6 +76,19 @@ impl GsrBackend {
         backend
     }
 
+    /// Enable the bundled recorder's private PCM level control and catalog.
+    pub fn with_audio_discovery(
+        mut self,
+        probe: impl Fn(bool) -> Result<Vec<AudioEntry>, BackendError> + Send + 'static,
+        supports_apps: impl Fn() -> contracts::AppAudioSupport + Send + 'static,
+    ) -> Self {
+        self.audio_discovery = Some(AudioDiscovery {
+            catalog: Box::new(probe),
+            supports_apps: Box::new(supports_apps),
+        });
+        self
+    }
+
     fn new_inner(
         command: Box<CommandFactory>,
         capabilities: Capabilities,
@@ -80,6 +100,7 @@ impl GsrBackend {
             command,
             capabilities,
             capture_probe: None,
+            audio_discovery: None,
             replay_override: None,
             output,
             startup_timeout,
@@ -167,7 +188,12 @@ impl GsrBackend {
             ));
         }
 
-        let mut adapter = Adapter::spawn(command, mode, config.output_root.as_ref().unwrap_or(&self.output).clone(), self.command_timeout)?;
+        let live_levels = self.audio_discovery.as_ref().and(config.audio.as_ref()).map(|audio| &audio.levels);
+        let mut adapter = Adapter::spawn_configured(
+            command, mode, config.output_root.as_ref().unwrap_or(&self.output).clone(),
+            self.command_timeout, live_levels,
+        )?;
+        let levels_path = live_levels.map(|_| adapter.recorder.levels_path());
         #[cfg(test)]
         {
             adapter.test_transport = self.test_transport.clone();
@@ -196,7 +222,7 @@ impl GsrBackend {
         let worker = thread::Builder::new()
             .spawn(move || run_session(adapter, inbox, sink, effective))
             .map_err(backend_io)?;
-        self.session = Some(Session { requests, worker });
+        self.session = Some(Session { requests, worker, levels_path });
         Ok(())
     }
 }
@@ -221,6 +247,84 @@ impl CaptureBackend for GsrBackend {
 
     fn capture_capabilities(&self) -> CaptureCapabilities {
         self.capture_probe.as_ref().map(|probe| probe()).unwrap_or_default()
+    }
+
+    fn audio_capabilities(&self) -> Result<AudioCapabilities, BackendError> {
+        if let Some(discovery) = &self.audio_discovery {
+            Ok(crate::audio::capabilities(self.capabilities(), (discovery.supports_apps)()))
+        } else {
+            Ok(self.capabilities().into())
+        }
+    }
+
+    fn audio_catalog(&self) -> Result<Vec<AudioEntry>, BackendError> {
+        let discovery = self.audio_discovery.as_ref().ok_or(BackendError::Unsupported)?;
+        let apps = self.capabilities.per_app_audio && (discovery.supports_apps)() != contracts::AppAudioSupport::Unsupported;
+        (discovery.catalog)(apps)
+    }
+
+    fn resolve_audio(&self, requested: &AudioConfig, caps: &Capabilities) -> EffectiveAudio {
+        use contracts::AppAudioSupport::{Unconfirmed, Unsupported};
+        let mut requested = requested.clone();
+        let mut audio_caps = AudioCapabilities::from(caps.clone());
+        let mut skipped_apps = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        if let Some(discovery) = &self.audio_discovery {
+            let support = (discovery.supports_apps)();
+            audio_caps = crate::audio::capabilities(caps.clone(), support);
+            if let AudioPlan::Tracks(tracks) = &mut requested.plan {
+                let has_apps = tracks.iter().any(|track| matches!(track.role, TrackRole::Application(_)));
+                match (has_apps, support) {
+                    // Confirmed, or an old recorder that cannot say: capture them, report the uncertainty.
+                    (true, Unconfirmed) => notes.push("ApplicationAudioUnconfirmed".into()),
+                    // Explicitly unavailable: those tracks are skipped. Never replaced by system audio, the other tracks
+                    // keep their routing, and the stored settings are untouched.
+                    (true, Unsupported) => {
+                        for track in tracks.iter() {
+                            if let TrackRole::Application(app) = &track.role {
+                                skipped_apps.push(app.0.clone());
+                            }
+                        }
+                        tracks.retain(|track| !matches!(track.role, TrackRole::Application(_)));
+                        notes.push("ApplicationAudioUnavailable".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut effective = requested.resolve(caps, &audio_caps);
+        effective.skipped_apps = skipped_apps;
+        // Notes come first so a plan degradation unrelated to applications is still reported after them.
+        notes.append(&mut effective.fallback);
+        effective.fallback = notes;
+        if let Some(discovery) = &self.audio_discovery {
+            let (system, mic) = crate::audio::enabled_sources(&effective.config);
+            if system || mic {
+                match (discovery.catalog)(false) {
+                    Ok(catalog) => crate::audio::resolve_devices(&mut effective, &catalog),
+                    Err(_) => effective.fallback.push("DeviceCatalogUnavailable".into()),
+                }
+            }
+            let (system, mic) = crate::audio::enabled_sources(&effective.config);
+            effective.config.system_enabled = Some(system);
+            effective.config.mic_enabled = Some(mic);
+            crate::audio::resolve_isolation(&mut effective);
+            let levels = &mut effective.config.levels;
+            levels.system_gain.get_or_insert(100);
+            levels.system_mute.get_or_insert(false);
+            levels.mic_gain.get_or_insert(100);
+            levels.mic_mute.get_or_insert(false);
+            levels.mic_boost_db.get_or_insert(0);
+            effective.config.codec.get_or_insert_with(|| "opus".into());
+            effective.config.bitrate_kbps.get_or_insert(0);
+        }
+        effective
+    }
+
+    fn update_audio(&mut self, _: &AudioConfig, candidate: &AudioConfig) -> Result<(), BackendError> {
+        let session = self.session.as_ref().ok_or(BackendError::NotRunning)?;
+        let path = session.levels_path.as_deref().ok_or(BackendError::Unsupported)?;
+        crate::audio::write_levels(path, &candidate.levels).map_err(backend_io)
     }
 
     fn start_configured(
@@ -290,6 +394,7 @@ impl Drop for GsrBackend {
 }
 
 struct Session {
+    levels_path: Option<PathBuf>,
     requests: Sender<Job>,
     worker: JoinHandle<()>,
 }

@@ -1,11 +1,15 @@
-import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
-import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
+import { Slider } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Tr } from "../tr.slint";
-import { ShortcutRow, TrackRow, Clip, Action } from "../types.slint";
+import { Clip, Action } from "../types.slint";
+import { Icon, Icons, Ring } from "../icons.slint";
+import { SettingsGroup, AccentButton, ToggleSwitch, LinkText, ModeTile, AudioChip } from "../controls.slint";
 
-// Dashboard page (extracted from main.slint). Owner of this file owns its Core API; properties/callbacks below are the page contract.
-export component DashboardPage inherits VerticalLayout {
+// Dashboard (original SettingsWindow.xaml `DashboardPanel`, 1000x608, two columns of 488 px + 24 px gap).
+// Left: status card, capture-overlays card, Replay/Recording tiles, audio chips, codec/fps/disk, save button, folder.
+// Right: recent replays. The panel scales down (never up) to fit, like the original Viewbox(DownOnly).
+// Owner of this file owns its Core API; properties/callbacks below are the page contract.
+export component DashboardPage inherits Rectangle {
     in property <bool> actions-enabled;
     in property <string> caps-summary;
     in property <bool> capture-paused;
@@ -15,66 +19,206 @@ export component DashboardPage inherits VerticalLayout {
     in property <string> last-event;
     in property <bool> recording;
     in property <bool> replay;
+    in property <[Clip]> clips;
+    in property <string> clips-message;
+    in property <bool> overlays-enabled: true;
+    in property <string> codec-text: "H.264";
+    in property <string> fps-text: "60 FPS";
+    in property <string> disk-text: "—";
+    in property <float> disk-percent: 0;      // 0..100
+    in property <string> save-label: @tr("Save clip");
+    in property <string> hotkey-text;
+    in property <string> folder-text;
+    in-out property <int> system-volume: 100;
+    in-out property <int> mic-volume: 100;
+    in-out property <bool> system-muted: false;
+    in-out property <bool> mic-muted: false;
     callback action(Action);
-        alignment: start;
-        padding: 28px;
-        spacing: 16px;
+    callback set-overlays(bool);
+    callback audio-mute(string, bool);        // "system" | "microphone"
+    callback audio-volume(string, int);
+    callback open-setting(string);            // "codec" | "fps" | "folder"
+    callback open-clip(string);
+    callback delete-clip(string);
+    callback refresh-library();
+    callback open-library();
 
-        HorizontalLayout {
-            spacing: 12px;
-            Heading { text: @tr("Dashboard"); horizontal-stretch: 1; }
-            Chip { label: Tr.message(root.connection, "", ""); active: root.connected; }
+    property <float> fit: min(1.0, min((root.width - 64px) / 1000px, (root.height - 32px) / 608px));
+    property <string> vol-target: "system";
+    property <bool> can-save: root.actions-enabled && root.replay;
+    property <string> status-title: !root.connected ? Tr.message(root.connection, "", "") : root.recording ? (root.capture-paused ? @tr("Recording paused") : @tr("Recording")) : root.replay ? @tr("Instant Replay is on") : @tr("Instant Replay is off");
+    property <string> status-detail: root.error-text != "" ? root.error-text : !root.connected ? root.caps-summary : root.recording ? @tr("Recording is on") : @tr("Buffer is not recording");
+
+    panel := Rectangle {
+        width: 1000px;
+        height: 608px;
+        x: (root.width - 1000px) / 2;
+        y: (root.height - 608px) / 2;
+        transform-scale: root.fit;
+
+        // ---------------- left column ----------------
+        SettingsGroup {   // status card
+            x: 0px; y: 0px; width: 488px; height: 74px;
+            Ring { x: 14px; y: 14px; size: 46px; thickness: 3px; dot-size: 8px; track: true; spin: root.connected && (root.replay || root.recording); tint: root.error-text != "" ? Theme.error : !root.connected ? Theme.ring-idle : Theme.accent; }
+            Text { x: 74px; y: 16px; width: parent.width - 88px; text: root.status-title; font-size: 14.5px; font-weight: 700; color: Theme.text; overflow: elide; }
+            Text { x: 74px; y: 40px; width: parent.width - 88px; text: root.status-detail; font-size: 12px; color: Theme.text-secondary; overflow: elide; }
         }
 
-        Card {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    Chip {
-                        label: !root.connected ? @tr("Replay · Unknown") : root.replay ? @tr("Replay · Running") : @tr("Replay · Stopped");
-                        active: root.connected && root.replay;
-                    }
-                    Chip {
-                        label: !root.connected ? @tr("Recording · Unknown") : root.recording ? @tr("Recording · Running") : @tr("Recording · Stopped");
-                        active: root.connected && root.recording;
-                    }
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    Button {
-                        text: @tr("Start replay");
-                        primary: true;
-                        enabled: root.actions-enabled && !root.replay && !root.recording;
-                        clicked => { root.action(Action.start-replay); }
-                    }
-                    Button {
-                        text: @tr("Start recording");
-                        enabled: root.actions-enabled && !root.replay && !root.recording;
-                        clicked => { root.action(Action.start-recording); }
-                    }
-                    if root.recording : Button {
-                        text: root.capture-paused ? @tr("Resume") : @tr("Pause");
-                        enabled: root.actions-enabled;
-                        clicked => { root.action(root.capture-paused ? Action.resume : Action.pause); }
-                    }
-                    Button {
-                        text: @tr("Stop");
-                        enabled: root.actions-enabled && (root.replay || root.recording);
-                        clicked => { root.action(Action.stop); }
-                    }
-                    Button {
-                        text: @tr("Save clip");
-                        enabled: root.actions-enabled && root.replay;
-                        clicked => { root.action(Action.save-clip); }
+        SettingsGroup {   // capture overlays card
+            x: 0px; y: 86px; width: 488px; height: 74px;
+            Rectangle {
+                x: 14px; y: 14px; width: 46px; height: 46px;
+                Ring { size: 46px; thickness: 3px; dot: false; dashed: false; tint: Theme.accent; }
+                Icon { d: "M2 4h20v13H2z M8 21h8 M12 17v4"; size: 22px; tint: Theme.accent; }
+            }
+            Text { x: 74px; y: 16px; width: parent.width - 150px; text: @tr("Capture overlays"); font-size: 14.5px; font-weight: 700; color: Theme.text; overflow: elide; }
+            Text { x: 74px; y: 40px; width: parent.width - 150px; text: root.overlays-enabled ? @tr("Shown in recordings and replays") : @tr("Hidden from recordings and replays"); font-size: 12px; color: Theme.text-secondary; overflow: elide; }
+            ToggleSwitch { x: parent.width - 14px - self.width; y: (parent.height - self.height) / 2; checked: root.overlays-enabled; label: @tr("Capture overlays"); toggled(v) => { root.set-overlays(v); } }
+        }
+
+        ModeTile {   // Replay
+            x: 0px; y: 176px; width: 240px; height: 192px;
+            label: @tr("Instant Clip");
+            active: root.replay;
+            enabled: root.connected;
+            items: [@tr("Enable Instant Clip"), @tr("Disable Instant Clip"), @tr("Save replay")];
+            items-enabled: [root.actions-enabled && !root.replay && !root.recording, root.actions-enabled && root.replay, root.actions-enabled && root.replay];
+            picked(i) => {
+                if (i == 0) { root.action(Action.start-replay); }
+                else if (i == 1) { root.action(Action.stop); }
+                else { root.action(Action.save-clip); }
+            }
+        }
+        ModeTile {   // Recording
+            x: 248px; y: 176px; width: 240px; height: 192px;
+            label: @tr("Recording");
+            dashed: false;
+            active: root.recording;
+            enabled: root.connected;
+            items: [@tr("Start recording"), @tr("Pause recording"), @tr("Resume recording"), @tr("Stop recording")];
+            items-enabled: [root.actions-enabled && !root.replay && !root.recording, root.actions-enabled && root.recording && !root.capture-paused, root.actions-enabled && root.recording && root.capture-paused, root.actions-enabled && root.recording];
+            picked(i) => {
+                if (i == 0) { root.action(Action.start-recording); }
+                else if (i == 1) { root.action(Action.pause); }
+                else if (i == 2) { root.action(Action.resume); }
+                else { root.action(Action.stop); }
+            }
+        }
+
+        AudioChip {   // system / microphone
+            x: 0px; y: 382px; width: 240px;
+            icon: Icons.speaker;
+            label: @tr("System");
+            muted: root.system-muted;
+            volume-text: root.system-volume + "% ▾";
+            toggle-mute() => { root.system-muted = !root.system-muted; root.audio-mute("system", root.system-muted); }
+            open-volume() => { root.vol-target = "system"; vol-popup.show(); }
+        }
+        AudioChip {
+            x: 248px; y: 382px; width: 240px;
+            icon: Icons.mic;
+            label: @tr("Microphone");
+            muted: root.mic-muted;
+            volume-text: root.mic-volume + "% ▾";
+            toggle-mute() => { root.mic-muted = !root.mic-muted; root.audio-mute("microphone", root.mic-muted); }
+            open-volume() => { root.vol-target = "microphone"; vol-popup.show(); }
+        }
+
+        // codec · fps · disk
+        Rectangle {
+            x: 4px; y: 437px; width: 480px; height: 32px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 0px;
+                LinkText { text: root.codec-text; mono: true; clicked => { root.open-setting("codec"); } }
+                Text { text: " · "; font-family: "monospace"; font-size: 11.5px; color: #aeb8bd; }
+                LinkText { text: root.fps-text; mono: true; clicked => { root.open-setting("fps"); } }
+            }
+            Text { x: parent.width - self.width; text: root.disk-text; font-size: 12px; color: Theme.text-secondary; horizontal-alignment: right; }
+            Rectangle { y: 26px; height: 3px; border-radius: 1.5px; background: Theme.divider; }
+            Rectangle { y: 26px; height: 3px; border-radius: 1.5px; width: parent.width * clamp(root.disk-percent, 0, 100) / 100; background: Theme.accent; }
+        }
+
+        AccentButton {   // save replay
+            x: 0px; y: 480px; width: 488px; height: 46px;
+            enabled: root.actions-enabled && root.replay;
+            clicked => { root.action(Action.save-clip); }
+            Icon { x: (parent.width - 16px - 9px - st.preferred-width) / 2; y: (parent.height - 16px) / 2; d: Icons.download; size: 16px; stroke: 2px; tint: root.can-save ? Theme.on-accent : Theme.text-muted; }
+            st := Text { x: (parent.width - 16px - 9px - self.preferred-width) / 2 + 25px; height: parent.height; text: root.save-label; font-size: 13.5px; font-weight: 800; vertical-alignment: center; color: root.can-save ? Theme.on-accent : Theme.text-muted; }
+            if root.hotkey-text != "" : Rectangle {
+                x: parent.width - self.width - 14px; y: (parent.height - self.height) / 2;
+                width: hk.preferred-width + 14px; height: 22px; border-radius: 6px; background: #00000029;
+                hk := Text { text: root.hotkey-text; font-family: "monospace"; font-size: 10px; color: root.can-save ? Theme.on-accent : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+
+        // output folder
+        Rectangle {
+            x: 2px; y: 546px; width: 484px; height: 18px;
+            Icon { d: Icons.folder; size: 12px; tint: Theme.text-muted; y: 3px; }
+            Rectangle { x: 18px; width: parent.width - 18px; LinkText { text: root.folder-text; mono: true; font-size: 12px; width: min(self.preferred-width, parent.width); clicked => { root.open-setting("folder"); } } }
+        }
+
+        // ---------------- right column: recent replays ----------------
+        SettingsGroup {
+            x: 512px; y: 0px; width: 488px; height: 608px;
+            Text { x: 22px; y: 20px; text: @tr("Recent replays"); font-size: 12.5px; font-weight: 700; color: Theme.text-secondary; }
+            LinkText { x: parent.width - 20px - 28px - 12px - self.width; y: 22px; text: @tr("All clips"); font-size: 11.5px; clicked => { root.open-library(); } }
+            Rectangle {
+                x: parent.width - 20px - self.width; y: 14px; width: 28px; height: 28px; border-radius: 8px;
+                background: rf.has-hover ? Theme.chip : transparent;
+                accessible-role: button;
+                accessible-label: @tr("Refresh replays");
+                accessible-action-default => { root.refresh-library(); }
+                Icon { d: Icons.refresh; size: 15px; tint: rf.has-hover ? Theme.accent : Theme.text-secondary; }
+                rf := TouchArea { clicked => { root.refresh-library(); } }
+            }
+            if root.clips.length == 0 : Text {
+                x: 20px; width: parent.width - 40px; y: 0px; height: parent.height;
+                text: root.clips-message != "" ? root.clips-message : @tr("No clips found");
+                font-size: 12px; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+            }
+            if root.clips.length > 0 : Flickable {
+                x: 20px; y: 48px; width: parent.width - 40px; height: parent.height - 68px;
+                content-height: root.clips.length * 82px;
+                for clip[i] in root.clips : Rectangle {
+                    y: i * 82px; width: parent.width - 6px; height: 74px;
+                    background: Theme.card; border-width: 1px; border-color: card-ta.has-hover ? Theme.accent-dim : Theme.divider; border-radius: 10px; clip: true;
+                    Rectangle { width: 112px; background: Theme.control; Icon { d: Icons.play; size: 22px; stroke: 1.4px; tint: Theme.text-muted; } }
+                    Text { x: 123px; y: 18px; width: parent.width - 123px - 56px; text: clip.name; font-size: 13px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    Text { x: 123px; y: 42px; width: parent.width - 123px - 56px; text: clip.size + " · " + clip.modified; font-size: 11.5px; color: Theme.text-secondary; overflow: elide; }
+                    card-ta := TouchArea { clicked => { root.open-clip(clip.name); } }
+                    Rectangle {
+                        x: parent.width - 44px; y: 19px; width: 36px; height: 36px; border-radius: 9px;
+                        background: del.has-hover ? Theme.chip : transparent;
+                        visible: card-ta.has-hover || del.has-hover;
+                        accessible-role: button;
+                        accessible-label: @tr("Delete");
+                        accessible-action-default => { root.delete-clip(clip.name); }
+                        Icon { d: Icons.trash; size: 15px; tint: del.has-hover ? Theme.error : Theme.text-secondary; }
+                        del := TouchArea { enabled: root.actions-enabled; clicked => { root.delete-clip(clip.name); } }
                     }
                 }
             }
         }
-        if root.error-text != "" : Detail { text: root.error-text; color: Theme.error; }
-        Detail { text: @tr("Last event · {}", root.last-event); }
-        Detail { text: root.caps-summary; }
+
+        vol-popup := PopupWindow {
+            x: 0px; y: 424px; width: 280px; height: 96px;
+            Rectangle { background: Theme.card; border-width: 1px; border-color: Theme.divider; border-radius: 10px; }
+            Text { x: 16px; y: 14px; text: root.vol-target == "system" ? @tr("System") : @tr("Microphone"); font-size: 13px; font-weight: 600; color: Theme.text; }
+            Text { x: parent.width - 16px - self.width; y: 14px; text: (root.vol-target == "system" ? root.system-volume : root.mic-volume) + "%"; font-family: "monospace"; font-size: 12px; color: Theme.accent; }
+            Slider {
+                x: 16px; y: 48px; width: parent.width - 32px;
+                minimum: 0; maximum: 100;
+                value: root.vol-target == "system" ? root.system-volume : root.mic-volume;
+                changed(v) => {
+                    // fires on programmatic changes too: only report real differences
+                    if (Math.round(v) != (root.vol-target == "system" ? root.system-volume : root.mic-volume)) {
+                        if (root.vol-target == "system") { root.system-volume = Math.round(v); } else { root.mic-volume = Math.round(v); }
+                        root.audio-volume(root.vol-target, Math.round(v));
+                    }
+                }
+            }
+        }
+    }
 }

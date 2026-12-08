@@ -17,14 +17,15 @@ export global Theme {
     out property <color> text-value: #d7dedd;     // ColorTextValue
     out property <color> text-secondary: #8b969d; // ColorTextSecondary
     out property <color> text-muted: #5d6870;     // ColorTextMuted
-    // accent (default violet; the user accent replaces these at runtime later)
-    out property <color> accent: #b69af7;         // ColorAccent
-    out property <color> accent-hover: #c8b2fa;   // ColorAccentHover
-    out property <color> accent-dim: #785ac6;     // ColorAccentDim
-    out property <color> on-accent: #160f2b;      // ColorOnAccent
-    out property <color> accent-subtle: #b69af724;     // ColorAccentSubtle
-    out property <color> accent-chip-bg: #b69af712;    // ColorAccentChipBg
-    out property <color> accent-chip-border: #b69af740;// ColorAccentChipBorder
+    // accent: the original ThemeManager palettes (mint/blue/violet/rose/amber); `accent-name` is switched at runtime (Appearance page)
+    in-out property <string> accent-name: "violet";
+    out property <color> accent: accent-name == "mint" ? #63e0bd : accent-name == "blue" ? #64b5f6 : accent-name == "rose" ? #ff6666 : accent-name == "amber" ? #f5b94c : #b69af7;                 // ColorAccent
+    out property <color> accent-hover: accent-name == "mint" ? #7de8cb : accent-name == "blue" ? #82c4fa : accent-name == "rose" ? #ff8585 : accent-name == "amber" ? #f8c96e : #c8b2fa;     // ColorAccentHover
+    out property <color> accent-dim: accent-name == "mint" ? #2ea184 : accent-name == "blue" ? #357ebd : accent-name == "rose" ? #c54242 : accent-name == "amber" ? #b97d1e : #785ac6;       // ColorAccentDim
+    out property <color> on-accent: accent-name == "mint" ? #0b201a : accent-name == "blue" ? #081a28 : accent-name == "rose" ? #270b0b : accent-name == "amber" ? #251702 : #160f2b;       // ColorOnAccent
+    out property <color> accent-subtle: accent.with-alpha(0.141);      // ColorAccentSubtle  (#24)
+    out property <color> accent-chip-bg: accent.with-alpha(0.071);     // ColorAccentChipBg  (#12)
+    out property <color> accent-chip-border: accent.with-alpha(0.251); // ColorAccentChipBorder (#40)
     // state
     out property <color> error: #e0a163;          // ColorError (the original uses amber for errors)
     out property <color> toggle-off: #2a3136;     // ColorToggleOffTrack

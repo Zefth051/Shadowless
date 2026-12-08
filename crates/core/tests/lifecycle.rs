@@ -159,6 +159,8 @@ mod fake_gsr;
 
 const FAKE_GSR_SCRIPT: &str = r#"#!/bin/sh
 set -eu
+# Core now asks the recorder whether it can capture per-application audio (`--info`) instead of assuming it.
+if [ "${1:-}" = "--info" ]; then printf 'section=system_info\nsupports_app_audio|yes\n'; exit 0; fi
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -ipc) export SHADOWLESS_FAKE_GSR_SOCKET="$2" ;;
@@ -168,7 +170,7 @@ while [ "$#" -gt 0 ]; do
         -restore-portal-session) [ "$2" = yes ]; restore="$2" ;;
         -r) [ "$2" = 17 ]; replay="$2" ;;
         -a) [ "$2" = "name:Track 1|app:Firefox" ]; audio="$2" ;;
-        -f|-k|-c|-restart-replay-on-save|-fallback-cpu-encoding) ;;
+        -f|-k|-c|-ac|-ab|-restart-replay-on-save|-fallback-cpu-encoding) ;;
         *) exit 1 ;;
     esac
     shift 2

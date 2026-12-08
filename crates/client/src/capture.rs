@@ -169,19 +169,7 @@ impl Client {
             }
             write!(command, " {key}={}", escape_setting(value)).expect("writing to String");
         }
-        let reply = self.request(&command)?;
-        if reply.starts_with("err apply ") {
-            let value: Value = serde_json::from_str(&reply["err apply ".len()..])?;
-            let error = decode(|| {
-                Some(ApplyError {
-                    code: string(&value["code"])?,
-                    key: string(&value["key"])?,
-                    message: string(&value["message"])?,
-                })
-            })?;
-            return Err(io::Error::other(error));
-        }
-        expect_ok(reply)
+        apply_reply(self.request(&command)?, "err apply ")
     }
 
     pub fn effective_capture(&mut self) -> io::Result<Option<EffectiveCapture>> {
@@ -213,36 +201,50 @@ impl Client {
     }
 }
 
-fn reply_json(reply: &str, prefix: &str) -> io::Result<Value> {
+pub(super) fn apply_reply(reply: String, prefix: &str) -> io::Result<()> {
+    if let Some(body) = reply.strip_prefix(prefix) {
+        let value: Value = serde_json::from_str(body)
+            .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+        let error = decode(|| Some(ApplyError {
+            code: string(&value["code"])?,
+            key: string(&value["key"])?,
+            message: string(&value["message"])?,
+        }))?;
+        return Err(io::Error::other(error));
+    }
+    expect_ok(reply)
+}
+
+pub(super) fn reply_json(reply: &str, prefix: &str) -> io::Result<Value> {
     check_error(reply)?;
     let text = decode(|| reply.strip_prefix(prefix))?;
     serde_json::from_str(text).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
 }
 
-fn decode<T>(parse: impl FnOnce() -> Option<T>) -> io::Result<T> {
-    parse().ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core capture reply"))
+pub(super) fn decode<T>(parse: impl FnOnce() -> Option<T>) -> io::Result<T> {
+    parse().ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core configuration reply"))
 }
 
-fn string(value: &Value) -> Option<String> {
+pub(super) fn string(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
-fn u32_value(value: &Value) -> Option<u32> {
+pub(super) fn u32_value(value: &Value) -> Option<u32> {
     u32::try_from(value.as_u64()?).ok()
 }
 
-fn range(value: &Value) -> Option<[u32; 2]> {
+pub(super) fn range(value: &Value) -> Option<[u32; 2]> {
     let [min, max] = value.as_array()?.as_slice() else {
         return None;
     };
     Some([u32_value(min)?, u32_value(max)?])
 }
 
-fn array<T>(value: &Value, parse: impl FnMut(&Value) -> Option<T>) -> Option<Vec<T>> {
+pub(super) fn array<T>(value: &Value, parse: impl FnMut(&Value) -> Option<T>) -> Option<Vec<T>> {
     value.as_array()?.iter().map(parse).collect()
 }
 
-fn optional<T>(value: &Value, parse: impl FnOnce(&Value) -> Option<T>) -> Option<Option<T>> {
+pub(super) fn optional<T>(value: &Value, parse: impl FnOnce(&Value) -> Option<T>) -> Option<Option<T>> {
     if value.is_null() {
         Some(None)
     } else {

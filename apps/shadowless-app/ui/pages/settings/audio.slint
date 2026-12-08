@@ -1,0 +1,76 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { SettingsGroup } from "../../controls.slint";
+import { SectionHeader, SettingRow, StackedRow, ToggleRow, SegmentStrip, DarkCombo } from "../../settings-controls.slint";
+
+// AUDIO section (SettingsWindow.xaml 1262-1431). Device and application-track choices go through `stage-audio`.
+// Boost, track mode, codec and live gain wait for the m9aud Core API (UI_PARITY U6).
+export component AudioSection inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <bool> mic;
+    in property <bool> isolate;
+    in property <[string]> output-labels;
+    in property <[string]> input-labels;
+    in property <string> output-current;
+    in property <string> input-current;
+    in property <string> app-text;
+    in property <string> app-hint;
+    callback stage(string, string);
+    callback stage-audio(string, string);
+    spacing: 8px;
+    SectionHeader { text: @tr("AUDIO"); }
+    SettingsGroup {
+        VerticalLayout {
+            SettingRow {
+                divider: false;
+                label: @tr("System audio");
+                hint: @tr("Changes apply live");
+                enabled: root.enabled;
+                DarkCombo { labels: root.output-labels; values: root.output-labels; current: root.output-current; menu-width: 260px; picked(v) => { root.stage-audio("output", v); } }
+            }
+            ToggleRow { label: @tr("Microphone"); enabled: root.enabled; checked: root.mic; toggled(v) => { root.stage("mic", v ? "on" : "off"); } }
+            SettingRow {
+                label: @tr("MICROPHONE DEVICE");
+                enabled: root.enabled && root.mic;
+                DarkCombo { labels: root.input-labels; values: root.input-labels; current: root.input-current; menu-width: 260px; picked(v) => { root.stage-audio("input", v); } }
+            }
+            SettingRow {
+                label: @tr("Boost");
+                hint: @tr("Excessive boost may clip microphone audio");
+                help-body: @tr("Raises microphone gain before encoding. Use it when 100% volume is still quiet. Too much boost also raises noise and can make loud speech distort.");
+                enabled: false;
+                DarkCombo { labels: ["100%"]; values: ["100"]; current: "100"; enabled: false; }
+            }
+            StackedRow {
+                label: @tr("Audio tracks");
+                help-body: @tr("Mixed audio is easiest to share. Separate mode records system audio, the detected game, and microphone on independent tracks. It captures audio across output devices. Game audio is excluded from the system track; without a detected game, the game track is silent.");
+                enabled: false;
+                SegmentStrip { labels: [@tr("One mixed track"), @tr("Separate tracks")]; values: ["mixed", "separate"]; current: "mixed"; enabled: false; }
+            }
+            StackedRow {
+                label: @tr("Application audio");
+                help-body: @tr("Choose which apps Shadowless records and assign each one to a track. Unchecked apps are excluded. Available track count depends on the selected audio codec.");
+                enabled: root.enabled;
+                LineEdit {
+                    placeholder-text: @tr("e.g. Game+Chat, Music");
+                    text: root.app-text;
+                    accepted(v) => { root.stage-audio("app", v); }
+                }
+                if root.app-hint != "" : Text { text: root.app-hint; font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }
+            }
+            ToggleRow {
+                label: @tr("System + selected apps");
+                help-body: @tr("System records all audio except the selected applications, on the first unused track (1–6).");
+                enabled: root.enabled;
+                checked: root.isolate;
+                toggled(v) => { root.stage("isolate_apps", v ? "on" : "off"); }
+            }
+            SettingRow {
+                label: @tr("Audio codec");
+                help-body: @tr("AAC saves as MP4 and works with almost every player and editor. Opus is efficient and sounds good at lower bitrates, but uses MKV and may need a modern editor.");
+                enabled: false;
+                DarkCombo { labels: ["AAC", "Opus"]; values: ["aac", "opus"]; current: "opus"; enabled: false; }
+            }
+        }
+    }
+}

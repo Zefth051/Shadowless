@@ -1,5 +1,6 @@
 //! Blocking local IPC client for Shadowless Core.
 
+mod audio;
 mod capture;
 mod event;
 #[cfg(unix)]
@@ -9,6 +10,10 @@ mod transport;
 #[path = "windows.rs"]
 mod transport;
 
+pub use audio::{
+    AudioCapabilities, AudioCatalogEntry, AudioCatalogPage, AudioEntryKind, AudioEvent, AudioMeter,
+    AudioPlan, AudioState, AudioTrack, AudioTrackSource, EffectiveAudio,
+};
 pub use capture::{ApplyError, CaptureCapabilities, CaptureCatalogEntry, CaptureCatalogPage, CaptureStorage, EffectiveCapture};
 pub use event::CoreEvent;
 pub use shadowless_media::{ClipInfo, StreamInfo, StreamKind};
@@ -144,6 +149,7 @@ enum Feed {
     Control,
     Subscribed,
     CaptureSubscribed,
+    AudioSubscribed,
     Overlay,
 }
 
@@ -241,6 +247,7 @@ impl Client {
             self.feed = match line {
                 "subscribe" => Feed::Subscribed,
                 "subscribe capture" => Feed::CaptureSubscribed,
+                "subscribe audio" => Feed::AudioSubscribed,
                 _ => self.feed,
             };
         }

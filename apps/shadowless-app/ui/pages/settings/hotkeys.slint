@@ -1,0 +1,37 @@
+import { Theme } from "../../theme.slint";
+import { KeyCapture } from "../../widgets.slint";
+import { SettingsGroup } from "../../controls.slint";
+import { SectionHeader, SettingRow } from "../../settings-controls.slint";
+import { ShortcutRow } from "../../types.slint";
+
+// HOTKEYS section (SettingsWindow.xaml 1535-). Edits are staged like every other field: "Press “Done” to apply changes."
+export component HotkeysSection inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <[ShortcutRow]> rows;
+    in property <string> backend;
+    in property <string> note;
+    in property <string> counters;
+    callback capture(string, string, bool, bool, bool, bool);
+    callback stage(string, string);
+    spacing: 8px;
+    SectionHeader { text: @tr("HOTKEYS"); }
+    SettingsGroup {
+        VerticalLayout {
+            for row[i] in root.rows : SettingRow {
+                divider: i > 0;
+                enabled: root.enabled;
+                label: row.id == "toggle-overlay" ? @tr("Toggle overlay") : row.id == "save-replay" ? @tr("Save replay") : row.id == "toggle-capture" ? @tr("Enable / disable") : @tr("Pause/resume recording");
+                hint: row.state == "active" ? @tr("Active") : row.state == "conflict" ? @tr("Hotkey already in use") : row.state == "unassigned" ? @tr("Not assigned by the desktop") : row.state == "pending" ? @tr("Press “Done” to apply changes.") : "";
+                KeyCapture {
+                    width: 170px;
+                    value: row.trigger;
+                    hint: @tr("Press keys…");
+                    enabled: root.enabled;
+                    captured(text, ctrl, alt, shift, meta) => { root.capture(row.id, text, ctrl, alt, shift, meta); }
+                    reset => { root.stage("shortcut_" + (row.id == "toggle-overlay" ? "overlay" : row.id == "save-replay" ? "save" : row.id == "toggle-capture" ? "capture" : "pause"), "default"); }
+                }
+            }
+        }
+    }
+    if root.backend == "none" : Text { text: @tr("Global shortcuts unavailable. Bind the Core command in your compositor instead.") + " " + root.note; font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }
+}

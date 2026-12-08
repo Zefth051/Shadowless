@@ -171,8 +171,10 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
                         let size = ui.window().size();
                         if last_size.get() != (size.width, size.height) {
                             last_size.set((size.width, size.height));
-                            m.set_str("video-margin-ratio-left", &format!("{}", 200.0 / size.width as f64));
-                            m.set_str("video-margin-ratio-bottom", &format!("{}", 190.0 / size.height as f64));
+                            // Shell geometry: 80 px header + 44 px player header on top, 190 px transport + 52 px footer below; no sidebar.
+                            m.set_str("video-margin-ratio-left", "0");
+                            m.set_str("video-margin-ratio-top", &format!("{}", (80.0 + 44.0) / size.height as f64));
+                            m.set_str("video-margin-ratio-bottom", &format!("{}", (190.0 + 52.0) / size.height as f64));
                         }
                         gl.with_mpv_state(|cur_fb, _vp| {
                             let mut fbo = mpv_opengl_fbo { fbo: cur_fb, w: size.width as c_int, h: size.height as c_int, internal_format: 0 };
@@ -223,6 +225,40 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
     { let (mpv, w) = (mpv.clone(), ui.as_weak()); ui.on_toggle_pause(move || unsafe { let m = mpv.borrow(); m.pause(!m.is_paused()); if let Some(u) = w.upgrade() { u.set_paused(m.is_paused()); } }); }
     { let mpv = mpv.clone(); ui.on_seek(move |f| unsafe { let m = mpv.borrow(); let d = m.dbl("duration"); m.cmd(&["seek", &format!("{}", f as f64 * d), "absolute"]); }); }
     { let (mpv, w) = (mpv.clone(), ui.as_weak()); ui.on_leave_player(move || unsafe { let mut m = mpv.borrow_mut(); m.cmd(&["stop"]); m.pending = None; m.release = true; m.file.clear(); m.tracks_loaded = false; if let Some(u) = w.upgrade() { u.window().request_redraw(); } }); }
+    // Playback speed: the original editor's steps, 1x by default. The button cycles faster and wraps to the slowest.
+    {
+        const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+        let (mpv, w) = (mpv.clone(), ui.as_weak());
+        let index = Rc::new(Cell::new(3usize));
+        let hide = Rc::new(slint::Timer::default());
+        ui.on_change_speed(move |dir| unsafe {
+            let Some(u) = w.upgrade() else { return };
+            let next = (index.get() as i32 + dir).rem_euclid(SPEEDS.len() as i32) as usize;
+            index.set(next);
+            let text = format!("{}x", SPEEDS[next]);
+            mpv.borrow().set_str("speed", &format!("{}", SPEEDS[next]));
+            u.set_speed_text(text.into());
+            u.set_speed_shown(true);
+            let w = w.clone();
+            hide.start(slint::TimerMode::SingleShot, Duration::from_millis(1250), move || { if let Some(u) = w.upgrade() { u.set_speed_shown(false); } });
+        });
+    }
+    // Previous/next replay follow the library order shown on the dashboard.
+    {
+        let step = |w: &slint::Weak<MainWindow>, delta: i32| {
+            let Some(u) = w.upgrade() else { return };
+            let clips = u.get_clips();
+            let names: Vec<String> = clips.iter().map(|c| c.name.to_string()).collect();
+            let Some(at) = names.iter().position(|n| *n == u.get_current_name().as_str()) else { return };
+            let Some(name) = usize::try_from(at as i32 + delta).ok().and_then(|i| names.get(i)) else { return };
+            u.set_current_name(name.as_str().into());
+            u.invoke_open_clip(name.as_str().into());
+        };
+        let w = ui.as_weak();
+        ui.on_previous_replay(move || step(&w, -1));
+        let w = ui.as_weak();
+        ui.on_next_replay(move || step(&w, 1));
+    }
     // Volume, mute and per-track selection (several tracks play together).
     {
         let (mpv, w) = (mpv.clone(), ui.as_weak());
@@ -243,6 +279,12 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
     let tick = slint::Timer::default();
     { let (mpv, w) = (mpv, ui.as_weak()); tick.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || if let Some(u) = w.upgrade() { if u.get_page() == "player" { unsafe {
         let mut m = mpv.borrow_mut();
+        {
+            let names: Vec<String> = u.get_clips().iter().map(|c| c.name.to_string()).collect();
+            let at = names.iter().position(|n| *n == u.get_current_name().as_str());
+            u.set_has_previous(at.is_some_and(|i| i > 0));
+            u.set_has_next(at.is_some_and(|i| i + 1 < names.len()));
+        }
         u.set_position(m.dbl("time-pos") as f32); u.set_duration(m.dbl("duration") as f32); u.set_paused(m.is_paused());
         let titles_ready = m.titles.lock().map(|t| t.is_some()).unwrap_or(true) || m.opened.elapsed() > Duration::from_secs(3);
         if !m.file.is_empty() && !m.tracks_loaded && m.dbl("duration") > 0.0 && titles_ready {

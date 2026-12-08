@@ -1,0 +1,267 @@
+// Controls ported from the original WPF styles (Theme.xaml / SettingsWindow.xaml). Names follow the WPF style keys.
+import { Theme } from "theme.slint";
+import { Icon, Icons, Ring } from "icons.slint";
+
+export component SettingsGroup inherits Rectangle {   // style SettingsGroup: surface, 1px divider, radius 12
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.divider;
+    border-radius: 12px;
+}
+
+export component AccentButton inherits Rectangle {    // style AccentButton: radius 11, ExtraBold
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <length> font-size: 14px;
+    callback clicked();
+    min-height: 32px;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.accent : transparent;
+    background: !enabled ? Theme.border : ta.has-hover ? Theme.accent-hover : Theme.accent;
+    opacity: ta.pressed && enabled ? 0.78 : 1.0;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { fs.focus(); root.clicked(); } }
+    @children
+    if root.text != "" : Text {
+        text: root.text;
+        color: root.enabled ? Theme.on-accent : Theme.text-muted;
+        font-size: root.font-size;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component SubtleButton inherits Rectangle {    // style SubtleButton: control surface, 1px control border
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <length> font-size: 11.5px;
+    callback clicked();
+    out property <length> natural-width: label.preferred-width + 24px;
+    height: 32px;
+    width: natural-width;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: fs.has-focus || ta.has-hover ? Theme.accent-dim : Theme.border-control;
+    background: ta.has-hover ? Theme.chip : Theme.control;
+    opacity: !enabled ? 0.4 : ta.pressed ? 0.78 : 1.0;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { fs.focus(); root.clicked(); } }
+    label := Text {
+        text: root.text;
+        color: ta.has-hover ? Theme.text : Theme.text-secondary;
+        font-size: root.font-size;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component IconButton inherits Rectangle {      // style IconButton (gear)
+    in property <string> icon;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    border-radius: 9px;
+    background: ta.has-hover ? Theme.chip : transparent;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    Icon { d: root.icon; size: 15px; tint: ta.has-hover ? Theme.text : Theme.text-secondary; }
+}
+
+export component ToggleSwitch inherits Rectangle {    // style ToggleSwitch: toggle-off track, accent when on, round knob
+    in property <bool> checked;   // controlled: the owner applies `toggled` (settings stage it first)
+    in property <string> label;
+    callback toggled(bool);
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: checked ? Theme.accent : Theme.toggle-off;
+    animate background { duration: 140ms; }
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        y: 3px;
+        x: root.checked ? parent.width - 21px : 3px;
+        background: Theme.toggle-knob;
+        animate x { duration: 140ms; easing: ease-out; }
+    }
+    TouchArea { clicked => { root.toggled(!root.checked); } }
+}
+
+// Dashboard link (style DashboardLinkButton): quiet text that turns accent on hover.
+export component LinkText inherits Rectangle {
+    in property <string> text;
+    in property <bool> mono;
+    in property <length> font-size: 11.5px;
+    callback clicked();
+    width: t.preferred-width;
+    height: t.preferred-height;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea { clicked => { root.clicked(); } }
+    t := Text {
+        text: root.text;
+        font-family: root.mono ? "monospace" : "";
+        font-size: root.font-size;
+        color: ta.has-hover ? Theme.accent : #aeb8bd;
+        overflow: elide;
+    }
+}
+
+// Overlay mode tile (style OverlayModeTile): 64 px ring + 18 px dot, 16 px semibold label, chevron; opens its menu on click.
+export component ModeTile inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> dashed: true;
+    in property <bool> enabled: true;
+    in property <[string]> items;
+    in property <[bool]> items-enabled;
+    callback picked(int);
+    border-radius: 12px;
+    border-width: active || fs.has-focus ? 2px : 1px;
+    border-color: active || fs.has-focus ? Theme.accent : Theme.divider;
+    background: active ? Theme.accent-chip-bg : ta.has-hover ? Theme.chip : Theme.card;
+    opacity: !enabled ? 0.4 : ta.pressed ? 0.75 : 1.0;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { menu.show(); }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { menu.show(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { fs.focus(); menu.show(); } }
+    Icon { d: Icons.chevron; x: parent.width - 28px; y: 16px; size: 10px; stroke: 2px; tint: root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary); }
+    VerticalLayout {
+        alignment: center;
+        spacing: 20px;
+        Rectangle {
+            height: 64px;
+            Ring {
+                x: (parent.width - 64px) / 2;
+                size: 64px;
+                thickness: 4px;
+                dot-size: 18px;
+                dashed: root.dashed;
+                tint: root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 16px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            color: root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary);
+        }
+    }
+    menu := PopupWindow {
+        x: 12px;
+        y: parent.height - 12px;
+        width: 220px;
+        height: root.items.length * 34px + 12px;
+        Rectangle { background: #151a1d; border-width: 1px; border-color: Theme.border; border-radius: 12px; }
+        VerticalLayout {
+            padding: 6px;
+            for item[i] in root.items : Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: mi.has-hover && root.items-enabled[i] ? Theme.chip : transparent;
+                opacity: root.items-enabled[i] ? 1.0 : 0.4;
+                Text { x: 12px; width: parent.width - 24px; height: parent.height; vertical-alignment: center; overflow: elide; text: item; color: Theme.text; font-size: 12.5px; }
+                mi := TouchArea { enabled: root.items-enabled[i]; clicked => { root.picked(i); } }
+            }
+        }
+    }
+}
+
+// Audio source chip (styles AudioMuteButton + AudioVolumeButton inside a SettingsGroup-like surface).
+export component AudioChip inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> volume-text: "100% ▾";
+    in property <bool> muted;
+    in property <bool> enabled: true;
+    callback toggle-mute();
+    callback open-volume();
+    height: 42px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.divider;
+    border-radius: 10px;
+    opacity: enabled ? 1.0 : 0.4;
+    HorizontalLayout {
+        Rectangle {
+            width: 42px;
+            Rectangle {
+                width: 100%;
+                height: 40px;
+                border-radius: 9px;
+                background: !root.muted ? Theme.accent-chip-bg : (mute.has-hover ? Theme.chip : transparent);
+                Icon { d: root.icon; size: 18px; tint: !root.muted ? Theme.accent : Theme.text-muted; }
+                if root.muted : Path {
+                    commands: "M 1 1 L 17 17";
+                    x: (parent.width - 18px) / 2;
+                    y: (parent.height - 18px) / 2;
+                    width: 18px;
+                    height: 18px;
+                    viewbox-width: 18;
+                    viewbox-height: 18;
+                    stroke: Theme.text-secondary;
+                    stroke-width: 2px;
+                }
+            }
+            accessible-role: button;
+            accessible-label: root.label;
+            mute := TouchArea { enabled: root.enabled; clicked => { root.toggle-mute(); } }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            Rectangle { y: 1px; height: 40px; border-radius: 9px; background: vol.has-hover ? Theme.chip : transparent; }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 6px;
+                Text { text: root.label; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Text { text: root.volume-text; font-family: "monospace"; font-size: 11px; color: Theme.text-secondary; vertical-alignment: center; }
+            }
+            vol := TouchArea { enabled: root.enabled; clicked => { root.open-volume(); } }
+        }
+    }
+}

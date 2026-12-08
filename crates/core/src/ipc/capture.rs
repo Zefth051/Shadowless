@@ -149,6 +149,10 @@ impl Core {
     }
 
     pub(super) fn persist_settings(&self, settings: &Settings) -> io::Result<()> {
+        self.stage_settings(settings)?.map_or(Ok(()), crate::settings::StagedSettings::commit)
+    }
+
+    pub(super) fn stage_settings(&self, settings: &Settings) -> io::Result<Option<crate::settings::StagedSettings>> {
         // Keep the legacy settings reply usable even after several encoded paths are persisted.
         if "settings ".len() + settings.line().len() >= LINE_LIMIT {
             return Err(io::Error::new(
@@ -156,10 +160,7 @@ impl Core {
                 "settings exceed the protocol line limit",
             ));
         }
-        if let Some(path) = &self.settings_path {
-            settings.save(path)?;
-        }
-        Ok(())
+        self.settings_path.as_deref().map(|path| settings.stage(path)).transpose()
     }
 
     pub(super) fn start_capture(&mut self, mode: CaptureMode) -> Result<(), BackendError> {
@@ -169,8 +170,10 @@ impl Core {
         if config.output_root.as_ref() != self.clips_dir.as_ref() {
             config.output_root = None;
         }
-        self.supervisor
-            .start_configured(mode, self.audio.clone(), config)
+        let audio = self.settings.requested_audio(&self.audio);
+        let plan = audio.plan.clone();
+        config.audio = Some(audio);
+        self.supervisor.start_configured(mode, plan, config)
     }
 
     pub(super) fn stop_capture(&mut self) -> Result<(), BackendError> {

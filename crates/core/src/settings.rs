@@ -3,6 +3,9 @@ use contracts::{AppIdentity, AudioPlan, AudioTrack, CaptureConfig, Resolution, T
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod audio;
+pub(crate) use audio::AUDIO_KEYS;
+
 /// Only values the user (or a stored file) set explicitly are `Some`: an unset value never
 /// overrides what Core was launched with.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -34,6 +37,7 @@ pub struct Settings {
     pub apps: Vec<Vec<String>>,
     /// With exactly one app track, the system track excludes that app (no duplicated audio). Applies at launch.
     pub isolate_apps: Option<bool>,
+    pub audio: audio::AudioPreferences,
     /// File each saved clip into a subfolder named after the focused known game (off by default).
     pub game_folders: Option<bool>,
     /// Stored triggers in `shortcuts::IDS` order; `None` = default.
@@ -126,8 +130,14 @@ impl Settings {
                 }
                 self.shortcuts[slot] = trigger;
             }
-            "output_device" => self.output_device = device(value)?,
-            "input_device" => self.input_device = device(value)?,
+            "output_device" => {
+                self.output_device = device(value)?;
+                self.audio.output_default = self.output_device.is_none();
+            }
+            "input_device" => {
+                self.input_device = device(value)?;
+                self.audio.input_default = self.input_device.is_none();
+            }
             "app_audio" => self.apps = apps(value)?,
             "isolate_apps" => self.isolate_apps = Some(parse_flag(value)?),
             "game_folders" => self.game_folders = Some(parse_flag(value)?),
@@ -168,13 +178,18 @@ impl Settings {
                     value.parse::<u32>().ok().filter(|v| (24..=240).contains(v)).ok_or("fps must be 24..=240")?,
                 );
             }
-            _ => return Err(format!("unknown setting {key}")),
+            _ => {
+                if !self.audio.set(key, value)? {
+                    return Err(format!("unknown setting {key}"));
+                }
+            }
         }
         Ok(())
     }
 
     pub(crate) fn requested_capture(&self) -> CaptureConfig {
         CaptureConfig {
+            audio: None,
             codec: self.codec.clone(),
             fps: self.fps,
             replay_secs: self.replay_secs,
@@ -291,6 +306,7 @@ impl Settings {
             out.push(format!("{k}={v}"));
         }
         out.extend(self.capture_fields());
+        out.extend(self.audio.fields());
         out.join(" ")
     }
 
@@ -329,7 +345,7 @@ impl Settings {
         for (k, v) in &self.look {
             line.push_str(&format!(" {k}={v}"));
         }
-        for field in self.capture_fields() {
+        for field in self.capture_fields().into_iter().chain(self.audio.fields()) {
             line.push(' ');
             line.push_str(&field);
         }
@@ -350,8 +366,8 @@ impl Settings {
         std::fs::read_to_string(path).map(|t| Self::parse(&t)).unwrap_or_default()
     }
 
-    /// Atomic replace through a uniquely named, exclusively created temporary file.
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    /// Prepare an atomic replace without touching the current preferences.
+    pub(crate) fn stage(&self, path: &Path) -> io::Result<StagedSettings> {
         use std::io::Write;
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
@@ -361,13 +377,32 @@ impl Settings {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&tmp)?;
+        let staged = StagedSettings { tmp, path: path.to_owned() };
         let result = writeln!(file, "{}", self.fields()).and_then(|()| file.sync_all());
         drop(file);
-        let result = result.and_then(|()| std::fs::rename(&tmp, path));
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result
+        result?;
+        Ok(staged)
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        self.stage(path)?.commit()
+    }
+}
+
+pub(crate) struct StagedSettings {
+    tmp: PathBuf,
+    path: PathBuf,
+}
+
+impl StagedSettings {
+    pub(crate) fn commit(self) -> io::Result<()> {
+        std::fs::rename(&self.tmp, &self.path)
+    }
+}
+
+impl Drop for StagedSettings {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.tmp);
     }
 }
 
@@ -386,7 +421,7 @@ pub fn escape(text: &str) -> String {
 
 /// An escaped device id; empty or `default` selects the system default.
 fn device(value: &str) -> Result<Option<String>, String> {
-    let id = crate::library::unescape(value).ok_or("bad device id")?;
+    let id = crate::library::decode_token(value).ok_or("bad device id")?;
     if id.is_empty() || id == "default" || id == "default_output" || id == "default_input" {
         return Ok(None);
     }

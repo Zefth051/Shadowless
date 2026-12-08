@@ -2,6 +2,7 @@
 //! --list-audio-devices` / `--list-application-audio`), so the ids offered to the user are
 //! exactly the ones the recorder accepts for `-a`.
 use crate::settings::escape;
+use contracts::{AppAudioSupport, AudioEntry, AudioEntryKind, BackendError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,6 +42,54 @@ pub(crate) fn probe(binary: &Path, flag: &str) -> Option<String> {
                 return None;
             }
         }
+    }
+}
+
+pub fn catalog(binary: &Path, applications: bool) -> Result<Vec<AudioEntry>, BackendError> {
+    let devices = probe(binary, "--list-audio-devices")
+        .ok_or_else(|| BackendError::Transient("the recorder could not list audio devices".into()))?;
+    let mut entries = Vec::new();
+    for (id, label) in devices.lines().filter_map(|line| line.split_once('|')) {
+        if id.is_empty() {
+            continue;
+        }
+        let kind = if id == "default_output" || id.ends_with(".monitor") {
+            AudioEntryKind::Output
+        } else {
+            AudioEntryKind::Input
+        };
+        entries.push(AudioEntry {
+            kind, id: id.into(), label: label.into(),
+            is_default: matches!(id, "default_input" | "default_output"),
+        });
+    }
+    if applications {
+        let apps = probe(binary, "--list-application-audio").unwrap_or_default();
+        let mut seen = std::collections::BTreeSet::new();
+        for name in apps.lines().map(str::trim).filter(|name| !name.is_empty()) {
+            if seen.insert(name.to_ascii_lowercase()) {
+                entries.push(AudioEntry {
+                    kind: AudioEntryKind::Application, id: name.into(), label: name.into(),
+                    is_default: false,
+                });
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// `--info` -> what the recorder says about application capture. Only an explicit answer decides: a recorder that
+/// predates the line, or a probe that failed, is `Unconfirmed` (not "no").
+pub fn supports_app_audio(binary: &Path) -> AppAudioSupport {
+    parse_app_audio_support(probe(binary, "--info").as_deref())
+}
+
+pub(crate) fn parse_app_audio_support(info: Option<&str>) -> AppAudioSupport {
+    let Some(info) = info else { return AppAudioSupport::Unconfirmed };
+    match info.lines().find_map(|line| line.trim().strip_prefix("supports_app_audio|")) {
+        Some("yes") => AppAudioSupport::Supported,
+        Some("no") => AppAudioSupport::Unsupported,
+        _ => AppAudioSupport::Unconfirmed,
     }
 }
 
@@ -95,6 +144,21 @@ pub(crate) fn format_reply(devices: &str, apps: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_audio_support_distinguishes_explicit_answers_from_missing_ones() {
+        let parse = parse_app_audio_support;
+        assert_eq!(parse(Some("section=system_info\nsupports_app_audio|yes\n")), AppAudioSupport::Supported);
+        assert_eq!(parse(Some("section=system_info\nsupports_app_audio|no\n")), AppAudioSupport::Unsupported);
+        // Recorder older than the line: `--info` works but says nothing about applications.
+        assert_eq!(parse(Some("section=system_info\ndisplay_server|wayland\n")), AppAudioSupport::Unconfirmed);
+        // Unknown value, empty output, failed probe: never read as "no".
+        assert_eq!(parse(Some("supports_app_audio|maybe\n")), AppAudioSupport::Unconfirmed);
+        assert_eq!(parse(Some("")), AppAudioSupport::Unconfirmed);
+        assert_eq!(parse(None), AppAudioSupport::Unconfirmed);
+        // Recorder without `--info` at all.
+        assert_eq!(supports_app_audio(Path::new("/nonexistent/gsr")), AppAudioSupport::Unconfirmed);
+    }
 
     #[test]
     fn formats_devices_and_deduplicated_apps() {

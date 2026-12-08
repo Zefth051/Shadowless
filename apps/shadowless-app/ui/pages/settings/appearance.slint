@@ -1,0 +1,68 @@
+import { Theme } from "../../theme.slint";
+import { SettingsGroup } from "../../controls.slint";
+import { SectionHeader, SettingRow, StackedRow, ToggleRow, SegmentStrip, DarkCombo } from "../../settings-controls.slint";
+
+// APPEARANCE section: accent colour (the original palette; also the overlay/tray icon colour) + overlay look from Core.
+export component AppearanceSection inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <string> accent;
+    in property <string> notify-style;
+    in property <string> notify-size;
+    in property <string> notify-pos;
+    in property <bool> sound;
+    callback stage(string, string);
+    spacing: 8px;
+    SectionHeader { text: @tr("APPEARANCE"); }
+    SettingsGroup {
+        VerticalLayout {
+            SettingRow {
+                divider: false;
+                label: @tr("Accent color");
+                hint: @tr("Applied across Shadowless");
+                enabled: root.enabled;
+                HorizontalLayout {
+                    spacing: 8px;
+                    for c in [{ k: "mint", c: #63e0bd, n: @tr("Mint") }, { k: "blue", c: #64b5f6, n: @tr("Blue") }, { k: "violet", c: #b69af7, n: @tr("Violet") }, { k: "rose", c: #ff6666, n: @tr("Rose") }, { k: "amber", c: #f5b94c, n: @tr("Amber") }] : Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: c.c;
+                        border-width: root.accent == c.k ? 2px : 0px;
+                        border-color: Theme.text;
+                        accessible-role: radio-button;
+                        accessible-label: c.n;
+                        accessible-checked: root.accent == c.k;
+                        accessible-action-default => { root.stage("icon", c.k); }
+                        TouchArea { clicked => { root.stage("icon", c.k); } }
+                    }
+                }
+            }
+            SettingRow {
+                label: @tr("Custom HEX color");
+                hint: @tr("Use #RRGGBB, for example #12ABEF. Applied when you choose Done.");
+                enabled: false;
+            }
+            SettingRow {
+                label: @tr("Notification style");
+                enabled: root.enabled;
+                DarkCombo { labels: ["tile", "ring", "rail", "glass"]; values: ["tile", "ring", "rail", "glass"]; current: root.notify-style; picked(v) => { root.stage("notify_style", v); } }
+            }
+            StackedRow {
+                label: @tr("Notification size");
+                enabled: root.enabled;
+                SegmentStrip { labels: ["compact", "large"]; values: ["compact", "large"]; current: root.notify-size; picked(v) => { root.stage("notify_size", v); } }
+            }
+            StackedRow {
+                label: @tr("Notification position");
+                enabled: root.enabled;
+                SegmentStrip {
+                    labels: [@tr("Top left"), @tr("Top right"), @tr("Bottom left"), @tr("Bottom right")];
+                    values: ["top-left", "top-right", "bottom-left", "bottom-right"];
+                    current: root.notify-pos;
+                    picked(v) => { root.stage("notify_pos", v); }
+                }
+            }
+            ToggleRow { label: @tr("Play a sound when a clip is saved"); enabled: root.enabled; checked: root.sound; toggled(v) => { root.stage("sound", v ? "on" : "off"); } }
+        }
+    }
+}
