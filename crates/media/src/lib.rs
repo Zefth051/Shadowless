@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use process::CancellationToken;
 
@@ -34,7 +34,7 @@ impl Default for ToolPaths {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StreamInfo {
     /// Absolute FFmpeg input stream index, also used by [`AudioSelection::Keep`].
     pub index: u32,
@@ -72,7 +72,7 @@ impl StreamInfo {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StreamKind {
     Video,
@@ -81,7 +81,7 @@ pub enum StreamKind {
     Other,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 struct StreamTags {
     #[serde(alias = "TITLE")]
     title: Option<String>,
@@ -89,13 +89,13 @@ struct StreamTags {
     handler_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 struct Disposition {
     #[serde(default)]
     attached_pic: u8,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ClipInfo {
     pub duration: Duration,
     pub streams: Vec<StreamInfo>,

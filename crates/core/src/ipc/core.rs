@@ -5,7 +5,7 @@ use contracts::{
     AudioDegradation, AudioPlan, CaptureBackend, CaptureMode, Event, RecoveryPolicy, State,
     Supervisor, TrackRole,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 const LINE_LIMIT: usize = 4096;
 const TOAST_DURATION: Duration = Duration::from_millis(2500);
+const OUTPUT_QUEUE: usize = 32;
+
+#[path = "media.rs"]
+mod media;
 
 pub(super) fn request_io(mut stream: impl Read + Write, line: &str) -> io::Result<String> {
     writeln!(stream, "{line}")?;
@@ -37,6 +41,7 @@ pub(super) struct Client {
     feed: Feed,
     subscribed: bool,
     output: SyncSender<String>,
+    pending_lines: VecDeque<String>,
 }
 
 type ClientId = u64;
@@ -46,6 +51,8 @@ pub(super) enum Message {
     Disconnected(ClientId),
     Line(ClientId, String),
     Backend(Event),
+    TrimProgress(u8),
+    MediaFinished(media::Kind, Result<String, String>),
     ListenerFailed(io::Error),
 }
 
@@ -60,7 +67,7 @@ pub(super) fn attach_io<W: Write + Send + 'static>(
 ) -> io::Result<[thread::JoinHandle<()>; 2]> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let (output, frames) = mpsc::sync_channel::<String>(32);
+    let (output, frames) = mpsc::sync_channel::<String>(OUTPUT_QUEUE);
     let writer = thread::Builder::new().spawn(move || {
         for mut frame in frames {
             frame.push('\n');
@@ -75,6 +82,7 @@ pub(super) fn attach_io<W: Write + Send + 'static>(
             feed,
             subscribed: false,
             output,
+            pending_lines: VecDeque::new(),
         };
         if inbox.send(Message::Connected(id, client)).is_ok() {
             let _ = read_client(reader, id, &inbox);
@@ -118,7 +126,9 @@ pub(super) struct Core {
     settings_path: Option<std::path::PathBuf>,
     clips_dir: Option<std::path::PathBuf>,
     inbox: Receiver<Message>,
+    sender: Inbox,
     clients: HashMap<ClientId, Client>,
+    media: media::Workers,
     overlay: Overlay,
     published: u64,
 }
@@ -154,7 +164,9 @@ impl Core {
                 settings_path: None,
                 clips_dir: None,
                 inbox: messages,
+                sender: inbox.clone(),
                 clients: HashMap::new(),
+                media: media::Workers::default(),
                 overlay: Overlay::default(),
                 published: 0,
             },
@@ -173,7 +185,7 @@ impl Core {
         self
     }
 
-    /// Folder served by the `library` command.
+    /// Folder served by the library and media commands.
     pub(super) fn with_clips_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.clips_dir = Some(dir);
         self
@@ -196,11 +208,15 @@ impl Core {
 
     pub(super) fn run(mut self) -> io::Result<u64> {
         let result = self.receive();
+        self.media.cancel();
         let _ = self.supervisor.stop();
-        if let Some(id) = result? {
+        if let Ok(Some(id)) = result {
             self.reply(id, "bye".into());
         }
-        Ok(self.published)
+        // Release workers posting a completion before joining them at shutdown.
+        drop(self.inbox);
+        self.media.join();
+        result.map(|_| self.published)
     }
 
     fn receive(&mut self) -> io::Result<Option<ClientId>> {
@@ -236,14 +252,41 @@ impl Core {
                 }
                 Message::Disconnected(id) => {
                     self.clients.remove(&id);
+                    self.media.disconnected(id);
                 }
                 Message::Line(id, line) => match self.clients.get(&id).map(|client| client.feed) {
                     Some(Feed::Overlay) => self.overlay_input(&line),
                     Some(Feed::Control) if line == "quit" => return Ok(Some(id)),
+                    Some(Feed::Control) if self.media.pending(id) => {
+                        // A deferred reply must precede later replies to this client.
+                        let client = self.clients.get_mut(&id).unwrap();
+                        if client.pending_lines.len() < OUTPUT_QUEUE {
+                            client.pending_lines.push_back(line);
+                        } else {
+                            self.clients.remove(&id);
+                            self.media.disconnected(id);
+                        }
+                    }
                     Some(Feed::Control) => self.control_input(id, &line),
                     None => {}
                 },
                 Message::Backend(event) => self.publish_backend(event),
+                Message::TrimProgress(percent) => {
+                    self.broadcast(Feed::Control, &format!("event trim-progress {percent}"));
+                }
+                Message::MediaFinished(kind, result) => {
+                    let id = self.finish_media(kind, result);
+                    while !self.media.pending(id) {
+                        let Some(line) = self
+                            .clients
+                            .get_mut(&id)
+                            .and_then(|c| c.pending_lines.pop_front())
+                        else {
+                            break;
+                        };
+                        self.control_input(id, &line);
+                    }
+                }
                 Message::ListenerFailed(err) => return Err(err),
             }
         }
@@ -251,6 +294,9 @@ impl Core {
     }
 
     fn control_input(&mut self, id: ClientId, line: &str) {
+        if self.media_input(id, line) {
+            return;
+        }
         let reply = match line {
             "subscribe" => {
                 self.clients.get_mut(&id).unwrap().subscribed = true;

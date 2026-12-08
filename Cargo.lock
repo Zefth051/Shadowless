@@ -166,8 +166,10 @@ version = "0.0.1"
 name = "shadowless-client"
 version = "0.0.1"
 dependencies = [
+ "serde_json",
  "shadowless-capture-contracts",
  "shadowless-core-proto",
+ "shadowless-media",
  "windows-sys",
 ]
 
@@ -180,6 +182,8 @@ dependencies = [
  "serde_json",
  "shadowless-capture-contracts",
  "shadowless-client",
+ "shadowless-media",
+ "tempfile",
  "windows-sys",
 ]
 

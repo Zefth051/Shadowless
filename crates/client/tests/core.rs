@@ -232,6 +232,67 @@ fn scripted_peer(
 }
 
 #[test]
+fn media_api_round_trips_names_and_selected_tracks() {
+    let Some(runtime) = Runtime::new() else {
+        return;
+    };
+    let endpoint = runtime.endpoint();
+    let listener = UnixListener::bind(&endpoint).unwrap();
+    let peer = thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let mut socket = BufReader::new(socket);
+        for (expected, reply) in [
+            (
+                "probe %C3%A9%20%25.mp4",
+                r#"probe {"duration":{"secs":2,"nanos":500000000},"streams":[{"index":3,"codec_type":"audio","codec_name":"aac","channels":2,"tags":{"title":"Mic"}}]}"#,
+            ),
+            (
+                "trim %C3%A9%20%25.mp4 400 1200 3,1",
+                "ok %C3%A9%20%25_trimmed.mp4",
+            ),
+            (
+                "trim %C3%A9%20%25.mp4 0 100 none",
+                "err Media operation cancelled",
+            ),
+            (
+                "trim %C3%A9%20%25.mp4 0 100",
+                "ok %C3%A9%20%25_trimmed_2.mp4",
+            ),
+            ("cancel-trim", "ok"),
+        ] {
+            let mut command = String::new();
+            socket.read_line(&mut command).unwrap();
+            assert_eq!(command, format!("{expected}\n"));
+            writeln!(socket.get_mut(), "{reply}").unwrap();
+        }
+    });
+    let mut client = Client::connect(&endpoint).unwrap();
+    let name = "é %.mp4";
+    let info = client.probe(name).unwrap();
+    assert_eq!(info.duration, Duration::from_millis(2500));
+    assert_eq!(info.streams[0].kind, shadowless_client::StreamKind::Audio);
+    assert_eq!(info.streams[0].title(), Some("Mic"));
+    assert_eq!(
+        client.trim(name, 400, 1200, Some(&[3, 1])).unwrap(),
+        "é %_trimmed.mp4"
+    );
+    assert_eq!(
+        client
+            .trim(name, 0, 100, Some(&[]))
+            .unwrap_err()
+            .to_string(),
+        "Media operation cancelled"
+    );
+    assert_eq!(
+        client.trim(name, 0, 100, None).unwrap(),
+        "é %_trimmed_2.mp4"
+    );
+    client.cancel_trim().unwrap();
+    peer.join().unwrap();
+}
+
+#[test]
 fn preserves_unknown_lines_and_closes_on_oversized_frames() {
     let Some(runtime) = Runtime::new() else {
         return;

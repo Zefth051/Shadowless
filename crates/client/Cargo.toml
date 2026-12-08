@@ -4,6 +4,10 @@ version = "0.0.1"
 edition = "2021"
 publish = false
 
+[dependencies]
+serde_json = "1"
+shadowless-media = { path = "../media" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Security_Authorization",

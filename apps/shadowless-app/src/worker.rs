@@ -1,6 +1,6 @@
 use crate::model::{scan_clips, ClipFile, Connection, Dashboard};
 use crate::Action;
-use shadowless_client::{Capabilities, Client, CoreEvent, Receiver};
+use shadowless_client::{Capabilities, Client, CoreEvent, Receiver, StreamKind};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,14 @@ pub enum Update {
     Toast(String),
     Clips(Vec<ClipFile>, String),
     Settings(Vec<(String, String)>),
+    Editor(EditorUpdate),
+}
+
+pub enum EditorUpdate {
+    Probed { duration_ms: u64, audio_tracks: usize },
+    Progress(u8),
+    Done(String),
+    Failed(String),
 }
 
 /// What the UI can ask Core to do.
@@ -27,6 +35,9 @@ pub enum Command {
     Action(Action),
     Setting(String, String),
     Delete(String),
+    Probe(String),
+    Trim { name: String, start_ms: u64, end_ms: u64, audio: bool },
+    CancelTrim,
 }
 
 type Publish = dyn Fn(Update) -> bool;
@@ -104,6 +115,7 @@ fn run(
 }
 
 struct Session {
+    endpoint: PathBuf,
     commands: Client,
     control: Receiver<CoreEvent>,
     overlay: Receiver<CoreEvent>,
@@ -131,6 +143,7 @@ impl Session {
             ));
         };
         Ok(Self {
+            endpoint: endpoint.to_path_buf(),
             commands,
             control,
             overlay,
@@ -201,6 +214,33 @@ impl Session {
                 let Some(event) = next_event(&self.control, "control")? else {
                     break;
                 };
+                let event = match event {
+                    CoreEvent::TrimProgress(pct) => {
+                        if !publish(Update::Editor(EditorUpdate::Progress(pct))) {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    CoreEvent::TrimDone(name) => {
+                        if !publish(Update::Editor(EditorUpdate::Done(name))) {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    CoreEvent::TrimFailed(reason) => {
+                        if !publish(Update::Editor(EditorUpdate::Failed(reason))) {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    CoreEvent::LibraryChanged => {
+                        if !self.publish_library(clips_dir, publish)? {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    event => event,
+                };
                 let toast = dashboard.control_event(event);
                 if !publish(Update::Dashboard(dashboard.clone())) {
                     return Ok(());
@@ -226,6 +266,39 @@ impl Session {
                                 return Ok(());
                             }
                             ("move the clip to the Trash", result)
+                        }
+                        Command::Probe(name) => {
+                            let result = self.commands.probe(&name).map(|info| {
+                                let audio_tracks = info
+                                    .streams
+                                    .iter()
+                                    .filter(|s| s.kind == StreamKind::Audio)
+                                    .count();
+                                let duration_ms = u64::try_from(info.duration.as_millis()).unwrap_or(0);
+                                publish(Update::Editor(EditorUpdate::Probed { duration_ms, audio_tracks }));
+                            });
+                            ("read the clip", result)
+                        }
+                        Command::Trim { name, start_ms, end_ms, audio } => {
+                            // Own connections: the trim reply arrives when it finishes and must not
+                            // block this loop; progress and the outcome come from the control feed.
+                            let endpoint = self.endpoint.clone();
+                            thread::spawn(move || {
+                                let tracks: Option<&[u32]> = if audio { None } else { Some(&[]) };
+                                if let Err(err) = Client::connect(&endpoint)
+                                    .and_then(|mut c| c.trim(&name, start_ms, end_ms, tracks))
+                                {
+                                    eprintln!("Shadowless: trim request failed: {err}");
+                                }
+                            });
+                            ("trim the clip", Ok(()))
+                        }
+                        Command::CancelTrim => {
+                            let endpoint = self.endpoint.clone();
+                            thread::spawn(move || {
+                                let _ = Client::connect(&endpoint).and_then(|mut c| c.cancel_trim());
+                            });
+                            ("cancel the trim", Ok(()))
                         }
                         Command::Setting(key, value) => {
                             let result = self.commands.set_setting(&key, &value);

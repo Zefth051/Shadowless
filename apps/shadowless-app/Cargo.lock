@@ -3637,6 +3637,8 @@ version = "0.0.1"
 name = "shadowless-client"
 version = "0.0.1"
 dependencies = [
+ "serde_json",
+ "shadowless-media",
  "windows-sys 0.61.2",
 ]
 
@@ -3648,7 +3650,17 @@ dependencies = [
  "libc",
  "serde_json",
  "shadowless-capture-contracts",
+ "shadowless-media",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "shadowless-media"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

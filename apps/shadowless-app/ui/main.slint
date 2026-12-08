@@ -1,4 +1,4 @@
-import { Button, ListView, Switch, Slider } from "std-widgets.slint";
+import { Button, ListView, Switch, Slider, ComboBox } from "std-widgets.slint";
 
 export struct Clip { name: string, size: string, modified: string }
 export enum Action { start-replay, stop, save-clip }
@@ -74,8 +74,22 @@ export component MainWindow inherits Window {
     in-out property <float> duration;
     callback change-setting(string, string);
     callback delete-clip(string);
+    callback open-editor(string);
+    callback export-trim(string, float, float, bool);
+    callback cancel-trim();
+    in-out property <string> editor-name;
+    in-out property <int> editor-duration-ms: 0;
+    in-out property <float> editor-start-ms: 0;
+    in-out property <float> editor-end-ms: 0;
+    in-out property <int> editor-audio-tracks: 0;
+    in-out property <bool> editor-audio: true;
+    in-out property <bool> editor-busy: false;
+    in-out property <int> editor-progress: 0;
+    in-out property <string> editor-status;
     in-out property <bool> setting-mic;
     in-out property <int> setting-replay-secs: 30;
+    in-out property <string> setting-codec: "h264";
+    in-out property <string> setting-fps: "30";
 
     in-out property <string> page: "dashboard";
     property <bool> connected: connection == "Connected";
@@ -175,6 +189,11 @@ export component MainWindow inherits Window {
                         Text { text: clip.size; color: Theme.text; vertical-alignment: center; }
                         Text { text: clip.modified; color: Theme.text; vertical-alignment: center; }
                         Button {
+                            text: @tr("Trim");
+                            enabled: root.actions-enabled;
+                            clicked => { root.open-editor(clip.name); }
+                        }
+                        Button {
                             text: @tr("Trash");
                             enabled: root.actions-enabled;
                             clicked => { root.delete-clip(clip.name); }
@@ -211,6 +230,57 @@ export component MainWindow inherits Window {
         }
     }
 
+    if page == "editor" : VerticalLayout {
+        x: 200px;
+        width: root.width - 200px;
+        padding: 28px;
+        spacing: 16px;
+        alignment: start;
+        Heading { text: @tr("Trim clip"); }
+        Detail { text: root.editor-name; }
+        if root.editor-duration-ms > 0 : Card {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                Detail { text: @tr("Start") + " · " + Math.round(root.editor-start-ms / 100) / 10 + " s"; }
+                Slider {
+                    minimum: 0; maximum: root.editor-duration-ms;
+                    value: root.editor-start-ms;
+                    enabled: !root.editor-busy;
+                    changed(v) => { root.editor-start-ms = Math.min(v, root.editor-end-ms - 500); }
+                }
+                Detail { text: @tr("End") + " · " + Math.round(root.editor-end-ms / 100) / 10 + " s"; }
+                Slider {
+                    minimum: 0; maximum: root.editor-duration-ms;
+                    value: root.editor-end-ms;
+                    enabled: !root.editor-busy;
+                    changed(v) => { root.editor-end-ms = Math.max(v, root.editor-start-ms + 500); }
+                }
+                Switch {
+                    text: @tr("Keep audio");
+                    checked: root.editor-audio;
+                    enabled: !root.editor-busy && root.editor-audio-tracks > 0;
+                    toggled => { root.editor-audio = self.checked; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Button {
+                        text: @tr("Export (no re-encode)");
+                        enabled: !root.editor-busy && root.actions-enabled && root.editor-end-ms - root.editor-start-ms >= 500;
+                        clicked => { root.export-trim(root.editor-name, root.editor-start-ms, root.editor-end-ms, root.editor-audio); }
+                    }
+                    if root.editor-busy : Button {
+                        text: @tr("Cancel");
+                        clicked => { root.cancel-trim(); }
+                    }
+                    if root.editor-busy : Detail { text: root.editor-progress + " %"; vertical-alignment: center; }
+                }
+            }
+        }
+        if root.editor-status != "" : Detail { text: root.editor-status; }
+        Button { text: @tr("Back to clips"); clicked => { root.page = "library"; } }
+    }
+
     if page == "settings" : VerticalLayout {
         x: 200px;
         width: root.width - 200px;
@@ -228,6 +298,23 @@ export component MainWindow inherits Window {
                     enabled: root.actions-enabled;
                     toggled => { root.change-setting("mic", self.checked ? "on" : "off"); }
                 }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Detail { text: @tr("Video codec"); vertical-alignment: center; }
+                    ComboBox {
+                        model: ["h264", "hevc", "av1"];
+                        current-value: root.setting-codec;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-setting("codec", v); }
+                    }
+                    Detail { text: @tr("Frames per second"); vertical-alignment: center; }
+                    ComboBox {
+                        model: ["30", "60"];
+                        current-value: root.setting-fps;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-setting("fps", v); }
+                    }
+                }
                 Detail { text: "Replay length · " + root.setting-replay-secs + " s"; }
                 Slider {
                     minimum: 5;
@@ -238,7 +325,7 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        Detail { text: "Microphone applies the next time replay starts; replay length applies when Core restarts. " + root.caps-summary; }
+        Detail { text: "Microphone applies the next time replay starts; replay length, codec and frame rate apply when Core restarts. " + root.caps-summary; }
     }
 
     Rectangle {

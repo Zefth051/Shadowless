@@ -11,6 +11,13 @@ pub enum CoreEvent {
         path: Option<PathBuf>,
         text: Option<String>,
     },
+    /// Percentage of the active trim, in the range 0 to 100.
+    TrimProgress(u8),
+    /// File name of the published trim.
+    TrimDone(String),
+    /// Reason the active trim failed or was cancelled.
+    TrimFailed(String),
+    LibraryChanged,
     Interactive(bool),
     ToastOff,
     Error(String),
@@ -33,6 +40,7 @@ impl EventDecoder {
         use CoreEvent::*;
 
         let event = match line {
+            "event library-changed" => LibraryChanged,
             "event state replaying" | "event state recording" | "event state stopped" => {
                 let replay = line == "event state replaying";
                 let recording = line == "event state recording";
@@ -70,11 +78,31 @@ impl EventDecoder {
                 {
                     Error(error.into())
                 } else {
-                    overlay_event(line).unwrap_or_else(|| Other(line.into()))
+                    trim_event(line)
+                        .or_else(|| overlay_event(line))
+                        .unwrap_or_else(|| Other(line.into()))
                 }
             }
         };
         send(event)
+    }
+}
+
+fn trim_event(line: &str) -> Option<CoreEvent> {
+    use CoreEvent::*;
+    let (event, value) = line.strip_prefix("event trim-")?.split_once(' ')?;
+    if value.is_empty() {
+        return None;
+    }
+    match event {
+        "progress" => value
+            .parse::<u8>()
+            .ok()
+            .filter(|&pct| pct <= 100)
+            .map(TrimProgress),
+        "done" => crate::unescape(value).map(TrimDone),
+        "failed" => Some(TrimFailed(value.into())),
+        _ => None,
     }
 }
 
@@ -182,6 +210,39 @@ fn hex_quad(chars: &mut Chars<'_>) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::{CoreEvent::*, EventDecoder};
+
+    #[test]
+    fn media_events_decode_progress_names_and_failures() {
+        let mut decoder = EventDecoder::default();
+        for (line, expected) in [
+            ("event trim-progress 42", TrimProgress(42)),
+            ("event trim-progress 100", TrimProgress(100)),
+            (
+                "event trim-done %C3%A9%20%25.mp4",
+                TrimDone("é %.mp4".into()),
+            ),
+            (
+                "event trim-failed Media operation cancelled",
+                TrimFailed("Media operation cancelled".into()),
+            ),
+            ("event library-changed", LibraryChanged),
+            (
+                "event trim-progress 101",
+                Other("event trim-progress 101".into()),
+            ),
+            (
+                "event trim-done bad%GG.mp4",
+                Other("event trim-done bad%GG.mp4".into()),
+            ),
+        ] {
+            decoder
+                .emit(line, |event| {
+                    assert_eq!(event, expected);
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+        }
+    }
 
     #[test]
     fn control_events_cover_both_flags_and_preserve_unknown_lines() {

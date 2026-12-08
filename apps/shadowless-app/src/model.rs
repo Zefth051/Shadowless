@@ -82,7 +82,12 @@ impl Dashboard {
                 self.error.clone()
             }
             CoreEvent::Other(line) => line,
-            CoreEvent::Interactive(_) | CoreEvent::ToastOff => return None,
+            CoreEvent::Interactive(_)
+            | CoreEvent::ToastOff
+            | CoreEvent::LibraryChanged
+            | CoreEvent::TrimProgress(_)
+            | CoreEvent::TrimDone(_)
+            | CoreEvent::TrimFailed(_) => return None,
         };
         self.last_event = Some(message);
         None

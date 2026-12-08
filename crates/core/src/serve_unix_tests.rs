@@ -119,6 +119,7 @@ fn parses_track_roles_and_preserves_sparse_track_numbers_in_gsr() {
         Path::new("/gsr"),
         Path::new("/clips"),
         86400,
+        &("hevc".to_string(), 60),
         &AudioPlan::Tracks(tracks[..3].to_vec()),
     );
     let args: Vec<_> = command
@@ -126,6 +127,8 @@ fn parses_track_roles_and_preserves_sparse_track_numbers_in_gsr() {
         .map(|arg| arg.to_str().unwrap())
         .collect();
     assert!(args.windows(2).any(|args| args == ["-r", "86400"]));
+    assert!(args.windows(2).any(|args| args == ["-k", "hevc"]));
+    assert!(args.windows(2).any(|args| args == ["-f", "60"]));
     assert!(args.ends_with(&[
         "-a",
         "name:Track 1|default_output",

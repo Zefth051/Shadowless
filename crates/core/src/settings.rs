@@ -10,6 +10,10 @@ pub struct Settings {
     /// Record the microphone on its own track (track 2) next to system audio (track 1).
     pub mic: Option<bool>,
     pub replay_secs: Option<u32>,
+    /// Video codec: `h264`, `hevc` or `av1` (applies when the recorder is launched).
+    pub codec: Option<String>,
+    /// Frames per second, 24..=144.
+    pub fps: Option<u32>,
 }
 
 pub const DEFAULT_REPLAY_SECS: u32 = 30;
@@ -25,6 +29,17 @@ impl Settings {
                         .ok()
                         .filter(|v| (5..=600).contains(v))
                         .ok_or("replay_secs must be 5..=600")?,
+                );
+            }
+            "codec" => {
+                if !["h264", "hevc", "av1"].contains(&value) {
+                    return Err("codec must be h264, hevc or av1".into());
+                }
+                self.codec = Some(value.into());
+            }
+            "fps" => {
+                self.fps = Some(
+                    value.parse::<u32>().ok().filter(|v| (24..=144).contains(v)).ok_or("fps must be 24..=144")?,
                 );
             }
             _ => return Err(format!("unknown setting {key}")),
@@ -54,15 +69,23 @@ impl Settings {
         if let Some(secs) = self.replay_secs {
             out.push(format!("replay_secs={secs}"));
         }
+        if let Some(codec) = &self.codec {
+            out.push(format!("codec={codec}"));
+        }
+        if let Some(fps) = self.fps {
+            out.push(format!("fps={fps}"));
+        }
         out.join(" ")
     }
 
     /// Effective values as one whitespace-delimited `key=value` line (IPC reply).
     pub fn line(&self) -> String {
         format!(
-            "mic={} replay_secs={}",
+            "mic={} replay_secs={} codec={} fps={}",
             if self.mic.unwrap_or(false) { "on" } else { "off" },
-            self.replay_secs_or_default()
+            self.replay_secs_or_default(),
+            self.codec.as_deref().unwrap_or("h264"),
+            self.fps.unwrap_or(30)
         )
     }
 
@@ -121,6 +144,9 @@ mod tests {
         assert!(s.set("nope", "1").is_err());
         s.set("mic", "on").unwrap();
         s.set("replay_secs", "90").unwrap();
+        assert!(s.set("codec", "vp9").is_err() && s.set("fps", "500").is_err());
+        s.set("codec", "hevc").unwrap();
+        s.set("fps", "60").unwrap();
         let dir = tempfile_dir();
         let file = dir.join("settings");
         s.save(&file).unwrap();

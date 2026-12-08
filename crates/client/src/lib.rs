@@ -9,8 +9,10 @@ mod transport;
 mod transport;
 
 pub use event::CoreEvent;
+pub use shadowless_media::{ClipInfo, StreamInfo, StreamKind};
 
 use event::EventDecoder;
+use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -59,6 +61,18 @@ fn unescape(text: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+fn escape(name: &str) -> String {
+    let mut escaped = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-') {
+            escaped.push(char::from(byte));
+        } else {
+            let _ = write!(escaped, "%{byte:02X}");
+        }
+    }
+    escaped
 }
 
 /// An event receiver that owns the connection and its reader thread.
@@ -276,15 +290,57 @@ impl Client {
 
     /// Move a clip from Core's library to the Trash. `name` is a file name from `library_page`.
     pub fn delete_clip(&mut self, name: &str) -> io::Result<()> {
-        let mut escaped = String::new();
-        for b in name.bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
-                escaped.push(b as char);
-            } else {
-                escaped.push_str(&format!("%{b:02X}"));
+        expect_ok(self.request(&format!("delete {}", escape(name)))?)
+    }
+
+    /// Read duration and stream metadata for a file name from `library_page`.
+    pub fn probe(&mut self, name: &str) -> io::Result<ClipInfo> {
+        let reply = self.request(&format!("probe {}", escape(name)))?;
+        check_error(&reply)?;
+        let json = reply
+            .strip_prefix("probe ")
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core probe reply"))?;
+        serde_json::from_str(json).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
+    }
+
+    /// Export a new clip and return its file name after Core publishes it.
+    ///
+    /// Bounds are in milliseconds. `None` preserves all audio streams and an empty slice
+    /// exports video only. Other slices list absolute stream indices from [Self::probe].
+    /// Use separate control connections for progress events and cancellation.
+    pub fn trim(
+        &mut self,
+        name: &str,
+        start_ms: u64,
+        end_ms: u64,
+        tracks: Option<&[u32]>,
+    ) -> io::Result<String> {
+        let mut command = format!("trim {} {start_ms} {end_ms}", escape(name));
+        match tracks {
+            None => {}
+            Some([]) => command.push_str(" none"),
+            Some(indices) => {
+                command.push(' ');
+                for (offset, index) in indices.iter().enumerate() {
+                    if offset > 0 {
+                        command.push(',');
+                    }
+                    let _ = write!(command, "{index}");
+                }
             }
         }
-        expect_ok(self.request(&format!("delete {escaped}"))?)
+        let reply = self.request(&command)?;
+        check_error(&reply)?;
+        reply
+            .strip_prefix("ok ")
+            .filter(|name| !name.is_empty())
+            .and_then(unescape)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core trim reply"))
+    }
+
+    /// Request cancellation of the active trim. Its terminal event reports the outcome.
+    pub fn cancel_trim(&mut self) -> io::Result<()> {
+        expect_ok(self.request("cancel-trim")?)
     }
 
     /// Read Core-owned settings as `(key, value)` pairs.

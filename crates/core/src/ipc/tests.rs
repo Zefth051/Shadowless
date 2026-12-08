@@ -66,6 +66,7 @@ fn receive(client: &mut BufReader<File>) -> String {
             outcome => panic!("expected an IPC frame, got {outcome:?} after {line:?}"),
         }
     }
+    assert!(line.len() <= LINE_LIMIT, "oversized IPC frame");
     line.trim_end().into()
 }
 
@@ -178,7 +179,7 @@ fn settings_are_validated_applied_and_reported() {
     let server = thread::spawn(move || core.run().unwrap());
     let (mut control, _) = peer(Feed::Control, &inbox);
     send(&mut control, "settings");
-    assert_eq!(receive(&mut control), "settings mic=off replay_secs=30");
+    assert_eq!(receive(&mut control), "settings mic=off replay_secs=30 codec=h264 fps=30");
     send(&mut control, "set mic on");
     assert_eq!(receive(&mut control), "ok");
     send(&mut control, "caps");
@@ -209,4 +210,181 @@ fn library_lists_the_clips_directory_in_pages() {
     assert_eq!(receive(&mut control), "bye");
     server.join().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn media_commands_trim_cancel_and_keep_other_clients_responsive() {
+    use shadowless_media::{ClipInfo, StreamKind, ToolPaths};
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::process::Command;
+
+    let mut tools = ToolPaths::default();
+    for tool in [&tools.ffmpeg, &tools.ffprobe] {
+        match Command::new(tool).arg("-version").output() {
+            Ok(output) => assert!(output.status.success(), "{} failed", tool.display()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                eprintln!("Skipping Core media fixture: {} is missing", tool.display());
+                return;
+            }
+            Err(error) => panic!("Could not run {}: {error}", tool.display()),
+        }
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let clips = directory.path().join("clips");
+    fs::create_dir(&clips).unwrap();
+    let source = clips.join("a clip % é.mp4");
+    let mut generate = Command::new(&tools.ffmpeg);
+    generate.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x64:rate=10:duration=2",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=880:duration=2",
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-map",
+        "2:a",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        "-metadata:s:a:1",
+        "handler_name=Mic",
+    ]);
+    let output = generate.arg(&source).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = Command::new(&tools.ffmpeg)
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(&source)
+        .args(["-map", "0", "-c", "copy", "-metadata:s:a:1"])
+        .arg(format!("handler_name={}", "é".repeat(LINE_LIMIT)))
+        .arg(clips.join("large.mp4"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let outside = directory.path().join("outside.mp4");
+    fs::copy(&source, &outside).unwrap();
+    symlink(&outside, clips.join("escape.mp4")).unwrap();
+
+    // Hold the export until another client has used Core and requested cancellation.
+    // Opening the gate delegates to real FFmpeg with the worker's original arguments.
+    tools.ffmpeg = directory.path().join("gated-ffmpeg");
+    fs::write(
+        &tools.ffmpeg,
+        r#"#!/bin/sh
+: > "$0.started"
+while [ ! -f "$0.go" ]; do sleep 0.02; done
+exec ffmpeg "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&tools.ffmpeg, Permissions::from_mode(0o700)).unwrap();
+
+    let (mut core, inbox) =
+        Core::new(Box::new(MockBackend::new(clips.clone())), AudioPlan::Mixed).unwrap();
+    core.media.tools = tools;
+    let server_clips = clips.clone();
+    let server = thread::spawn(move || core.with_clips_dir(server_clips).run().unwrap());
+    let (mut trim, _) = peer(Feed::Control, &inbox);
+    let (mut other, _) = peer(Feed::Control, &inbox);
+    let (mut events, _) = peer(Feed::Control, &inbox);
+    send(&mut events, "subscribe");
+    assert_eq!(receive(&mut events), "ok");
+
+    for (command, expected) in [
+        ("probe ..%2Foutside.mp4", "err Invalid clip name"),
+        ("probe escape.mp4", "err Source must be a clip file"),
+        ("probe a%ZZ.mp4", "err Invalid clip name"),
+        ("probe large.mp4", "err Clip metadata exceeds the protocol line limit"),
+    ] {
+        send(&mut other, command);
+        assert_eq!(receive(&mut other), expected, "{command}");
+    }
+    let name = "a%20clip%20%25%20%C3%A9.mp4";
+    let command = format!("trim {name} 0 1000 2");
+    send(&mut trim, &command);
+    send(&mut trim, "caps");
+    assert_eq!(receive(&mut events), "event trim-progress 0");
+    let started = directory.path().join("gated-ffmpeg.started");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "FFmpeg was not started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    send(&mut other, "library");
+    assert!(receive(&mut other).contains(name));
+    send(&mut other, &format!("probe {name}"));
+    let reply = receive(&mut other);
+    let info: ClipInfo = serde_json::from_str(reply.strip_prefix("probe ").unwrap()).unwrap();
+    assert_eq!(info.duration, Duration::from_secs(2));
+    assert_eq!(info.streams[2].kind, StreamKind::Audio);
+    assert_eq!(info.streams[2].title(), Some("Mic"));
+    send(&mut other, &command);
+    assert_eq!(receive(&mut other), "err A trim is already running");
+    send(&mut other, "cancel-trim");
+    assert_eq!(receive(&mut other), "ok");
+    assert_eq!(receive(&mut trim), "err Media operation cancelled");
+    assert!(receive(&mut trim).starts_with("caps "));
+    assert_eq!(
+        receive(&mut events),
+        "event trim-failed Media operation cancelled"
+    );
+    assert!(!clips.join("a clip % é_trimmed.mp4").exists());
+    assert!(fs::read_dir(&clips).unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".shadowless-trim-")));
+
+    fs::write(directory.path().join("gated-ffmpeg.go"), b"").unwrap();
+    send(&mut trim, &command);
+    let saved = "a%20clip%20%25%20%C3%A9_trimmed.mp4";
+    assert_eq!(receive(&mut trim), format!("ok {saved}"));
+    let mut previous = None;
+    loop {
+        let frame = receive(&mut events);
+        let Some(progress) = frame.strip_prefix("event trim-progress ") else {
+            assert_eq!(frame, format!("event trim-done {saved}"));
+            break;
+        };
+        let progress: u8 = progress.parse().unwrap();
+        assert!(previous.map_or(progress == 0, |last| progress > last));
+        previous = Some(progress);
+    }
+    assert_eq!(previous, Some(100));
+    assert_eq!(receive(&mut events), "event library-changed");
+    send(&mut other, &format!("probe {saved}"));
+    let reply = receive(&mut other);
+    let info: ClipInfo = serde_json::from_str(reply.strip_prefix("probe ").unwrap()).unwrap();
+    let audio: Vec<_> = info
+        .streams
+        .iter()
+        .filter(|stream| stream.kind == StreamKind::Audio)
+        .collect();
+    assert_eq!(audio.len(), 1);
+    assert_eq!(audio[0].title(), Some("Mic"));
+    send(&mut other, "quit");
+    assert_eq!(receive(&mut other), "bye");
+    server.join().unwrap();
 }

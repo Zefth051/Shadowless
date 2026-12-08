@@ -48,6 +48,11 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
             *replay_seconds = stored;
         }
     }
+    // Stored video choices apply at launch too (the recorder takes them as arguments).
+    let video = settings
+        .as_ref()
+        .map(|path| shadowless_core_proto::Settings::load(path))
+        .map_or((String::from("h264"), 30), |s| (s.codec.unwrap_or_else(|| "h264".into()), s.fps.unwrap_or(30)));
     let library = match &backend {
         Backend::Mock { clips } | Backend::Gsr { clips, .. } => clips.clone(),
     };
@@ -75,7 +80,7 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
 
             let output = clips.clone();
             let backend = GsrBackend::new(
-                move |_, audio| Ok(gsr_command(&binary, &output, replay_seconds, audio)),
+                move |_, audio| Ok(gsr_command(&binary, &output, replay_seconds, &video, audio)),
                 Capabilities {
                     separate_mic: true,
                     dynamic_audio_tracks: Some(GSR_TRACK_LIMIT),
@@ -260,10 +265,10 @@ fn parse_audio(value: &OsStr) -> io::Result<AudioPlan> {
     Ok(AudioPlan::Tracks(tracks))
 }
 
-fn gsr_command(binary: &Path, clips: &Path, replay_seconds: u32, audio: &AudioPlan) -> Command {
+fn gsr_command(binary: &Path, clips: &Path, replay_seconds: u32, video: &(String, u32), audio: &AudioPlan) -> Command {
     let mut command = Command::new(binary);
     command
-        .args(["-f", "30", "-k", "h264", "-c", "mp4", "-r"])
+        .args(["-f", &video.1.to_string(), "-k", &video.0, "-c", "mp4", "-r"])
         .arg(replay_seconds.to_string())
         .args([
             "-restart-replay-on-save",

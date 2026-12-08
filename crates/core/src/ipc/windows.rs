@@ -5,7 +5,7 @@ use crate::EngineHostConfig;
 use contracts::{AudioPlan, CaptureBackend};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
@@ -42,7 +42,7 @@ pub fn serve_with_audio(
     backend: Box<dyn CaptureBackend>,
     audio: AudioPlan,
 ) -> io::Result<u64> {
-    serve_inner(socket, backend, audio, None)
+    serve_inner(socket, backend, audio, None, None)
 }
 
 /// Serve Core IPC using the configured EngineHost as the capture backend.
@@ -56,13 +56,21 @@ pub fn serve_with_engine_host(
     // generic supervisor stops accepting capture callbacks during teardown
     // and interprets any Failed callback as a failing graph.
     let (outcomes, events) = mpsc::channel();
+    let clips = config.replay_settings["outputDirectory"]
+        .as_str()
+        .map(PathBuf::from)
+        .or_else(|| {
+            // Match the replay backend's default output directory.
+            std::env::var_os("USERPROFILE")
+                .map(|profile| PathBuf::from(profile).join("Videos").join("Shadowless"))
+        });
     let backend = crate::engine_host::replay_backend(
         config,
         Arc::new(move |event| {
             let _ = outcomes.send(event);
         }),
     )?;
-    serve_inner(socket, backend, AudioPlan::Mixed, Some(events))
+    serve_inner(socket, backend, AudioPlan::Mixed, Some(events), clips)
 }
 
 fn serve_inner(
@@ -70,6 +78,7 @@ fn serve_inner(
     backend: Box<dyn CaptureBackend>,
     audio: AudioPlan,
     outcomes: Option<mpsc::Receiver<contracts::Event>>,
+    clips: Option<PathBuf>,
 ) -> io::Result<u64> {
     let control = pipe_name(socket)?;
     let overlay = pipe_name(&overlay_socket_path(socket))?;
@@ -79,6 +88,10 @@ fn serve_inner(
     let overlay_pipe = create_pipe(&overlay, &acl, true)?;
     let stop = Signal::new()?;
     let (core, inbox) = Core::new(backend, audio)?;
+    let core = match clips {
+        Some(dir) => core.with_clips_dir(dir),
+        None => core,
+    };
     thread::scope(|scope| {
         let stop = &stop;
         let spawned = (|| {
