@@ -22,6 +22,7 @@ export component SettingsPage inherits Rectangle {
     in property <string> disk-text;
     in property <string> audio-app-hint;
     in property <string> audio-app-text;
+    in property <string> audio-app-status;
     in property <string> audio-input-current;
     in property <[string]> audio-input-labels;
     in property <string> audio-output-current;
@@ -136,6 +137,7 @@ export component SettingsPage inherits Rectangle {
                     output-current: root.d-output;
                     input-current: root.d-input;
                     app-text: root.audio-app-text;
+                    app-status: root.audio-app-status;
                     app-hint: root.audio-app-hint;
                     stage(k, v) => { root.stage(k, v); }
                     stage-audio(k, v) => { root.stage-device(k, v); }

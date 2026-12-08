@@ -46,6 +46,8 @@ pub struct StreamInfo {
     pub height: Option<u32>,
     pub channels: Option<u32>,
     pub avg_frame_rate: Option<String>,
+    /// bits per second as FFprobe prints it; absent for some containers.
+    pub bit_rate: Option<String>,
     #[serde(default)]
     tags: StreamTags,
     #[serde(default)]
@@ -101,6 +103,35 @@ pub struct ClipInfo {
     pub streams: Vec<StreamInfo>,
 }
 
+/// What the output-settings popup needs to label "Current · …" options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VideoInfo {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub bitrate_kbps: Option<u32>,
+    pub fps: Option<u32>,
+}
+
+impl ClipInfo {
+    /// The first real video stream (a cover picture does not count).
+    pub fn video(&self) -> Option<VideoInfo> {
+        let v = self.streams.iter().find(|s| s.kind == StreamKind::Video && !s.is_attached_picture())?;
+        let fps = v.avg_frame_rate.as_deref().and_then(|r| {
+            let (n, d) = r.split_once('/')?;
+            let (n, d) = (n.parse::<f64>().ok()?, d.parse::<f64>().ok()?);
+            (d > 0.0 && n > 0.0).then(|| (n / d).round() as u32)
+        });
+        Some(VideoInfo {
+            codec: v.codec.clone().unwrap_or_default(),
+            width: v.width?,
+            height: v.height?,
+            bitrate_kbps: v.bit_rate.as_deref().and_then(|b| b.parse::<u64>().ok()).map(|b| (b / 1000) as u32),
+            fps,
+        })
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub enum AudioSelection<'a> {
     #[default]
@@ -128,8 +159,50 @@ pub struct TrimRequest<'a> {
     pub audio: AudioSelection<'a>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioCodec {
+    Aac,
+    Opus,
+}
+
+/// The output-settings popup. `None` everywhere keeps the original streams (copied in Fast mode).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportSettings {
+    pub video_codec: Option<VideoCodec>,
+    pub audio_codec: Option<AudioCodec>,
+    /// Scale down to at most this height, never up; width follows the aspect ratio.
+    pub max_height: Option<u32>,
+    pub video_kbps: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Destination {
+    /// A new `<name>_trimmed` sibling; the original is never touched.
+    #[default]
+    NewFile,
+    /// The result replaces the original only after it was fully written; a failure leaves the original as it was.
+    Overwrite,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExportRequest<'a> {
+    pub trim: TrimRequest<'a>,
+    /// Mix the selected audio tracks into one (needs at least two; re-encodes audio).
+    pub merge_audio: bool,
+    pub settings: &'a ExportSettings,
+    pub destination: Destination,
+}
+
 #[derive(Debug)]
 pub enum MediaError {
+    /// The original is open elsewhere (Windows sharing violation) and could not be replaced; nothing changed.
+    InUse,
     Cancelled,
     InvalidSource(&'static str),
     InvalidRange,
@@ -157,6 +230,7 @@ impl fmt::Display for MediaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => f.write_str("Media operation cancelled"),
+            Self::InUse => f.write_str("The original clip is in use and cannot be replaced; it was not changed"),
             Self::InvalidSource(reason) => f.write_str(reason),
             Self::InvalidRange => {
                 f.write_str("Trim range must be within the clip and at least one microsecond long")
@@ -207,7 +281,7 @@ fn prune_cache(dir: &Path, keep: usize) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     let mut files: Vec<_> = entries
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jpg"))
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jpg" || x == "png"))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     if files.len() > keep {
@@ -282,6 +356,52 @@ impl MediaService {
         Ok(target)
     }
 
+    /// A PNG of one audio track's waveform (`width` x `height`), generated on demand and cached like thumbnails.
+    pub fn waveform(
+        &self,
+        source: &Path,
+        audio_stream: u32,
+        width: u32,
+        height: u32,
+        cache_dir: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf, MediaError> {
+        use std::hash::{Hash, Hasher};
+        cancel.check()?;
+        let (path, format) = self.resolve(source)?;
+        let info = self.probe_clip(&path, format, cancel)?;
+        if !info.streams.iter().any(|s| s.kind == StreamKind::Audio && s.index == audio_stream) {
+            return Err(MediaError::InvalidAudioStream(audio_stream));
+        }
+        let (width, height) = (width.clamp(64, 4096), height.clamp(16, 512));
+        let meta = fs::metadata(&path)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (&path, meta.len(), meta.modified().ok(), audio_stream, width, height).hash(&mut hasher);
+        fs::create_dir_all(cache_dir)?;
+        let target = cache_dir.join(format!("wave-{:016x}.png", hasher.finish()));
+        if target.metadata().is_ok_and(|m| m.len() > 0) {
+            return Ok(target);
+        }
+        let temporary = tempfile::Builder::new().prefix(".wave-").suffix(".png").tempfile_in(cache_dir)?.into_temp_path();
+        let mut command = Command::new(&self.tools.ffmpeg);
+        command.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats"]);
+        input_options(&mut command, format);
+        command
+            .arg("-i")
+            .arg(&path)
+            .arg("-filter_complex")
+            .arg(format!("[0:{audio_stream}]aformat=channel_layouts=mono,showwavespic=s={width}x{height}:colors=0xB69AF7[w]"))
+            .args(["-map", "[w]", "-frames:v", "1", "-y"])
+            .arg(&temporary);
+        process::run(command, cancel, Duration::from_secs(60), |_| Ok(()), || {})?;
+        if temporary.metadata().map_or(true, |m| m.len() == 0) {
+            return Err(MediaError::EmptyExport);
+        }
+        temporary.persist(&target).map_err(|e| MediaError::Io(e.error))?;
+        prune_cache(cache_dir, 400);
+        Ok(target)
+    }
+
     /// Copies the first video stream and selected audio into a new sibling file
     /// in the source container.
     /// Stream copy can include preroll from the preceding keyframe. Progress is
@@ -291,8 +411,26 @@ impl MediaService {
         &self,
         request: TrimRequest<'_>,
         cancel: &CancellationToken,
+        progress: impl FnMut(f64),
+    ) -> Result<PathBuf, MediaError> {
+        let settings = ExportSettings::default();
+        self.export(
+            ExportRequest { trim: request, merge_audio: false, settings: &settings, destination: Destination::NewFile },
+            cancel,
+            progress,
+        )
+    }
+
+    /// `trim` plus the original editor's export options: output settings (codecs, height, bitrate), mixing the selected
+    /// tracks into one, and replacing the original. Everything is written to a temporary file next to the source first;
+    /// the original is only replaced once that file is complete and flushed, so any failure or cancellation leaves it intact.
+    pub fn export(
+        &self,
+        full: ExportRequest<'_>,
+        cancel: &CancellationToken,
         mut progress: impl FnMut(f64),
     ) -> Result<PathBuf, MediaError> {
+        let request = full.trim;
         cancel.check()?;
         let start = request.start.as_micros();
         let length = request.end.saturating_sub(request.start).as_micros();
@@ -327,6 +465,22 @@ impl MediaService {
             }
         };
 
+        let settings = full.settings;
+        let reencode_video = request.mode == TrimMode::Precise
+            || settings.video_codec.is_some()
+            || settings.max_height.is_some()
+            || settings.video_kbps.is_some();
+        let reencode_audio = request.mode == TrimMode::Precise || settings.audio_codec.is_some() || full.merge_audio;
+        if full.merge_audio && selected.len() < 2 {
+            return Err(MediaError::InvalidSource("Merging audio needs at least two selected tracks"));
+        }
+        if format.output == "webm" && (settings.video_codec.is_some() || settings.audio_codec.is_some()) {
+            return Err(MediaError::Incompatible("WebM exports keep the original codecs"));
+        }
+        if settings.max_height.is_some_and(|h| h < 16) || settings.video_kbps == Some(0) {
+            return Err(MediaError::InvalidSource("Output height must be at least 16 and bitrate positive"));
+        }
+
         let parent = source.parent().expect("resolved clip has a parent");
         let temporary = tempfile::Builder::new()
             .prefix(".shadowless-trim-")
@@ -356,16 +510,44 @@ impl MediaService {
             .arg(format!("{length}us"))
             .arg("-map")
             .arg(format!("0:{}", video.index));
-        for index in selected {
-            command.arg("-map").arg(format!("0:{index}"));
+        if full.merge_audio {
+            // One mixed track; `normalize=0` keeps each source at its own level instead of dividing by the count.
+            let inputs: String = selected.iter().map(|i| format!("[0:{i}]")).collect();
+            command
+                .arg("-filter_complex")
+                .arg(format!("{inputs}amix=inputs={}:normalize=0:duration=longest[mixed]", selected.len()))
+                .args(["-map", "[mixed]"]);
+        } else {
+            for index in selected {
+                command.arg("-map").arg(format!("0:{index}"));
+            }
         }
-        match request.mode {
-            TrimMode::Fast => command.args(["-c", "copy"]),
-            TrimMode::Precise => command.args([
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k",
-            ]),
-        };
+        if !reencode_video && !reencode_audio {
+            command.args(["-c", "copy"]);
+        } else {
+            if reencode_video {
+                let hevc = settings.video_codec == Some(VideoCodec::Hevc);
+                command.args(["-c:v", if hevc { "libx265" } else { "libx264" }, "-preset", "veryfast", "-pix_fmt", "yuv420p"]);
+                match settings.video_kbps {
+                    Some(kbps) => command.arg("-b:v").arg(format!("{kbps}k")),
+                    None => command.args(["-crf", if hevc { "22" } else { "18" }]),
+                };
+                if let Some(height) = settings.max_height {
+                    command.arg("-vf").arg(format!("scale=-2:'min(ih,{height})'"));
+                }
+                if hevc && format.output == "mp4" {
+                    command.args(["-tag:v", "hvc1"]);
+                }
+            } else {
+                command.args(["-c:v", "copy"]);
+            }
+            if reencode_audio {
+                let opus = settings.audio_codec == Some(AudioCodec::Opus);
+                command.args(["-c:a", if opus { "libopus" } else { "aac" }, "-b:a", "192k"]);
+            } else {
+                command.args(["-c:a", "copy"]);
+            }
+        }
         command.args(["-avoid_negative_ts", "make_zero"]);
         if format.input == "mov" {
             command.args(["-movflags", "+faststart"]);
@@ -392,7 +574,22 @@ impl MediaService {
         if fs::metadata(&temporary)?.len() == 0 {
             return Err(MediaError::EmptyExport);
         }
-        let destination = publish(temporary, &source, "_trimmed", cancel)?;
+        let destination = match full.destination {
+            Destination::NewFile => publish(temporary, &source, "_trimmed", cancel)?,
+            Destination::Overwrite => {
+                fs::File::open(&temporary)?.sync_all()?;
+                cancel.check()?;
+                // Same directory, so this is one atomic rename. On failure `temporary` is removed on drop.
+                temporary.persist(&source).map_err(|e| {
+                    if e.error.kind() == io::ErrorKind::PermissionDenied || e.error.raw_os_error() == Some(32) {
+                        MediaError::InUse
+                    } else {
+                        MediaError::Io(e.error)
+                    }
+                })?;
+                source.clone()
+            }
+        };
         progress(1.0);
         Ok(destination)
     }
@@ -505,7 +702,7 @@ impl MediaService {
         let mut command = Command::new(&self.tools.ffprobe);
         command.args([
             "-v", "error", "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,width,height,channels,avg_frame_rate:stream_tags=title,name,handler_name:stream_disposition=attached_pic",
+            "format=duration:stream=index,codec_type,codec_name,width,height,channels,avg_frame_rate,bit_rate:stream_tags=title,name,handler_name:stream_disposition=attached_pic",
             "-of", "json",
         ]);
         input_options(&mut command, format);

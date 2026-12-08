@@ -100,6 +100,7 @@ export component MainWindow inherits Window {
     in-out property <string> audio-output-current;
     in-out property <string> audio-input-current;
     in-out property <string> audio-app-text;
+    in-out property <string> audio-app-status;
     in-out property <string> audio-app-hint;
     in-out property <bool> setting-isolate: false;
     callback change-audio(string, string);
@@ -250,6 +251,7 @@ export component MainWindow inherits Window {
         replay: root.replay;
         audio-app-hint: root.audio-app-hint;
         audio-app-text: root.audio-app-text;
+        audio-app-status: root.audio-app-status;
         audio-input-current: root.audio-input-current;
         audio-input-labels: root.audio-input-labels;
         audio-output-current: root.audio-output-current;

@@ -4,7 +4,10 @@
 
 use super::{ClientId, Core, Feed, Inbox, Message, LINE_LIMIT};
 use crate::library::{self, escape};
-use shadowless_media::{AudioSelection, CancellationToken, MediaService, ToolPaths, TrimMode, TrimRequest};
+use shadowless_media::{
+    AudioCodec, AudioSelection, CancellationToken, Destination, ExportRequest, ExportSettings, MediaService, ToolPaths,
+    TrimMode, TrimRequest, VideoCodec,
+};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -14,17 +17,22 @@ pub(in crate::ipc) enum Kind {
     Probe,
     Trim,
     Thumb,
+    Waveform,
 }
 
 enum Operation {
     Probe,
     Thumb { at: Duration, width: u32 },
+    Waveform { stream: u32, width: u32, height: u32 },
     Merge(Vec<String>),
     Trim {
         start: Duration,
         end: Duration,
         tracks: Option<Vec<u32>>,
         mode: TrimMode,
+        settings: ExportSettings,
+        merge_audio: bool,
+        overwrite: bool,
     },
 }
 
@@ -37,29 +45,57 @@ impl Operation {
                 let width = fields.next().map_or(Some(160), |w| w.parse().ok())?;
                 Self::Thumb { at, width }
             }
+            Kind::Waveform => {
+                let stream = fields.next()?.parse().ok()?;
+                let width = fields.next()?.parse().ok()?;
+                let height = fields.next().map_or(Some(48), |h| h.parse().ok())?;
+                Self::Waveform { stream, width, height }
+            }
             Kind::Trim => {
                 let start = fields.next()?.parse().ok()?;
                 let end = fields.next()?.parse().ok()?;
-                let tracks = match fields.next() {
-                    None | Some("all") => None,
-                    Some("none") => Some(Vec::new()),
-                    Some(list) => Some(
-                        list.split(',')
-                            .map(str::parse)
-                            .collect::<Result<_, _>>()
-                            .ok()?,
-                    ),
-                };
-                let mode = match fields.next() {
-                    None | Some("fast") => TrimMode::Fast,
-                    Some("precise") => TrimMode::Precise,
-                    Some(_) => return None,
-                };
+                let (mut tracks, mut mode) = (None, None);
+                let (mut settings, mut merge_audio, mut overwrite) = (ExportSettings::default(), false, false);
+                // After the range: an optional track list, an optional mode, and export options in any order.
+                for token in fields.by_ref() {
+                    match token {
+                        "all" | "none" if tracks.is_none() => tracks = Some(if token == "none" { Some(Vec::new()) } else { None }),
+                        "fast" | "precise" if mode.is_none() => mode = Some(if token == "fast" { TrimMode::Fast } else { TrimMode::Precise }),
+                        "merge" if !merge_audio => merge_audio = true,
+                        "overwrite" if !overwrite => overwrite = true,
+                        _ => {
+                            if let Some((key, value)) = token.split_once('=') {
+                                match key {
+                                    "vcodec" if settings.video_codec.is_none() => settings.video_codec = Some(match value {
+                                        "h264" => VideoCodec::H264,
+                                        "hevc" => VideoCodec::Hevc,
+                                        _ => return None,
+                                    }),
+                                    "acodec" if settings.audio_codec.is_none() => settings.audio_codec = Some(match value {
+                                        "aac" => AudioCodec::Aac,
+                                        "opus" => AudioCodec::Opus,
+                                        _ => return None,
+                                    }),
+                                    "height" if settings.max_height.is_none() => settings.max_height = Some(value.parse().ok()?),
+                                    "kbps" if settings.video_kbps.is_none() => settings.video_kbps = Some(value.parse().ok()?),
+                                    _ => return None,
+                                }
+                            } else if tracks.is_none() {
+                                tracks = Some(Some(token.split(',').map(str::parse).collect::<Result<_, _>>().ok()?));
+                            } else {
+                                return None;
+                            }
+                        }
+                    }
+                }
                 Self::Trim {
                     start: Duration::from_millis(start),
                     end: Duration::from_millis(end),
-                    tracks,
-                    mode,
+                    tracks: tracks.flatten(),
+                    mode: mode.unwrap_or_default(),
+                    settings,
+                    merge_audio,
+                    overwrite,
                 }
             }
         };
@@ -78,6 +114,7 @@ pub(super) struct Workers {
     probe: Option<Worker>,
     trim: Option<Worker>,
     thumb: Option<Worker>,
+    waveform: Option<Worker>,
     pub(super) tools: ToolPaths,
 }
 
@@ -87,30 +124,31 @@ impl Workers {
             Kind::Probe => &mut self.probe,
             Kind::Trim => &mut self.trim,
             Kind::Thumb => &mut self.thumb,
+            Kind::Waveform => &mut self.waveform,
         }
     }
 
     pub(super) fn pending(&self, client: ClientId) -> bool {
-        [&self.probe, &self.trim, &self.thumb]
+        [&self.probe, &self.trim, &self.thumb, &self.waveform]
             .into_iter()
             .flatten()
             .any(|job| job.owner == client)
     }
 
     pub(super) fn disconnected(&self, client: ClientId) {
-        for job in [&self.probe, &self.thumb].into_iter().flatten().filter(|job| job.owner == client) {
+        for job in [&self.probe, &self.thumb, &self.waveform].into_iter().flatten().filter(|job| job.owner == client) {
             job.cancel.cancel();
         }
     }
 
     pub(super) fn cancel(&self) {
-        for job in [&self.probe, &self.trim, &self.thumb].into_iter().flatten() {
+        for job in [&self.probe, &self.trim, &self.thumb, &self.waveform].into_iter().flatten() {
             job.cancel.cancel();
         }
     }
 
     pub(super) fn join(self) {
-        for job in [self.probe, self.trim, self.thumb].into_iter().flatten() {
+        for job in [self.probe, self.trim, self.thumb, self.waveform].into_iter().flatten() {
             let _ = job.thread.join();
         }
     }
@@ -123,6 +161,7 @@ impl Core {
             Some("probe") => Kind::Probe,
             Some("trim") => Kind::Trim,
             Some("thumb") => Kind::Thumb,
+            Some("waveform") => Kind::Waveform,
             Some("cancel-trim") => {
                 if fields.next().is_some() {
                     self.reply(id, "err usage: cancel-trim".into());
@@ -157,7 +196,8 @@ impl Core {
                 .ok_or("Invalid clip name")?;
             let operation = Operation::parse(kind, fields).ok_or(match kind {
                 Kind::Probe => "usage: probe <escaped-name>",
-                Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise]",
+                Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise] [merge] [overwrite] [vcodec=h264|hevc] [acodec=aac|opus] [height=N] [kbps=N]",
+                Kind::Waveform => "usage: waveform <escaped-name> <audio_stream> <width> [height]",
                 Kind::Thumb => "usage: thumb <escaped-name> <at_ms> [width]",
             })?;
             self.start_media(id, kind, name, operation)
@@ -183,6 +223,7 @@ impl Core {
                 Kind::Probe => "A probe is already running",
                 Kind::Trim => "A trim is already running",
                 Kind::Thumb => "A thumbnail is already being generated",
+                Kind::Waveform => "A waveform is already being generated",
             });
         }
         let cancel = CancellationToken::new();
@@ -211,6 +252,7 @@ impl Core {
         let reply = match (kind, result) {
             (Kind::Probe, Ok(json)) => format!("probe {json}"),
             (Kind::Thumb, Ok(path)) => format!("thumb {path}"),
+            (Kind::Waveform, Ok(path)) => format!("waveform {path}"),
             (Kind::Trim, Ok(name)) => {
                 self.broadcast(Feed::Control, "event trim-progress 100");
                 self.broadcast(Feed::Control, &format!("event trim-done {name}"));
@@ -284,6 +326,11 @@ fn run(
                 let path = service.thumbnail(source, at, width, &cache, cancel)?;
                 Ok(escape(path.to_str().ok_or("Invalid cache path")?))
             }
+            Operation::Waveform { stream, width, height } => {
+                let cache = thumbnail_cache().ok_or("No cache directory available")?;
+                let path = service.waveform(source, stream, width, height, &cache, cancel)?;
+                Ok(escape(path.to_str().ok_or("Invalid cache path")?))
+            }
             Operation::Probe => {
                 let info = service.probe(source, cancel)?;
                 let json = serde_json::to_string(&info)?;
@@ -292,8 +339,8 @@ fn run(
                 }
                 Ok(json)
             }
-            Operation::Trim { start, end, tracks, mode } => {
-                let request = TrimRequest {
+            Operation::Trim { start, end, tracks, mode, settings, merge_audio, overwrite } => {
+                let trim = TrimRequest {
                     mode,
                     source,
                     start,
@@ -304,7 +351,13 @@ fn run(
                 };
                 let mut last = 0;
                 let mut reported = Instant::now();
-                let output = service.trim(request, cancel, |fraction| {
+                let request = ExportRequest {
+                    trim,
+                    merge_audio,
+                    settings: &settings,
+                    destination: if overwrite { Destination::Overwrite } else { Destination::NewFile },
+                };
+                let output = service.export(request, cancel, |fraction| {
                     let percent = (fraction * 100.0) as u8;
                     if percent > last
                         && percent < 100
@@ -406,6 +459,9 @@ mod tests {
             end: Duration::from_secs(1),
             tracks: None,
             mode: TrimMode::Fast,
+            settings: ExportSettings::default(),
+            merge_audio: false,
+            overwrite: false,
         }).unwrap();
         assert_eq!(clip_name(&trimmed).as_deref(), Some("A Game/clip_trimmed.mp4"));
         let merged = run_operation(Operation::Merge(vec![nested.into(), "flat.mp4".into()])).unwrap();
@@ -416,6 +472,65 @@ mod tests {
         std::os::unix::fs::symlink(root.join("flat.mp4"), root.join("A Game/link.mp4")).unwrap();
         let failure = run_operation(Operation::Merge(vec![nested.into(), "A Game/link.mp4".into()]));
         assert_eq!(failure.unwrap_err(), "Source must be a clip file");
+    }
+
+    fn ffmpeg_tools() -> Option<ToolPaths> {
+        let tools = ToolPaths::default();
+        [&tools.ffmpeg, &tools.ffprobe]
+            .iter()
+            .all(|t| std::process::Command::new(t).arg("-version").output().is_ok_and(|o| o.status.success()))
+            .then_some(tools)
+    }
+
+    fn parse_trim(args: &str) -> Option<Operation> {
+        Operation::parse(Kind::Trim, args.split_ascii_whitespace())
+    }
+
+    #[test]
+    fn trim_options_parse_in_any_order_and_reject_junk() {
+        let Some(Operation::Trim { tracks, mode, settings, merge_audio, overwrite, .. }) =
+            parse_trim("0 1000 1,2 precise overwrite merge vcodec=hevc acodec=opus height=720 kbps=4000")
+        else { panic!("valid") };
+        assert_eq!((tracks, mode, merge_audio, overwrite), (Some(vec![1, 2]), TrimMode::Precise, true, true));
+        assert_eq!((settings.video_codec, settings.audio_codec, settings.max_height, settings.video_kbps),
+            (Some(VideoCodec::Hevc), Some(AudioCodec::Opus), Some(720), Some(4000)));
+        // Options without a track list or mode, and in front of them.
+        let Some(Operation::Trim { tracks, mode, overwrite, .. }) = parse_trim("0 1000 overwrite none fast") else { panic!("valid") };
+        assert_eq!((tracks, mode, overwrite), (Some(vec![]), TrimMode::Fast, true));
+        let Some(Operation::Trim { tracks, mode, .. }) = parse_trim("0 1000") else { panic!("valid") };
+        assert_eq!((tracks, mode), (None, TrimMode::Fast));
+        for bad in ["0 1000 vcodec=vp9", "0 1000 acodec=mp3", "0 1000 height=x", "0 1000 height=1 height=2", "0 1000 bogus=1",
+            "0 1000 1 2", "0 1000 merge merge", "0 1000 precise fast", "0 1000 -1"] {
+            assert!(parse_trim(bad).is_none(), "{bad}");
+        }
+        assert!(matches!(Operation::parse(Kind::Waveform, "3 800".split_ascii_whitespace()), Some(Operation::Waveform { stream: 3, width: 800, height: 48 })));
+        assert!(Operation::parse(Kind::Waveform, "3".split_ascii_whitespace()).is_none());
+    }
+
+    #[test]
+    fn overwrite_and_waveform_run_through_the_media_service() {
+        let Some(tools) = ffmpeg_tools() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let ok = std::process::Command::new(&tools.ffmpeg)
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=10:duration=3",
+                "-f", "lavfi", "-i", "sine=duration=3", "-c:v", "mpeg4", "-c:a", "aac"])
+            .arg(root.join("c.mp4")).status().unwrap().success();
+        assert!(ok);
+        let cancel = CancellationToken::new();
+        let (inbox, _m) = std::sync::mpsc::sync_channel(8);
+        let go = |op| run(root.clone(), tools.clone(), "c.mp4", op, &cancel, &inbox);
+        let name = go(Operation::Trim {
+            start: Duration::ZERO, end: Duration::from_secs(1), tracks: None, mode: TrimMode::Fast,
+            settings: ExportSettings::default(), merge_audio: false, overwrite: true,
+        }).unwrap();
+        assert_eq!(clip_name(&name).as_deref(), Some("c.mp4"));
+        let info: shadowless_media::ClipInfo = serde_json::from_str(&go(Operation::Probe).unwrap()).unwrap();
+        assert!(info.duration < Duration::from_secs(2));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        let audio = info.streams.iter().find(|s| s.kind == shadowless_media::StreamKind::Audio).unwrap().index;
+        let reply = go(Operation::Waveform { stream: audio, width: 200, height: 32 }).unwrap();
+        assert!(reply.ends_with(".png") || reply.contains(".png"), "{reply}");
     }
 
     #[test]

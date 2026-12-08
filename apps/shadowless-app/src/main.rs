@@ -216,6 +216,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                     .collect::<Vec<_>>(),
             )));
         }
+        Update::AudioStatus(status) => window.set_audio_app_status(audio_status_text(status.as_ref()).into()),
         Update::Audio(devices) => {
             AUDIO.with(|a| a.borrow_mut().devices = devices);
             refresh_audio(window);
@@ -312,6 +313,28 @@ fn unescape_setting(value: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One line about application audio, from what the capture really does. Empty when nothing is known or running, so no
+/// control can claim a track is being recorded when it is not.
+fn audio_status_text(status: Option<&worker::AudioStatus>) -> String {
+    let Some(s) = status.filter(|s| s.running) else { return String::new() };
+    let mut parts = Vec::new();
+    if !s.skipped.is_empty() {
+        parts.push(format!("Not recorded: {}. Application audio is unavailable on this recorder; other tracks are unchanged.", s.skipped.join(", ")));
+    }
+    if !s.captured.is_empty() {
+        let list = s.captured.join(", ");
+        parts.push(if s.unconfirmed {
+            format!("Trying to record: {list}. This recorder cannot confirm application audio.")
+        } else {
+            format!("Recording: {list}.")
+        });
+    }
+    if s.restart_required {
+        parts.push("Saved changes apply the next time capture starts.".to_owned());
+    }
+    parts.join(" ")
 }
 
 fn refresh_audio(window: &MainWindow) {
@@ -600,5 +623,37 @@ fn clip_row(file: ClipFile) -> Clip {
         size: format!("{} B", file.bytes).into(),
         modified: modified.into(),
         selected: false,
+    }
+}
+
+#[cfg(test)]
+mod audio_status_tests {
+    use super::{audio_status_text, worker::AudioStatus};
+
+    fn s(f: impl FnOnce(&mut AudioStatus)) -> AudioStatus {
+        let mut s = AudioStatus { running: true, ..AudioStatus::default() };
+        f(&mut s);
+        s
+    }
+
+    #[test]
+    fn says_nothing_unless_a_capture_is_running() {
+        assert_eq!(audio_status_text(None), "");
+        let stopped = AudioStatus { captured: vec!["Zen".into()], ..AudioStatus::default() };
+        assert_eq!(audio_status_text(Some(&stopped)), "");
+    }
+
+    #[test]
+    fn skipped_apps_are_never_reported_as_recorded() {
+        let text = audio_status_text(Some(&s(|s| s.skipped = vec!["Zen".into()])));
+        assert!(text.contains("Not recorded: Zen") && !text.contains("Recording"), "{text}");
+    }
+
+    #[test]
+    fn unconfirmed_support_says_trying_not_recording() {
+        let text = audio_status_text(Some(&s(|s| { s.captured = vec!["Zen".into()]; s.unconfirmed = true; })));
+        assert!(text.starts_with("Trying to record: Zen") && !text.contains("Recording:"), "{text}");
+        let ok = audio_status_text(Some(&s(|s| s.captured = vec!["Zen".into()])));
+        assert_eq!(ok, "Recording: Zen.");
     }
 }

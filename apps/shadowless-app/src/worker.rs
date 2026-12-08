@@ -21,8 +21,23 @@ pub enum Update {
     Clips(Vec<ClipFile>, String),
     Settings(Vec<(String, String)>),
     Audio(AudioDevices),
+    /// What the running capture really records for application audio (`None`: Core could not say).
+    AudioStatus(Option<AudioStatus>),
     Shortcuts(ShortcutStatus),
     Editor(EditorUpdate),
+}
+
+/// Application-audio facts taken from Core's effective audio state, never from the saved settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioStatus {
+    /// A capture is running, so `captured`/`skipped` describe it.
+    pub running: bool,
+    pub captured: Vec<String>,
+    pub skipped: Vec<String>,
+    /// The recorder could not confirm application capture; the tracks are attempted anyway.
+    pub unconfirmed: bool,
+    /// Saved audio settings differ from the running capture.
+    pub restart_required: bool,
 }
 
 pub enum EditorUpdate {
@@ -192,6 +207,27 @@ impl Session {
     /// Device discovery is best effort: a recorder without it leaves the pickers on "Default".
     fn publish_audio(&mut self, publish: &Publish) -> bool {
         publish(Update::Audio(self.commands.audio_devices().unwrap_or_default()))
+            && self.publish_audio_status(publish)
+    }
+
+    fn publish_audio_status(&mut self, publish: &Publish) -> bool {
+        use shadowless_client::{AudioPlan, AudioTrackSource};
+        let status = self.commands.effective_audio().ok().map(|state| {
+            let mut status = AudioStatus { restart_required: !state.restart_required.is_empty(), ..AudioStatus::default() };
+            if let Some(effective) = state.effective {
+                status.running = true;
+                status.unconfirmed = effective.fallback.iter().any(|r| r == "ApplicationAudioUnconfirmed");
+                status.skipped = effective.skipped_apps;
+                if let AudioPlan::Tracks(tracks) = &effective.plan {
+                    status.captured = tracks.iter().filter_map(|t| match &t.source {
+                        AudioTrackSource::Application(app) => Some(app.clone()),
+                        _ => None,
+                    }).collect();
+                }
+            }
+            status
+        });
+        publish(Update::AudioStatus(status))
     }
 
     fn publish_shortcuts(&mut self, publish: &Publish) -> bool {
@@ -225,9 +261,12 @@ impl Session {
                 let Some(event) = next_event(&self.overlay, "capture state")? else {
                     break;
                 };
-                if dashboard.capture_event(event) && !publish(Update::Dashboard(dashboard.clone()))
-                {
-                    return Ok(());
+                if dashboard.capture_event(event) {
+                    if !publish(Update::Dashboard(dashboard.clone())) {
+                        return Ok(());
+                    }
+                    // Start/stop/restart changes what is really being recorded.
+                    self.publish_audio_status(publish);
                 }
             }
             for _ in 0..EVENT_BATCH {
@@ -366,6 +405,7 @@ impl Session {
                             let result = self.commands.set_setting(&key, &value);
                             if result.is_ok() {
                                 self.publish_settings(publish)?;
+                                self.publish_audio_status(publish);
                             }
                             // Also after a rejection: the field must show what Core really has.
                             if key.starts_with("shortcut_") {

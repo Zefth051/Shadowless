@@ -14,6 +14,7 @@ export component AudioSection inherits VerticalLayout {
     in property <string> output-current;
     in property <string> input-current;
     in property <string> app-text;
+    in property <string> app-status;
     in property <string> app-hint;
     callback stage(string, string);
     callback stage-audio(string, string);
@@ -56,6 +57,7 @@ export component AudioSection inherits VerticalLayout {
                     text: root.app-text;
                     accepted(v) => { root.stage-audio("app", v); }
                 }
+                if root.app-status != "" : Text { text: root.app-status; font-size: 11px; color: Theme.accent; wrap: word-wrap; }
                 if root.app-hint != "" : Text { text: root.app-hint; font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }
             }
             ToggleRow {

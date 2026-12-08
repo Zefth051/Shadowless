@@ -16,6 +16,18 @@ pub use audio::{
 };
 pub use capture::{ApplyError, CaptureCapabilities, CaptureCatalogEntry, CaptureCatalogPage, CaptureStorage, EffectiveCapture};
 pub use event::CoreEvent;
+
+/// Options of [Client::export]. `video_codec`: `h264|hevc`; `audio_codec`: `aac|opus`; empty = keep the original streams.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportOptions {
+    pub precise: bool,
+    pub merge_audio: bool,
+    pub overwrite: bool,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub max_height: Option<u32>,
+    pub video_kbps: Option<u32>,
+}
 pub use shadowless_media::{ClipInfo, StreamInfo, StreamKind};
 
 use event::EventDecoder;
@@ -430,6 +442,63 @@ impl Client {
             .filter(|name| !name.is_empty())
             .and_then(unescape)
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core trim reply"))
+    }
+
+    /// Path of a cached PNG waveform of one audio stream (absolute FFmpeg stream index from `probe`).
+    pub fn waveform(&mut self, name: &str, audio_stream: u32, width: u32, height: u32) -> io::Result<PathBuf> {
+        let reply = self.request(&format!("waveform {} {audio_stream} {width} {height}", escape(name)))?;
+        check_error(&reply)?;
+        reply
+            .strip_prefix("waveform ")
+            .and_then(unescape)
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core waveform reply"))
+    }
+
+    /// The editor's export: [Self::trim_mode] plus output settings, one mixed audio track and replacing the original.
+    /// With `overwrite` the returned name is `name` itself and the original is untouched if anything fails.
+    pub fn export(
+        &mut self,
+        name: &str,
+        start_ms: u64,
+        end_ms: u64,
+        tracks: Option<&[u32]>,
+        options: &ExportOptions,
+    ) -> io::Result<String> {
+        let mut command = format!("trim {} {start_ms} {end_ms}", escape(name));
+        match tracks {
+            None => command.push_str(" all"),
+            Some([]) => command.push_str(" none"),
+            Some(indices) => {
+                command.push(' ');
+                let list: Vec<String> = indices.iter().map(u32::to_string).collect();
+                command.push_str(&list.join(","));
+            }
+        }
+        command.push_str(if options.precise { " precise" } else { " fast" });
+        if options.merge_audio {
+            command.push_str(" merge");
+        }
+        if options.overwrite {
+            command.push_str(" overwrite");
+        }
+        for (key, value) in [("vcodec", options.video_codec.clone()), ("acodec", options.audio_codec.clone()),
+            ("height", options.max_height.map(|v| v.to_string())), ("kbps", options.video_kbps.map(|v| v.to_string()))] {
+            if let Some(value) = value {
+                // Values come from the UI's fixed lists; keep the wire safe regardless.
+                if !value.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    return Err(io::Error::new(ErrorKind::InvalidInput, "Invalid export option"));
+                }
+                let _ = write!(command, " {key}={value}");
+            }
+        }
+        let reply = self.request(&command)?;
+        check_error(&reply)?;
+        reply
+            .strip_prefix("ok ")
+            .filter(|name| !name.is_empty())
+            .and_then(unescape)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core export reply"))
     }
 
     /// Join 2 to 16 clips (same codecs and size) into a new `_merged` clip; progress and the
