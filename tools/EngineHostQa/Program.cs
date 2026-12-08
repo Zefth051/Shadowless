@@ -28,6 +28,8 @@ async Task<JsonElement> Ask(NamedPipeClientStream s, StreamReader r, string json
     return JsonDocument.Parse(line ?? throw new IOException("closed")).RootElement.Clone();
 }
 
+using var overall = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+overall.Token.Register(() => { Console.WriteLine("FAIL overall QA timeout"); Environment.Exit(1); });
 using Process child = Start(pipe);
 try
 {
@@ -43,16 +45,17 @@ try
     var acl = await Ask(c1, r1, "{\"cmd\":\"acl\"}");
     string me = WindowsIdentity.GetCurrent().User!.Value;
     var sids = acl.GetProperty("entries").EnumerateArray().Select(e => (sid: e.GetProperty("sid").GetString()!, type: e.GetProperty("type").GetString()!)).ToList();
-    string[] broad = { "S-1-1-0", "S-1-5-11", "S-1-5-32-545", "S-1-5-7" };   // Everyone, Authenticated Users, Users, Anonymous
-    Check("pipe DACL has no broad principals", sids.All(x => !broad.Contains(x.sid)) && sids.Any(x => x.sid == me), string.Join(",", sids.Select(x => x.type + ":" + x.sid)));
+    string[] broad = { "S-1-1-0", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-544", "S-1-5-7" };   // Everyone, Authenticated Users, Users, Administrators, Anonymous
+    Check("pipe DACL is exactly the current user (no Everyone/Users/Administrators/Anonymous)", sids.Count == 1 && sids[0].sid == me && sids[0].type == "Allow" && sids.All(x => !broad.Contains(x.sid)), string.Join(",", sids.Select(x => x.type + ":" + x.sid)));
     c1.Dispose();   // client vanishes without goodbye
     var (c2, r2) = await Connect();
     var hello2 = await Ask(c2, r2, "{\"cmd\":\"hello\",\"v\":1}");
     Check("reconnect works and host state (connection counter) survived", hello2.GetProperty("connection").GetInt64() > conn1, $"{conn1}->{hello2.GetProperty("connection").GetInt64()}");
     // oversized line: only that client is dropped
     var big = Encoding.UTF8.GetBytes(new string('x', 70_000) + "\n");
-    try { await c2.WriteAsync(big); await c2.FlushAsync(); } catch (IOException) { }
-    string? errLine = null; try { errLine = await r2.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch (IOException) { }
+    using (var wcts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+    { try { await c2.WriteAsync(big, wcts.Token); await c2.FlushAsync(wcts.Token); } catch (Exception e) when (e is IOException or OperationCanceledException) { } }
+    string? errLine = null; try { errLine = await r2.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch (Exception e) when (e is IOException or TimeoutException) { }
     Check("oversized line answered with error", errLine != null && errLine.Contains("oversized"), errLine ?? "(none)");
     c2.Dispose();
     var (c3, r3) = await Connect();

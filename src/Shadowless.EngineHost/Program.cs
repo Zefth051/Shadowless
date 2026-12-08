@@ -34,12 +34,17 @@ public static class Program
         long connections = 0;
         bool shutdown = false;
         // One server instance for the whole process lifetime (maxNumberOfServerInstances: 1 => a second host on the same name fails to start).
-        // CurrentUserOnly => DACL for the current user only. Closing a client only Disconnect()s; engine state and the pipe name are never released.
+        // DACL = current user only. Closing a client only Disconnect()s; engine state and the pipe name are never released.
         NamedPipeServerStream server;
         try
         {
-            server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+            // Explicit DACL: exactly the current user's SID. (PipeOptions.CurrentUserOnly alone grants the token OWNER, which is the
+            // Administrators group for an elevated user: CI showed S-1-5-32-544.) No Everyone/Users/Anonymous/network ACEs.
+            var security = new PipeSecurity();
+            security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User!,
+                PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance, AccessControlType.Allow));
+            server = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous, 0, 0, security);
         }
         catch (IOException ex)
         {
