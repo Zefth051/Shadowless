@@ -3,7 +3,7 @@
 //! go to control subscribers. One trim runs at a time and survives a requester disconnect.
 
 use super::{ClientId, Core, Feed, Inbox, Message, LINE_LIMIT};
-use shadowless_media::{AudioSelection, CancellationToken, MediaService, ToolPaths, TrimRequest};
+use shadowless_media::{AudioSelection, CancellationToken, MediaService, ToolPaths, TrimMode, TrimRequest};
 use std::ffi::OsStr;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -18,10 +18,12 @@ pub(in crate::ipc) enum Kind {
 
 enum Operation {
     Probe,
+    Merge(Vec<String>),
     Trim {
         start: Duration,
         end: Duration,
         tracks: Option<Vec<u32>>,
+        mode: TrimMode,
     },
 }
 
@@ -42,10 +44,16 @@ impl Operation {
                             .ok()?,
                     ),
                 };
+                let mode = match fields.next() {
+                    None | Some("fast") => TrimMode::Fast,
+                    Some("precise") => TrimMode::Precise,
+                    Some(_) => return None,
+                };
                 Self::Trim {
                     start: Duration::from_millis(start),
                     end: Duration::from_millis(end),
                     tracks,
+                    mode,
                 }
             }
         };
@@ -117,6 +125,20 @@ impl Core {
                 }
                 return true;
             }
+            Some("merge") => {
+                let names: Option<Vec<String>> = fields.map(clip_name).collect();
+                let result = match names {
+                    Some(names) if (2..=16).contains(&names.len()) => {
+                        let first = names[0].clone();
+                        self.start_media(id, Kind::Trim, first, Operation::Merge(names))
+                    }
+                    _ => Err("usage: merge <escaped-name> <escaped-name> ... (2 to 16 clips)"),
+                };
+                if let Err(reason) = result {
+                    self.reply(id, format!("err {reason}"));
+                }
+                return true;
+            }
             _ => return false,
         };
         let result = (|| {
@@ -126,7 +148,7 @@ impl Core {
                 .ok_or("Invalid clip name")?;
             let operation = Operation::parse(kind, fields).ok_or(match kind {
                 Kind::Probe => "usage: probe <escaped-name>",
-                Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...]",
+                Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise]",
             })?;
             self.start_media(id, kind, name, operation)
         })();
@@ -236,7 +258,26 @@ fn run(
         if !dir.join(source).symlink_metadata()?.is_file() {
             return Err("Source must be a clip file".into());
         }
+        if let Operation::Merge(names) = &operation {
+            let paths: Vec<&Path> = names.iter().map(Path::new).collect();
+            let mut last = 0;
+            let mut reported = Instant::now();
+            let output = service.merge(&paths, cancel, |fraction| {
+                let percent = (fraction * 100.0) as u8;
+                if percent > last
+                    && percent < 100
+                    && reported.elapsed() >= Duration::from_millis(100)
+                    && inbox.try_send(Message::TrimProgress(percent)).is_ok()
+                {
+                    last = percent;
+                    reported = Instant::now();
+                }
+            })?;
+            let file = output.file_name().and_then(OsStr::to_str).ok_or("Invalid export name")?;
+            return Ok(escape(file));
+        }
         match operation {
+            Operation::Merge(_) => unreachable!(),
             Operation::Probe => {
                 let info = service.probe(source, cancel)?;
                 let json = serde_json::to_string(&info)?;
@@ -245,8 +286,9 @@ fn run(
                 }
                 Ok(json)
             }
-            Operation::Trim { start, end, tracks } => {
+            Operation::Trim { start, end, tracks, mode } => {
                 let request = TrimRequest {
+                    mode,
                     source,
                     start,
                     end,

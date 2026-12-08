@@ -315,6 +315,19 @@ impl Client {
         end_ms: u64,
         tracks: Option<&[u32]>,
     ) -> io::Result<String> {
+        self.trim_mode(name, start_ms, end_ms, tracks, false)
+    }
+
+    /// Like [Self::trim]; `precise` re-encodes so the cut is frame-accurate (slower, new
+    /// generation of the video), otherwise streams are copied from the preceding keyframe.
+    pub fn trim_mode(
+        &mut self,
+        name: &str,
+        start_ms: u64,
+        end_ms: u64,
+        tracks: Option<&[u32]>,
+        precise: bool,
+    ) -> io::Result<String> {
         let mut command = format!("trim {} {start_ms} {end_ms}", escape(name));
         match tracks {
             None => {}
@@ -329,6 +342,12 @@ impl Client {
                 }
             }
         }
+        if precise {
+            if tracks.is_none() {
+                command.push_str(" all");
+            }
+            command.push_str(" precise");
+        }
         let reply = self.request(&command)?;
         check_error(&reply)?;
         reply
@@ -336,6 +355,23 @@ impl Client {
             .filter(|name| !name.is_empty())
             .and_then(unescape)
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core trim reply"))
+    }
+
+    /// Join 2 to 16 clips (same codecs and size) into a new `_merged` clip; progress and the
+    /// outcome use the trim events. Returns the new clip name.
+    pub fn merge(&mut self, names: &[&str]) -> io::Result<String> {
+        let mut command = String::from("merge");
+        for name in names {
+            command.push(' ');
+            command.push_str(&escape(name));
+        }
+        let reply = self.request(&command)?;
+        check_error(&reply)?;
+        reply
+            .strip_prefix("ok ")
+            .filter(|name| !name.is_empty())
+            .and_then(unescape)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core merge reply"))
     }
 
     /// Request cancellation of the active trim. Its terminal event reports the outcome.

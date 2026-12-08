@@ -195,6 +195,10 @@ impl Core {
         let mut next = self.settings.clone();
         next.set(key, value)
             .map_err(contracts::BackendError::Transient)?;
+        #[cfg(target_os = "linux")]
+        if key == "autostart" {
+            crate::autostart::apply(next.autostart == Some(true)).map_err(contracts::BackendError::Transient)?;
+        }
         if let Some(path) = &self.settings_path {
             next.save(path)
                 .map_err(|e| contracts::BackendError::Transient(e.to_string()))?;

@@ -36,7 +36,8 @@ pub enum Command {
     Setting(String, String),
     Delete(String),
     Probe(String),
-    Trim { name: String, start_ms: u64, end_ms: u64, audio: bool },
+    Trim { name: String, start_ms: u64, end_ms: u64, audio: bool, precise: bool },
+    Merge(Vec<String>),
     CancelTrim,
 }
 
@@ -279,19 +280,29 @@ impl Session {
                             });
                             ("read the clip", result)
                         }
-                        Command::Trim { name, start_ms, end_ms, audio } => {
+                        Command::Trim { name, start_ms, end_ms, audio, precise } => {
                             // Own connections: the trim reply arrives when it finishes and must not
                             // block this loop; progress and the outcome come from the control feed.
                             let endpoint = self.endpoint.clone();
                             thread::spawn(move || {
                                 let tracks: Option<&[u32]> = if audio { None } else { Some(&[]) };
                                 if let Err(err) = Client::connect(&endpoint)
-                                    .and_then(|mut c| c.trim(&name, start_ms, end_ms, tracks))
+                                    .and_then(|mut c| c.trim_mode(&name, start_ms, end_ms, tracks, precise))
                                 {
                                     eprintln!("Shadowless: trim request failed: {err}");
                                 }
                             });
                             ("trim the clip", Ok(()))
+                        }
+                        Command::Merge(names) => {
+                            let endpoint = self.endpoint.clone();
+                            thread::spawn(move || {
+                                let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                                if let Err(err) = Client::connect(&endpoint).and_then(|mut c| c.merge(&refs)) {
+                                    eprintln!("Shadowless: merge request failed: {err}");
+                                }
+                            });
+                            ("merge the clips", Ok(()))
                         }
                         Command::CancelTrim => {
                             let endpoint = self.endpoint.clone();

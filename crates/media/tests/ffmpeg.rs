@@ -109,6 +109,7 @@ fn audio(info: &ClipInfo) -> Vec<&StreamInfo> {
 
 fn normal_request(source: &Path) -> TrimRequest<'_> {
     TrimRequest {
+        mode: Default::default(),
         source,
         start: Duration::from_secs(1),
         end: Duration::from_millis(2500),
@@ -179,6 +180,7 @@ fn probes_and_trims_original_packets_with_selected_audio() {
     let saved = service
         .trim(
             TrimRequest {
+                mode: Default::default(),
                 audio: AudioSelection::Keep(&selected),
                 ..normal_request(relative)
             },
@@ -216,6 +218,7 @@ fn probes_and_trims_original_packets_with_selected_audio() {
     let muted = service
         .trim(
             TrimRequest {
+                mode: Default::default(),
                 audio: AudioSelection::Keep(&[]),
                 start: Duration::from_millis(1250),
                 ..normal_request(&source)
@@ -278,6 +281,7 @@ fn copy_compatible_export_matrix() {
                 let saved = service
                     .trim(
                         TrimRequest {
+                            mode: Default::default(),
                             source: &name,
                             start: Duration::ZERO,
                             end: Duration::from_millis(500),
@@ -351,6 +355,7 @@ fn rejects_invalid_ranges_and_audio_indices() {
     let cancel = CancellationToken::new();
     for (start, end) in [(1200, 1200), (1200, 1000), (2900, 3100)] {
         let request = TrimRequest {
+            mode: Default::default(),
             start: Duration::from_millis(start),
             end: Duration::from_millis(end),
             ..normal_request(source)
@@ -362,6 +367,7 @@ fn rejects_invalid_ranges_and_audio_indices() {
     }
     for (indices, index) in [(&[0][..], 0), (&[99], 99), (&[1, 1], 1)] {
         let request = TrimRequest {
+            mode: Default::default(),
             audio: AudioSelection::Keep(indices),
             ..normal_request(source)
         };
@@ -522,4 +528,31 @@ exit 42
     );
     assert_eq!(progress, [0.0]);
     assert_eq!(fs::read_dir(&clips).unwrap().count(), 1);
+}
+
+#[test]
+fn precise_trim_is_frame_accurate_and_merge_joins_without_reencode() {
+    let Some(tools) = tools() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a.mp4");
+    generate(&tools, &source, "libx264", "aac");
+    let other = dir.path().join("b.mp4");
+    fs::copy(&source, &other).unwrap();
+    let service = MediaService::new(dir.path(), tools.clone()).unwrap();
+    let cancel = CancellationToken::new();
+    let saved = service
+        .trim(
+            TrimRequest { mode: shadowless_media::TrimMode::Precise, source: Path::new("a.mp4"), start: Duration::from_millis(1100), end: Duration::from_millis(2300), audio: AudioSelection::All },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+    let d = service.probe(&saved, &cancel).unwrap().duration.as_secs_f64();
+    assert!((1.15..=1.30).contains(&d), "precise duration {d}");
+    assert!(source.exists() && fs::metadata(&source).unwrap().len() > 0, "original untouched");
+    let merged = service.merge(&[Path::new("a.mp4"), Path::new("b.mp4")], &cancel, |_| {}).unwrap();
+    assert!(merged.file_name().unwrap().to_str().unwrap().ends_with("_merged.mp4"));
+    let d = service.probe(&merged, &cancel).unwrap().duration.as_secs_f64();
+    assert!((5.8..=6.3).contains(&d), "merged duration {d}");
+    assert!(service.merge(&[Path::new("a.mp4")], &cancel, |_| {}).is_err());
 }

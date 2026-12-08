@@ -109,8 +109,18 @@ pub enum AudioSelection<'a> {
     Keep(&'a [u32]),
 }
 
+/// Fast copies streams (cut on the preceding keyframe, no quality loss). Precise re-encodes
+/// video so the cut lands on the requested frame; audio is re-encoded to AAC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TrimMode {
+    #[default]
+    Fast,
+    Precise,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TrimRequest<'a> {
+    pub mode: TrimMode,
     /// Absolute path under the clips directory, or a path relative to it.
     pub source: &'a Path,
     pub start: Duration,
@@ -128,6 +138,7 @@ pub enum MediaError {
     MissingDuration,
     NoVideo,
     EmptyExport,
+    Incompatible(&'static str),
     InvalidTool(PathBuf),
     StartTool {
         tool: PathBuf,
@@ -157,6 +168,7 @@ impl fmt::Display for MediaError {
             Self::MissingDuration => f.write_str("Clip duration is unavailable"),
             Self::NoVideo => f.write_str("Clip has no video stream"),
             Self::EmptyExport => f.write_str("FFmpeg produced an empty clip"),
+            Self::Incompatible(reason) => write!(f, "Clips cannot be joined without re-encoding: {reason}"),
             Self::InvalidTool(tool) => {
                 write!(f, "Expected a native executable: {}", tool.display())
             }
@@ -289,7 +301,14 @@ impl MediaService {
         for index in selected {
             command.arg("-map").arg(format!("0:{index}"));
         }
-        command.args(["-c", "copy", "-avoid_negative_ts", "make_zero"]);
+        match request.mode {
+            TrimMode::Fast => command.args(["-c", "copy"]),
+            TrimMode::Precise => command.args([
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k",
+            ]),
+        };
+        command.args(["-avoid_negative_ts", "make_zero"]);
         if format.input == "mov" {
             command.args(["-movflags", "+faststart"]);
         }
@@ -315,7 +334,95 @@ impl MediaService {
         if fs::metadata(&temporary)?.len() == 0 {
             return Err(MediaError::EmptyExport);
         }
-        let destination = publish(temporary, &source, cancel)?;
+        let destination = publish(temporary, &source, "_trimmed", cancel)?;
+        progress(1.0);
+        Ok(destination)
+    }
+
+    /// Joins clips of the same container, codecs, size and track layout: video is copied,
+    /// audio is re-encoded to AAC (clip boundaries rarely align across audio packets, which breaks a pure copy) without
+    /// re-encoding into a new `<first>_merged` sibling. Originals are never touched.
+    pub fn merge(
+        &self,
+        sources: &[&Path],
+        cancel: &CancellationToken,
+        mut progress: impl FnMut(f64),
+    ) -> Result<PathBuf, MediaError> {
+        cancel.check()?;
+        if sources.len() < 2 || sources.len() > 16 {
+            return Err(MediaError::InvalidSource("Merge needs 2 to 16 clips"));
+        }
+        let mut resolved = Vec::new();
+        let mut layout: Option<(String, Vec<(StreamKind, Option<String>, Option<u32>, Option<u32>, Option<u32>)>)> = None;
+        let mut total = Duration::ZERO;
+        for source in sources {
+            let (path, format) = self.resolve(source)?;
+            let info = self.probe_clip(&path, format, cancel)?;
+            let key: Vec<_> = info
+                .streams
+                .iter()
+                .filter(|s| !s.is_attached_picture() && s.kind != StreamKind::Other)
+                .map(|s| (s.kind, s.codec.clone(), s.width, s.height, s.channels))
+                .collect();
+            match &layout {
+                None => layout = Some((format.output.to_string(), key)),
+                Some((out, first)) => {
+                    if *out != format.output {
+                        return Err(MediaError::Incompatible("different containers"));
+                    }
+                    if *first != key {
+                        return Err(MediaError::Incompatible("different codecs, size or tracks"));
+                    }
+                }
+            }
+            total += info.duration;
+            resolved.push((path, format));
+        }
+        let format = resolved[0].1;
+        let first = resolved[0].0.clone();
+        let parent = first.parent().expect("resolved clip has a parent");
+        let mut list = tempfile::Builder::new().prefix(".shadowless-merge-").suffix(".txt").tempfile_in(parent)?;
+        for (path, _) in &resolved {
+            let text = path.to_str().ok_or(MediaError::InvalidSource("Clip path is not UTF-8"))?;
+            if text.contains(['\n', '\r']) {
+                return Err(MediaError::InvalidSource("Clip name contains a line break"));
+            }
+            use std::io::Write as _;
+            writeln!(list, "file '{}'", text.replace('\'', "'\\''"))?;
+        }
+        let temporary = tempfile::Builder::new().prefix(".shadowless-merge-").tempfile_in(parent)?.into_temp_path();
+        let mut command = Command::new(&self.tools.ffmpeg);
+        command
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-xerror", "-progress", "pipe:1", "-protocol_whitelist", "file", "-f", "concat", "-safe", "0", "-fflags", "+genpts+igndts", "-i"])
+            .arg(list.path())
+            .args(["-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-avoid_negative_ts", "make_zero"]);
+        if format.input == "mov" {
+            command.args(["-movflags", "+faststart"]);
+        }
+        command.args(["-f", format.output, "-y"]).arg(&temporary);
+        progress(0.0);
+        let length = total.as_micros().max(1) as f64;
+        let position = Arc::new(AtomicI64::new(0));
+        let reported = Arc::clone(&position);
+        let mut last = 0.0;
+        process::run(
+            command,
+            cancel,
+            Duration::from_secs(600),
+            move |stdout| process::read_progress(stdout, &reported),
+            || {
+                let fraction = (position.load(Ordering::Relaxed) as f64 / length).min(0.99);
+                if fraction > last {
+                    last = fraction;
+                    progress(fraction);
+                }
+            },
+        )?;
+        drop(list);
+        if fs::metadata(&temporary)?.len() == 0 {
+            return Err(MediaError::EmptyExport);
+        }
+        let destination = publish(temporary, &first, "_merged", cancel)?;
         progress(1.0);
         Ok(destination)
     }
@@ -430,6 +537,7 @@ fn input_options(command: &mut Command, format: Format) {
 fn publish(
     mut temporary: tempfile::TempPath,
     source: &Path,
+    suffix: &str,
     cancel: &CancellationToken,
 ) -> Result<PathBuf, MediaError> {
     let stem = source.file_stem().expect("supported clip has a stem");
@@ -441,7 +549,7 @@ fn publish(
         } else {
             OsString::from("clip")
         };
-        name.push("_trimmed");
+        name.push(suffix);
         if number > 1 {
             name.push(format!("_{number}"));
         }

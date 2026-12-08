@@ -1,3 +1,4 @@
+mod i18n;
 mod launch;
 mod model;
 #[cfg(feature = "mpv")]
@@ -7,6 +8,7 @@ mod worker;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use model::{ClipFile, Dashboard};
+use slint::Model as _;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::env;
 use std::error::Error;
@@ -89,6 +91,40 @@ fn start_worker(
     })
 }
 
+/// Translated text for a message composed in Rust (verbatim when unknown).
+fn localize(window: &MainWindow, text: &str) -> slint::SharedString {
+    let tr = window.global::<Tr>();
+    let Some((key, args)) = i18n::classify(text) else { return text.into() };
+    let arg = |i: usize| args.get(i).map_or_else(Default::default, |a| {
+        // A few arguments are themselves translatable labels.
+        tr.invoke_message(a.as_str().into(), a.as_str().into(), "".into())
+    });
+    let (a, b) = match key {
+        "Could not {}: {}" => (arg(0), args[1].as_str().into()),
+        _ => (args.first().map_or_else(Default::default, |a| a.as_str().into()), "".into()),
+    };
+    tr.invoke_message(key.into(), a, b)
+}
+
+fn localize_caps(window: &MainWindow, text: &str) -> slint::SharedString {
+    let tr = window.global::<Tr>();
+    if let Some(known) = i18n::classify(text) {
+        return tr.invoke_message(known.0.into(), "".into(), "".into());
+    }
+    text.lines()
+        .map(|line| match i18n::caps_line(line) {
+            Some((label, value)) => format!(
+                "{} · {}",
+                tr.invoke_message(label.into(), "".into(), "".into()),
+                tr.invoke_message(value.as_str().into(), value.as_str().into(), "".into())
+            ),
+            None => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into()
+}
+
 fn apply_update(window: &MainWindow, update: Update) {
     match update {
         Update::Dashboard(dashboard) => apply_dashboard(window, dashboard),
@@ -103,7 +139,7 @@ fn apply_update(window: &MainWindow, update: Update) {
         Update::Toast(text) => {
             let generation = window.get_toast_generation().wrapping_add(1);
             window.set_toast_generation(generation);
-            window.set_toast(text.into());
+            window.set_toast(localize(window, &text));
             let weak = window.as_weak();
             slint::Timer::single_shot(Duration::from_secs(3), move || {
                 if let Some(window) = weak.upgrade() {
@@ -128,12 +164,12 @@ fn apply_update(window: &MainWindow, update: Update) {
             EditorUpdate::Done(name) => {
                 window.set_editor_busy(false);
                 window.set_editor_progress(100);
-                window.set_editor_status(format!("{} {name}", "Saved as").into());
+                window.set_editor_status(localize(window, &format!("Saved as {name}")));
             }
             EditorUpdate::Failed(reason) => {
                 window.set_editor_busy(false);
                 window.set_editor_progress(0);
-                window.set_editor_status(format!("{} {reason}", "Trim failed:").into());
+                window.set_editor_status(localize(window, &format!("Trim failed: {reason}")));
             }
         },
         Update::Settings(pairs) => {
@@ -143,6 +179,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                     "replay_secs" => window.set_setting_replay_secs(value.parse().unwrap_or(30)),
                     "codec" => window.set_setting_codec(value.into()),
                     "fps" => window.set_setting_fps(value.into()),
+                    "autostart" => window.set_setting_autostart(value == "on"),
                     _ => {}
                 }
             }
@@ -151,7 +188,8 @@ fn apply_update(window: &MainWindow, update: Update) {
             window.set_clips(ModelRc::new(VecModel::from(
                 clips.into_iter().map(clip_row).collect::<Vec<_>>(),
             )));
-            window.set_clips_message(message.into());
+            window.set_clips_message(localize(window, &message));
+            window.set_selected_count(0);
         }
     }
 }
@@ -163,21 +201,18 @@ fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
     window.set_connection(dashboard.connection.text().into());
     window.set_replay(dashboard.replay);
     window.set_recording(dashboard.recording);
-    window.set_caps_summary(dashboard.caps_summary().into());
-    window.set_error_text(dashboard.error.into());
-    window.set_last_event(
-        dashboard
-            .last_event
-            .as_deref()
-            .unwrap_or("Waiting for Core events")
-            .into(),
-    );
+    window.set_caps_summary(localize_caps(window, &dashboard.caps_summary()));
+    window.set_error_text(localize(window, &dashboard.error));
+    window.set_last_event(localize(
+        window,
+        dashboard.last_event.as_deref().unwrap_or("Waiting for Core events"),
+    ));
 }
 
 fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     let setting_actions = actions.clone();
-    let (probe_actions, trim_actions, cancel_actions) =
-        (actions.clone(), actions.clone(), actions.clone());
+    let (probe_actions, trim_actions, cancel_actions, merge_actions) =
+        (actions.clone(), actions.clone(), actions.clone(), actions.clone());
     let delete_actions = actions.clone();
     let weak = window.as_weak();
     window.on_action(move |action| {
@@ -210,7 +245,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
         }
     });
     let weak = window.as_weak();
-    window.on_export_trim(move |name, start, end, audio| {
+    window.on_export_trim(move |name, start, end, audio, precise| {
         if let Some(window) = weak.upgrade() {
             if !window.get_action_pending() && window.get_connection() == "Connected" {
                 window.set_editor_busy(true);
@@ -224,9 +259,39 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
                         start_ms: start.max(0.0) as u64,
                         end_ms: end.max(0.0) as u64,
                         audio,
+                        precise,
                     },
                 );
             }
+        }
+    });
+    let weak = window.as_weak();
+    window.on_toggle_select(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let model = window.get_clips();
+        let Some(rows) = model.as_any().downcast_ref::<VecModel<Clip>>() else { return };
+        let Ok(index) = usize::try_from(index) else { return };
+        if let Some(mut row) = rows.row_data(index) {
+            row.selected = !row.selected;
+            rows.set_row_data(index, row);
+        }
+        let count = rows.iter().filter(|row| row.selected).count();
+        window.set_selected_count(i32::try_from(count).unwrap_or(0));
+    });
+    let weak = window.as_weak();
+    window.on_merge_selected(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let names: Vec<String> = window
+            .get_clips()
+            .iter()
+            .filter(|row| row.selected)
+            .map(|row| row.name.to_string())
+            .collect();
+        if (2..=16).contains(&names.len()) && !window.get_action_pending() && window.get_connection() == "Connected" {
+            window.set_editor_status(localize(&window, "Merging…"));
+            send_command(&window, &merge_actions, Command::Merge(names));
+        } else {
+            window.set_editor_status(localize(&window, "Select 2 to 16 clips to merge"));
         }
     });
     let weak = window.as_weak();
@@ -234,7 +299,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
         if let Some(window) = weak.upgrade() {
             // Cancel must work while a trim runs; the command slot may be busy, so retry later is up to the user.
             let _ = cancel_actions.try_send(Command::CancelTrim);
-            window.set_editor_status("Cancelling…".into());
+            window.set_editor_status(localize(&window, "Cancelling…"));
         }
     });
     let weak = window.as_weak();
@@ -255,7 +320,7 @@ fn send_command(window: &MainWindow, actions: &SyncSender<Command>, command: Com
     match actions.try_send(command) {
         Ok(()) => window.set_action_pending(true),
         Err(err) => {
-            window.set_error_text(format!("Could not send command to Core: {err}").into())
+            window.set_error_text(localize(window, &format!("Could not send command to Core: {err}")))
         }
     }
 }
@@ -277,5 +342,6 @@ fn clip_row(file: ClipFile) -> Clip {
         name: name.to_string_lossy().as_ref().into(),
         size: format!("{} B", file.bytes).into(),
         modified: modified.into(),
+        selected: false,
     }
 }

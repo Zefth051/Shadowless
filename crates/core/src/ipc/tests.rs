@@ -179,7 +179,7 @@ fn settings_are_validated_applied_and_reported() {
     let server = thread::spawn(move || core.run().unwrap());
     let (mut control, _) = peer(Feed::Control, &inbox);
     send(&mut control, "settings");
-    assert_eq!(receive(&mut control), "settings mic=off replay_secs=30 codec=h264 fps=30");
+    assert_eq!(receive(&mut control), "settings mic=off replay_secs=30 codec=h264 fps=30 autostart=off");
     send(&mut control, "set mic on");
     assert_eq!(receive(&mut control), "ok");
     send(&mut control, "caps");

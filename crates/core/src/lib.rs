@@ -1,4 +1,6 @@
 //! Headless capture supervisor and local IPC for UI and overlay clients.
+#[cfg(target_os = "linux")]
+mod autostart;
 #[cfg(any(windows, test))]
 mod engine_host;
 mod ipc;

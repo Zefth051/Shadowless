@@ -14,6 +14,8 @@ pub struct Settings {
     pub codec: Option<String>,
     /// Frames per second, 24..=144.
     pub fps: Option<u32>,
+    /// Start Core in the background at login (Linux XDG autostart entry).
+    pub autostart: Option<bool>,
 }
 
 pub const DEFAULT_REPLAY_SECS: u32 = 30;
@@ -31,6 +33,7 @@ impl Settings {
                         .ok_or("replay_secs must be 5..=600")?,
                 );
             }
+            "autostart" => self.autostart = Some(parse_flag(value)?),
             "codec" => {
                 if !["h264", "hevc", "av1"].contains(&value) {
                     return Err("codec must be h264, hevc or av1".into());
@@ -75,17 +78,21 @@ impl Settings {
         if let Some(fps) = self.fps {
             out.push(format!("fps={fps}"));
         }
+        if let Some(a) = self.autostart {
+            out.push(format!("autostart={}", if a { "on" } else { "off" }));
+        }
         out.join(" ")
     }
 
     /// Effective values as one whitespace-delimited `key=value` line (IPC reply).
     pub fn line(&self) -> String {
         format!(
-            "mic={} replay_secs={} codec={} fps={}",
+            "mic={} replay_secs={} codec={} fps={} autostart={}",
             if self.mic.unwrap_or(false) { "on" } else { "off" },
             self.replay_secs_or_default(),
             self.codec.as_deref().unwrap_or("h264"),
-            self.fps.unwrap_or(30)
+            self.fps.unwrap_or(30),
+            if self.autostart.unwrap_or(false) { "on" } else { "off" }
         )
     }
 
