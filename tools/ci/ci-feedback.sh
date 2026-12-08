@@ -6,7 +6,8 @@
 #   ci-feedback.sh summary [run-id]           jobs/steps of a run with conclusions (defaults to latest on the branch)
 #   ci-feedback.sh failed [run-id] [LINES]    `gh run view --log-failed`, tail LINES (default 120), error lines first
 #   ci-feedback.sh download <run-id> [name]   gh run download into artifacts/ci/<run-id>/ (gitignored); size-checked
-#   ci-feedback.sh wait [run-id] [MAX_MIN]    block on ONE run with a 30 s interval (default max 40 min); prefer calling once, after a push
+#   ci-feedback.sh poll [run-id]              ONE-SHOT status, never blocks (exit 0 ok / 1 failed / 2 running): what agents should use between other work
+#   ci-feedback.sh wait [run-id] [MAX_MIN]    blocks (default max 10 min): background/script use only, never in the foreground of an agent turn
 set -euo pipefail
 BRANCH_DEFAULT="ci/0.4.0-unified"
 repo_args=(); [[ -n "${CI_FEEDBACK_REPO:-}" ]] && repo_args=(--repo "$CI_FEEDBACK_REPO")
@@ -29,7 +30,11 @@ case "$cmd" in
          echo "--- last $n lines of the failed log ---"; echo "$out" | tail -n "$n";;
   download) need; id="${1:?run id}"; d="artifacts/ci/$id"; mkdir -p "$d"
          gh run download "${repo_args[@]}" "$id" ${2:+--name "$2"} --dir "$d"; du -sh "$d"; find "$d" -maxdepth 2 | head -20;;
-  wait)  need; id="${1:-$(latest)}"; max="${2:-40}"; [[ -n "$id" ]] || { echo "no runs"; exit 0; }
+  poll)  need; id="${1:-$(latest)}"; [[ -n "$id" ]] || { echo "no runs"; exit 0; }   # one-shot, never blocks: exit 0 success, 1 failed, 2 still running
+         read -r st concl < <(gh run view "${repo_args[@]}" "$id" --json status,conclusion -q '.status+" "+.conclusion'); echo "run $id: $st ${concl:-}"
+         [[ "$st" != completed ]] && exit 2; [[ "$concl" == success ]] && exit 0 || { echo "details: $0 failed $id"; exit 1; };;
+  wait)  need; id="${1:-$(latest)}"; max="${2:-10}"   # blocking: ONLY for scripts/background use; agents should use `poll` and keep working
+         [[ -n "$id" ]] || { echo "no runs"; exit 0; }
          timeout "$((max*60))" gh run watch "${repo_args[@]}" "$id" --interval 30 --exit-status >/dev/null && echo "run $id succeeded" || { echo "run $id did not succeed (or timed out); use: $0 failed $id"; exit 1; };;
   *) sed -n 2,12p "$0"; exit 2;;
 esac
