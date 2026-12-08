@@ -30,6 +30,7 @@ jobs:
       rust: ${{ steps.d.outputs.rust }}
       ui: ${{ steps.d.outputs.ui }}
       overlay: ${{ steps.d.outputs.overlay }}
+      app: ${{ steps.d.outputs.app }}
       kit: ${{ steps.d.outputs.kit }}
       obs: ${{ steps.d.outputs.obs }}
       engine: ${{ steps.d.outputs.engine }}
