@@ -6,6 +6,8 @@
 pub fn classify(text: &str) -> Option<(&'static str, Vec<String>)> {
     const EXACT: &[&str] = &[
         "Replay started",
+        "Recording paused",
+        "Recording resumed",
         "Replay stopped",
         "Recording started",
         "Recording stopped",
@@ -49,6 +51,9 @@ pub fn classify(text: &str) -> Option<(&'static str, Vec<String>)> {
         if let Some((label, err)) = rest.split_once(": ") {
             const LABELS: &[&str] = &[
                 "start replay",
+                "start recording",
+                "pause the recording",
+                "resume the recording",
                 "stop capture",
                 "save clip",
                 "move the clip to the Trash",

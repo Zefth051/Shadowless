@@ -1,4 +1,4 @@
-use contracts::{AppIdentity, AudioPlan, AudioTrack, Capabilities, CaptureBackend, TrackRole};
+use contracts::{AppIdentity, AudioPlan, AudioTrack, Capabilities, CaptureBackend, CaptureMode, TrackRole};
 use gsr_adapter::GsrBackend;
 use shadowless_core_proto::{
     open_existing_private_directory, serve_with_library, MockBackend, PortalBackend,
@@ -80,11 +80,12 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
 
             let output = clips.clone();
             let backend = GsrBackend::new(
-                move |_, audio| Ok(gsr_command(&binary, &output, replay_seconds, &video, audio)),
+                move |mode, audio| Ok(gsr_command(&binary, &output, replay_seconds, &video, mode, audio)),
                 Capabilities {
                     separate_mic: true,
                     dynamic_audio_tracks: Some(GSR_TRACK_LIMIT),
                     replay_in_ram: true,
+                    simultaneous_record_and_replay: true,
                     // There is no PipeWire application-source discovery on this path.
                     ..Capabilities::default()
                 },
@@ -265,19 +266,53 @@ fn parse_audio(value: &OsStr) -> io::Result<AudioPlan> {
     Ok(AudioPlan::Tracks(tracks))
 }
 
-fn gsr_command(binary: &Path, clips: &Path, replay_seconds: u32, video: &(String, u32), audio: &AudioPlan) -> Command {
+/// Local-time `YYYY-MM-DD_HH-MM-SS` for recording file names.
+fn recording_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as libc::time_t);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&secs, &mut tm) };
+    format!(
+        "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
+fn gsr_command(
+    binary: &Path,
+    clips: &Path,
+    replay_seconds: u32,
+    video: &(String, u32),
+    mode: CaptureMode,
+    audio: &AudioPlan,
+) -> Command {
     let mut command = Command::new(binary);
     command
-        .args(["-f", &video.1.to_string(), "-k", &video.0, "-c", "mp4", "-r"])
-        .arg(replay_seconds.to_string())
-        .args([
-            "-restart-replay-on-save",
-            "no",
-            "-fallback-cpu-encoding",
-            "no",
-            "-o",
-        ])
-        .arg(clips);
+        .args(["-f", &video.1.to_string(), "-k", &video.0, "-c", "mp4"]);
+    match mode {
+        CaptureMode::Replay | CaptureMode::RecordingWithReplay => {
+            command
+                .arg("-r")
+                .arg(replay_seconds.to_string())
+                .args(["-restart-replay-on-save", "no", "-fallback-cpu-encoding", "no", "-o"])
+                .arg(clips);
+            if mode == CaptureMode::RecordingWithReplay {
+                // Regular recordings go to the same library folder as replay clips.
+                command.arg("-ro").arg(clips);
+            }
+        }
+        CaptureMode::Recording => {
+            command
+                .args(["-fallback-cpu-encoding", "no", "-o"])
+                .arg(clips.join(format!("Recording_{}.mp4", recording_stamp())));
+        }
+    }
 
     match audio {
         AudioPlan::Mixed => {

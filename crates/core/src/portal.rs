@@ -97,6 +97,14 @@ impl<B: CaptureBackend> CaptureBackend for PortalBackend<B> {
         self.backend.save_clip()
     }
 
+    fn set_recording(&mut self, on: bool) -> Result<(), BackendError> {
+        self.backend.set_recording(on)
+    }
+
+    fn set_paused(&mut self, paused: bool) -> Result<(), BackendError> {
+        self.backend.set_paused(paused)
+    }
+
     fn stop(&mut self) {
         if self.session.is_some() {
             self.backend.stop();

@@ -14,6 +14,12 @@ use std::{
 type CommandFactory = dyn FnMut(CaptureMode, &AudioPlan) -> Result<Command, BackendError> + Send;
 type Reply = Sender<Result<(), BackendError>>;
 
+/// What the session worker can be asked to do: save the replay, or forward another request.
+enum Job {
+    Save(Reply),
+    Send(Request, Reply),
+}
+
 /// A restartable backend. The factory builds a fresh recorder command for the
 /// requested mode and resolved audio plan on every launch.
 pub struct GsrBackend {
@@ -158,13 +164,20 @@ impl CaptureBackend for GsrBackend {
     }
 
     fn save_clip(&mut self) -> Result<(), BackendError> {
-        let session = self.session.as_ref().ok_or(BackendError::NotRunning)?;
-        let (reply, result) = mpsc::channel();
-        session
-            .requests
-            .send(reply)
-            .map_err(|_| BackendError::NotRunning)?;
-        result.recv().map_err(|_| BackendError::NotRunning)?
+        self.job(|reply| Job::Save(reply))
+    }
+
+    fn set_recording(&mut self, on: bool) -> Result<(), BackendError> {
+        self.job(|reply| {
+            Job::Send(
+                if on { Request::StartReplayRecording } else { Request::StopReplayRecording },
+                reply,
+            )
+        })
+    }
+
+    fn set_paused(&mut self, paused: bool) -> Result<(), BackendError> {
+        self.job(|reply| Job::Send(Request::SetPaused(paused), reply))
     }
 
     fn stop(&mut self) {
@@ -175,6 +188,15 @@ impl CaptureBackend for GsrBackend {
     }
 }
 
+impl GsrBackend {
+    fn job(&self, job: impl FnOnce(Reply) -> Job) -> Result<(), BackendError> {
+        let session = self.session.as_ref().ok_or(BackendError::NotRunning)?;
+        let (reply, result) = mpsc::channel();
+        session.requests.send(job(reply)).map_err(|_| BackendError::NotRunning)?;
+        result.recv().map_err(|_| BackendError::NotRunning)?
+    }
+}
+
 impl Drop for GsrBackend {
     fn drop(&mut self) {
         self.stop();
@@ -182,19 +204,22 @@ impl Drop for GsrBackend {
 }
 
 struct Session {
-    requests: Sender<Reply>,
+    requests: Sender<Job>,
     worker: JoinHandle<()>,
 }
 
-fn run_session(mut adapter: Adapter, inbox: Receiver<Reply>, sink: Option<EventSink>) {
+fn run_session(mut adapter: Adapter, inbox: Receiver<Job>, sink: Option<EventSink>) {
     loop {
         match inbox.recv_timeout(Duration::from_millis(25)) {
-            Ok(reply) => {
-                let result = adapter.send(Request::SaveReplay {
-                    seconds: None,
-                    restart_replay: None,
-                });
-                let _ = reply.send(result);
+            Ok(job) => {
+                let (request, reply) = match job {
+                    Job::Save(reply) => (
+                        Request::SaveReplay { seconds: None, restart_replay: None },
+                        reply,
+                    ),
+                    Job::Send(request, reply) => (request, reply),
+                };
+                let _ = reply.send(adapter.send(request));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {

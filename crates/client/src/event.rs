@@ -6,6 +6,8 @@ use std::str::Chars;
 pub enum CoreEvent {
     Replay(bool),
     Recording(bool),
+    /// A recording session was paused (`true`) or resumed.
+    Paused(bool),
     /// Control supplies the saved path, while overlay supplies the display text.
     ClipSaved {
         path: Option<PathBuf>,
@@ -63,6 +65,8 @@ impl EventDecoder {
                 self.recording = Some(on);
                 Recording(on)
             }
+            "event paused true" => Paused(true),
+            "event paused false" => Paused(false),
             _ => {
                 if let Some(path) = line
                     .strip_prefix("event clip ")

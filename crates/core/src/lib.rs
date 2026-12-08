@@ -36,6 +36,7 @@ use std::time::SystemTime;
 
 pub struct MockBackend {
     running: bool,
+    mode: CaptureMode,
     events: Option<EventSink>,
     n: u32,
     dir: PathBuf,
@@ -45,6 +46,7 @@ impl MockBackend {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             running: false,
+            mode: CaptureMode::Replay,
             events: None,
             n: 0,
             dir,
@@ -57,15 +59,14 @@ impl CaptureBackend for MockBackend {
         Capabilities {
             per_app_audio: true,
             separate_mic: true,
+            simultaneous_record_and_replay: true,
             dynamic_audio_tracks: Some(6),
             ..Capabilities::default()
         }
     }
 
     fn start(&mut self, mode: CaptureMode, _: &AudioPlan) -> Result<(), BackendError> {
-        if mode != CaptureMode::Replay {
-            return Err(BackendError::Unsupported);
-        }
+        self.mode = mode;
         self.running = true;
         Ok(())
     }
@@ -80,6 +81,32 @@ impl CaptureBackend for MockBackend {
                 path: self.dir.join(format!("clip-{}.mp4", self.n)),
                 ts: SystemTime::now(),
             });
+        }
+        Ok(())
+    }
+
+    fn set_recording(&mut self, on: bool) -> Result<(), BackendError> {
+        if !self.running {
+            return Err(BackendError::NotRunning);
+        }
+        if self.mode != CaptureMode::RecordingWithReplay {
+            return Err(BackendError::Unsupported);
+        }
+        if let Some(events) = &self.events {
+            events(Event::RecordingChanged(on));
+        }
+        Ok(())
+    }
+
+    fn set_paused(&mut self, paused: bool) -> Result<(), BackendError> {
+        if !self.running {
+            return Err(BackendError::NotRunning);
+        }
+        if self.mode != CaptureMode::Recording {
+            return Err(BackendError::Unsupported);
+        }
+        if let Some(events) = &self.events {
+            events(Event::PauseChanged(paused));
         }
         Ok(())
     }

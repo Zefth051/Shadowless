@@ -215,6 +215,26 @@ impl Client {
         expect_ok(self.request("start")?)
     }
 
+    /// Start a record-only session (pausable) instead of the replay buffer.
+    pub fn start_recording(&mut self) -> io::Result<()> {
+        expect_ok(self.request("start recording")?)
+    }
+
+    /// Start the replay buffer with the option to record regular clips alongside it.
+    pub fn start_replay_and_recording(&mut self) -> io::Result<()> {
+        expect_ok(self.request("start both")?)
+    }
+
+    /// Start or stop the regular recording of a replay-and-recording session.
+    pub fn set_recording(&mut self, on: bool) -> io::Result<()> {
+        expect_ok(self.request(if on { "record on" } else { "record off" })?)
+    }
+
+    /// Pause or resume a record-only session.
+    pub fn set_paused(&mut self, paused: bool) -> io::Result<()> {
+        expect_ok(self.request(if paused { "pause on" } else { "pause off" })?)
+    }
+
     /// Stop capture.
     pub fn stop(&mut self) -> io::Result<()> {
         expect_ok(self.request("stop")?)

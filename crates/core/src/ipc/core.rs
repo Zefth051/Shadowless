@@ -310,6 +310,22 @@ impl Core {
                 .supervisor
                 .start(CaptureMode::Replay, self.audio.clone())
                 .map(|()| "ok".into()),
+            "start recording" => self
+                .supervisor
+                .start(CaptureMode::Recording, self.audio.clone())
+                .map(|()| "ok".into()),
+            "start both" => self
+                .supervisor
+                .start(CaptureMode::RecordingWithReplay, self.audio.clone())
+                .map(|()| "ok".into()),
+            "record on" | "record off" => self
+                .supervisor
+                .set_recording(line == "record on")
+                .map(|()| "ok".into()),
+            "pause on" | "pause off" => self
+                .supervisor
+                .set_paused(line == "pause on")
+                .map(|()| "ok".into()),
             "stop" => self.supervisor.stop().map(|()| "ok".into()),
             "save" => self.supervisor.save_clip().map(|()| "ok".into()),
             "caps" => self.supervisor.capabilities().map(|c| {

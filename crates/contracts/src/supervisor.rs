@@ -15,11 +15,19 @@ pub struct RecoveryPolicy {
     pub max_delay: Duration,
 }
 
+/// Live changes of a running session.
+#[derive(Debug, Clone, Copy)]
+enum Control {
+    Recording(bool),
+    Paused(bool),
+}
+
 type Reply<T = ()> = Sender<Result<T, BackendError>>;
 
 enum Message {
     Start(CaptureMode, AudioPlan, Reply),
     SaveClip(Reply),
+    Control(Control, Reply),
     Stop(Reply),
     Capabilities(Reply<Capabilities>),
     Subscribe(Sender<Event>),
@@ -77,6 +85,23 @@ impl Supervisor {
             return Err(BackendError::NotRunning);
         }
         self.request(Message::SaveClip)
+    }
+
+    /// Start or stop the regular recording of a `RecordingWithReplay` session.
+    pub fn set_recording(&self, on: bool) -> Result<(), BackendError> {
+        self.control(Control::Recording(on))
+    }
+
+    /// Pause or resume a `Recording` session.
+    pub fn set_paused(&self, paused: bool) -> Result<(), BackendError> {
+        self.control(Control::Paused(paused))
+    }
+
+    fn control(&self, control: Control) -> Result<(), BackendError> {
+        if !self.state().is_capturing() {
+            return Err(BackendError::NotRunning);
+        }
+        self.request(|reply| Message::Control(control, reply))
     }
 
     pub fn stop(&self) -> Result<(), BackendError> {
@@ -147,6 +172,9 @@ impl<B: CaptureBackend> Worker<B> {
                 }
                 Ok(Message::SaveClip(reply)) => {
                     let _ = reply.send(self.save_clip());
+                }
+                Ok(Message::Control(control, reply)) => {
+                    let _ = reply.send(self.control(control));
                 }
                 Ok(Message::Stop(reply)) => {
                     self.retry = None;
@@ -243,6 +271,20 @@ impl<B: CaptureBackend> Worker<B> {
             return Err(BackendError::NotRunning);
         }
         let result = self.backend.save_clip();
+        if let Err(error @ BackendError::EngineCrashed { .. }) = &result {
+            self.handle_failure(error.clone());
+        }
+        result
+    }
+
+    fn control(&mut self, control: Control) -> Result<(), BackendError> {
+        if !self.state().is_capturing() {
+            return Err(BackendError::NotRunning);
+        }
+        let result = match control {
+            Control::Recording(on) => self.backend.set_recording(on),
+            Control::Paused(paused) => self.backend.set_paused(paused),
+        };
         if let Err(error @ BackendError::EngineCrashed { .. }) = &result {
             self.handle_failure(error.clone());
         }

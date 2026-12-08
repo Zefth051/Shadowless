@@ -1,11 +1,16 @@
 import { Button, ListView, Switch, Slider, ComboBox, CheckBox } from "std-widgets.slint";
 
 export struct Clip { name: string, size: string, modified: string, selected: bool }
-export enum Action { start-replay, stop, save-clip }
+export enum Action { start-replay, stop, save-clip, start-recording, pause, resume }
 
 export global Tr {
     pure public function message(key: string, a: string, b: string) -> string {
         key == "Replay started" ? @tr("Replay started") :
+        key == "Recording paused" ? @tr("Recording paused") :
+        key == "Recording resumed" ? @tr("Recording resumed") :
+        key == "start recording" ? @tr("start recording") :
+        key == "pause the recording" ? @tr("pause the recording") :
+        key == "resume the recording" ? @tr("resume the recording") :
         key == "Replay stopped" ? @tr("Replay stopped") :
         key == "Recording started" ? @tr("Recording started") :
         key == "Recording stopped" ? @tr("Recording stopped") :
@@ -95,6 +100,7 @@ export component MainWindow inherits Window {
 
     in property <[Clip]> clips;
     in property <string> clips-message;
+    in property <bool> capture-paused;
     in property <string> connection: "Offline";
     in property <string> caps-summary: "Core capabilities unavailable";
     in property <string> error-text;
@@ -180,6 +186,16 @@ export component MainWindow inherits Window {
                         primary: true;
                         enabled: root.actions-enabled && !root.replay && !root.recording;
                         clicked => { root.action(Action.start-replay); }
+                    }
+                    Button {
+                        text: @tr("Start recording");
+                        enabled: root.actions-enabled && !root.replay && !root.recording;
+                        clicked => { root.action(Action.start-recording); }
+                    }
+                    if root.recording : Button {
+                        text: root.capture-paused ? @tr("Resume") : @tr("Pause");
+                        enabled: root.actions-enabled;
+                        clicked => { root.action(root.capture-paused ? Action.resume : Action.pause); }
                     }
                     Button {
                         text: @tr("Stop");

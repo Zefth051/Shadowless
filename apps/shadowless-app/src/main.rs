@@ -201,6 +201,7 @@ fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
     window.set_connection(dashboard.connection.text().into());
     window.set_replay(dashboard.replay);
     window.set_recording(dashboard.recording);
+    window.set_capture_paused(dashboard.paused);
     window.set_caps_summary(localize_caps(window, &dashboard.caps_summary()));
     window.set_error_text(localize(window, &dashboard.error));
     window.set_last_event(localize(

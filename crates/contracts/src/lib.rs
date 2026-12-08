@@ -194,6 +194,15 @@ pub trait CaptureBackend: Send + 'static {
     fn start(&mut self, mode: CaptureMode, audio: &AudioPlan) -> Result<(), BackendError>;
     /// Saves a replay clip. Report completion through `Event::ClipSaved`.
     fn save_clip(&mut self) -> Result<(), BackendError>;
+    /// Start or stop the regular recording inside `CaptureMode::RecordingWithReplay`.
+    /// The outcome is reported with `Event::RecordingChanged`.
+    fn set_recording(&mut self, _on: bool) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported)
+    }
+    /// Pause or resume a `CaptureMode::Recording` session (`Event::PauseChanged`).
+    fn set_paused(&mut self, _paused: bool) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported)
+    }
     /// Releases any active or partially started session. Safe to call repeatedly.
     fn stop(&mut self);
     /// Installs the sink used by the next launch. Asynchronous producers retain that
@@ -213,6 +222,14 @@ impl<B: CaptureBackend + ?Sized> CaptureBackend for Box<B> {
 
     fn save_clip(&mut self) -> Result<(), BackendError> {
         (**self).save_clip()
+    }
+
+    fn set_recording(&mut self, on: bool) -> Result<(), BackendError> {
+        (**self).set_recording(on)
+    }
+
+    fn set_paused(&mut self, paused: bool) -> Result<(), BackendError> {
+        (**self).set_paused(paused)
     }
 
     fn stop(&mut self) {

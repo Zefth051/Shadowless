@@ -120,6 +120,7 @@ fn parses_track_roles_and_preserves_sparse_track_numbers_in_gsr() {
         Path::new("/clips"),
         86400,
         &("hevc".to_string(), 60),
+        CaptureMode::Replay,
         &AudioPlan::Tracks(tracks[..3].to_vec()),
     );
     let args: Vec<_> = command
@@ -245,4 +246,23 @@ fn validates_gsr_paths_before_creating_store_or_socket_directory() {
 fn audio_none_requests_no_audio_source() {
     let options = parse(&["--audio", "none"]).unwrap();
     assert_eq!(options.audio, AudioPlan::Tracks(Vec::new()));
+}
+
+#[test]
+fn gsr_command_per_capture_mode() {
+    let video = ("h264".to_string(), 30);
+    let args = |mode| {
+        gsr_command(Path::new("/gsr"), Path::new("/clips"), 20, &video, mode, &AudioPlan::Mixed)
+            .get_args()
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let replay = args(CaptureMode::Replay);
+    assert!(replay.windows(2).any(|a| a == ["-r", "20"]) && !replay.contains(&"-ro".to_string()));
+    let both = args(CaptureMode::RecordingWithReplay);
+    assert!(both.windows(2).any(|a| a == ["-r", "20"]) && both.windows(2).any(|a| a == ["-ro", "/clips"]));
+    let rec = args(CaptureMode::Recording);
+    assert!(!rec.contains(&"-r".to_string()), "record-only has no replay buffer");
+    let out = rec.windows(2).find(|a| a[0] == "-o").unwrap()[1].clone();
+    assert!(out.starts_with("/clips/Recording_") && out.ends_with(".mp4"), "{out}");
 }

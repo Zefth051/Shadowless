@@ -29,6 +29,7 @@ pub struct Dashboard {
     pub caps: Option<Capabilities>,
     pub replay: bool,
     pub recording: bool,
+    pub paused: bool,
     pub last_event: Option<String>,
     pub error: String,
 }
@@ -56,7 +57,12 @@ impl Dashboard {
     pub fn capture_event(&mut self, event: CoreEvent) -> bool {
         match event {
             CoreEvent::Replay(on) => self.replay = on,
-            CoreEvent::Recording(on) => self.recording = on,
+            CoreEvent::Recording(on) => {
+                self.recording = on;
+                if !on {
+                    self.paused = false;
+                }
+            }
             _ => return false,
         }
         true
@@ -68,6 +74,10 @@ impl Dashboard {
             CoreEvent::Replay(false) => "Replay stopped".into(),
             CoreEvent::Recording(true) => "Recording started".into(),
             CoreEvent::Recording(false) => "Recording stopped".into(),
+            CoreEvent::Paused(on) => {
+                self.paused = on;
+                if on { "Recording paused".into() } else { "Recording resumed".into() }
+            }
             CoreEvent::ClipSaved { path, text } => {
                 let name = path.as_deref().and_then(Path::file_name);
                 let message = name.map_or_else(

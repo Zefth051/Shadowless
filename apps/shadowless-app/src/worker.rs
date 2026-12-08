@@ -259,6 +259,15 @@ impl Session {
                         Command::Action(Action::StartReplay) => {
                             ("start replay", self.commands.start())
                         }
+                        Command::Action(Action::StartRecording) => {
+                            ("start recording", self.commands.start_recording())
+                        }
+                        Command::Action(Action::Pause) => {
+                            ("pause the recording", self.commands.set_paused(true))
+                        }
+                        Command::Action(Action::Resume) => {
+                            ("resume the recording", self.commands.set_paused(false))
+                        }
                         Command::Action(Action::Stop) => ("stop capture", self.commands.stop()),
                         Command::Action(Action::SaveClip) => ("save clip", self.commands.save()),
                         Command::Delete(name) => {
