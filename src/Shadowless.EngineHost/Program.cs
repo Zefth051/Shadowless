@@ -13,10 +13,43 @@ public interface IEngine
     object Capabilities();
 }
 
+/// <summary>
+/// OS-dependent capability rules, mirrored from ObsReplayEngine (ProcessLoopbackMinimumBuild 20348, WindowsGraphicsCaptureMinimumBuild 18362) until the
+/// engine itself is extracted and this class is replaced by the real thing. Pure function of the Windows version so every OS can be tested.
+/// </summary>
+public static class OsCapabilities
+{
+    public const int ProcessLoopbackMinimumBuild = 20348;
+    public const int WindowsGraphicsCaptureMinimumBuild = 18362;
+
+    public static object For(Version os, bool processAudioSourcePresent)
+    {
+        bool wgc = os.Major > 10 || (os.Major == 10 && os.Build >= WindowsGraphicsCaptureMinimumBuild);
+        bool loopbackOs = os.Major > 10 || (os.Major == 10 && os.Build >= ProcessLoopbackMinimumBuild);
+        string availability = !loopbackOs ? "UnsupportedWindowsVersion" : processAudioSourcePresent ? "Available" : "SourceUnavailable";
+        return new
+        {
+            os = os.ToString(),
+            windowsGraphicsCapture = wgc,
+            monitorCaptureMethod = wgc ? "wgc" : "auto",
+            processAudio = availability == "Available",
+            processAudioAvailability = availability,
+            // Windows 10 (and any OS without per-process loopback): saved routing is kept, capture falls back to mixed audio.
+            audioFallback = availability == "Available" ? "none" : "mixed",
+            tracks = 6,
+            replay = true,
+            recording = true,
+        };
+    }
+}
+
 public sealed class FakeEngine : IEngine
 {
+    private readonly Version _os;
+    public FakeEngine(Version os) { _os = os; }
     public string Name => "fake";
-    public object Capabilities() => new { replay = true, recording = true, processAudio = false, tracks = 6 };
+    // The native process-audio plugin is not linked into the fake engine: availability reflects only the OS rule plus "source missing".
+    public object Capabilities() => OsCapabilities.For(_os, processAudioSourcePresent: false);
 }
 
 public static class Program
@@ -30,7 +63,11 @@ public static class Program
         for (int i = 0; i + 1 < args.Length; i++)
             if (args[i] == "--pipe") pipeName = args[i + 1];
 
-        IEngine engine = new FakeEngine();
+        // --os-version is a TEST override (QA simulates Windows 10 19045, Server 2022 20348, Windows 11 22631); caps then reports it as such.
+        Version os = Environment.OSVersion.Version;
+        for (int i = 0; i + 1 < args.Length; i++)
+            if (args[i] == "--os-version") os = Version.Parse(args[i + 1]);
+        IEngine engine = new FakeEngine(os);
         long connections = 0;
         bool shutdown = false;
         // One server instance for the whole process lifetime (maxNumberOfServerInstances: 1 => a second host on the same name fails to start).

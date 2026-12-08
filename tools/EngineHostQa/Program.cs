@@ -60,7 +60,27 @@ try
     c2.Dispose();
     var (c3, r3) = await Connect();
     Check("host still serving after oversized client", (await Ask(c3, r3, "{\"cmd\":\"status\"}")).GetProperty("ev").GetString() == "status");
-    // single instance
+    // capability detection and the Windows 10 fallback: one extra host per simulated OS version (test override --os-version)
+foreach (var (ver, wgc, avail) in new[] { ("10.0.17763", false, "UnsupportedWindowsVersion"), ("10.0.19045", true, "UnsupportedWindowsVersion"), ("10.0.20348", true, "SourceUnavailable"), ("10.0.22631", true, "SourceUnavailable") })
+{
+    string name = pipe + "-os" + ver.Replace('.', '_');
+    using Process h = Process.Start(new ProcessStartInfo("dotnet", $"\"{host}\" --pipe {name} --os-version {ver}") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false })!;
+    try
+    {
+        var s = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await s.ConnectAsync(15000);
+        var rd = new StreamReader(s, Encoding.UTF8);
+        var caps = (await Ask(s, rd, "{\"cmd\":\"caps\"}")).GetProperty("caps");
+        bool okWgc = caps.GetProperty("windowsGraphicsCapture").GetBoolean() == wgc;
+        string a = caps.GetProperty("processAudioAvailability").GetString()!;
+        string fb = caps.GetProperty("audioFallback").GetString()!;
+        Check($"capabilities for Windows {ver}", okWgc && a == avail && fb == "mixed" && !caps.GetProperty("processAudio").GetBoolean(), $"wgc={wgc} processAudio={a} fallback={fb}");
+        await Ask(s, rd, "{\"cmd\":\"shutdown\"}"); s.Dispose();
+        if (!h.WaitForExit(15000)) { h.Kill(); Check($"host for {ver} exits on shutdown", false); }
+    }
+    catch (Exception ex) { Check($"capabilities for Windows {ver}", false, ex.GetType().Name + ": " + ex.Message); if (!h.HasExited) h.Kill(); }
+}
+// single instance
     using Process second = Start(pipe);
     bool exited = second.WaitForExit(15000);
     Check("second host on the same pipe refuses to start", exited && second.ExitCode == 3, exited ? $"exit {second.ExitCode}" : "still running");
