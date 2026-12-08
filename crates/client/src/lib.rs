@@ -1,0 +1,348 @@
+//! Blocking local IPC client for Shadowless Core.
+
+mod event;
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod transport;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod transport;
+
+pub use event::CoreEvent;
+
+use event::EventDecoder;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use transport::{Cancellation, Stream};
+
+const LINE_LIMIT: usize = 4096; // Includes the newline, as in Core's command reader.
+const EVENT_QUEUE: usize = 128;
+
+/// Capabilities advertised by Core's control protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub per_app_audio: bool,
+    pub dynamic_audio_tracks: Option<u8>,
+    pub game_capture: bool,
+}
+
+/// An event receiver that owns the connection and its reader thread.
+#[derive(Debug)]
+pub struct Receiver<T> {
+    events: mpsc::Receiver<T>,
+    cancellation: Cancellation,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl<T> Deref for Receiver<T> {
+    type Target = mpsc::Receiver<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.events
+    }
+}
+
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+/// A connected control or overlay client.
+#[derive(Debug)]
+pub struct Client {
+    stream: Option<BufReader<Stream>>,
+    feed: Feed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Feed {
+    Control,
+    Subscribed,
+    Overlay,
+}
+
+impl Client {
+    /// Connect to Core's control endpoint.
+    pub fn connect(endpoint: &Path) -> io::Result<Self> {
+        Self::open(endpoint, Feed::Control)
+    }
+
+    /// Connect to the overlay feed associated with a control endpoint.
+    ///
+    /// This feed starts with an overlay state snapshot, then emits JSON events.
+    pub fn connect_overlay(control_endpoint: &Path) -> io::Result<Self> {
+        Self::open(&overlay_endpoint(control_endpoint), Feed::Overlay)
+    }
+
+    /// Retry failed connections for two seconds, backing off from 25 to 250 ms.
+    ///
+    /// Only the connection is retried. Callers decide whether to reissue a command
+    /// whose reply was lost.
+    pub fn reconnect(endpoint: &Path) -> io::Result<Self> {
+        Self::retry(endpoint, Feed::Control)
+    }
+
+    /// Retry connecting to the overlay feed with the same policy as [Self::reconnect].
+    pub fn reconnect_overlay(control_endpoint: &Path) -> io::Result<Self> {
+        Self::retry(&overlay_endpoint(control_endpoint), Feed::Overlay)
+    }
+
+    fn open(endpoint: &Path, feed: Feed) -> io::Result<Self> {
+        Ok(Self {
+            stream: Some(BufReader::new(Stream::connect(endpoint)?)),
+            feed,
+        })
+    }
+
+    fn retry(endpoint: &Path, feed: Feed) -> io::Result<Self> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut delay = Duration::from_millis(25);
+        loop {
+            match Self::open(endpoint, feed) {
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::WouldBlock
+                    ) =>
+                {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(err);
+                    }
+                    thread::sleep(delay.min(remaining));
+                    delay = (delay * 2).min(Duration::from_millis(250));
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// Send one control command and return its reply, including any Core error text.
+    ///
+    /// After a successful raw `subscribe` request, use [Self::subscribe] to read events.
+    pub fn request(&mut self, line: &str) -> io::Result<String> {
+        if self.feed != Feed::Control {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Requests require an unsubscribed Core control connection",
+            ));
+        }
+        if line.len() >= LINE_LIMIT || line.contains(['\n', '\r']) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Expected one Core command within the line limit",
+            ));
+        }
+        // Drop a failed connection because its next reply may no longer match the next request.
+        let mut stream = self
+            .stream
+            .take()
+            .ok_or_else(|| io::Error::new(ErrorKind::NotConnected, "Core connection is closed"))?;
+        let mut command = String::from(line);
+        command.push('\n');
+        stream.get_mut().write_all(command.as_bytes())?;
+        let mut frame = Vec::new();
+        if !read_frame(&mut stream, &mut frame)? {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "Core closed the connection before replying",
+            ));
+        }
+        let reply =
+            String::from_utf8(frame).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+        self.stream = Some(stream);
+        if line == "subscribe" && reply == "ok" {
+            self.feed = Feed::Subscribed;
+        }
+        Ok(reply)
+    }
+
+    /// Start replay capture.
+    pub fn start(&mut self) -> io::Result<()> {
+        expect_ok(self.request("start")?)
+    }
+
+    /// Stop capture.
+    pub fn stop(&mut self) -> io::Result<()> {
+        expect_ok(self.request("stop")?)
+    }
+
+    /// Ask Core to save a clip. A subsequent event reports completion.
+    pub fn save(&mut self) -> io::Result<()> {
+        expect_ok(self.request("save")?)
+    }
+
+    pub fn caps(&mut self) -> io::Result<Capabilities> {
+        let reply = self.request("caps")?;
+        check_error(&reply)?;
+        let invalid = || io::Error::new(ErrorKind::InvalidData, "Invalid Core capabilities reply");
+        let mut fields = reply.split_ascii_whitespace();
+        if fields.next() != Some("caps") {
+            return Err(invalid());
+        }
+        let mut per_app_audio = None;
+        let mut tracks = None;
+        let mut game = None;
+        for field in fields {
+            match field.split_once('=') {
+                Some(("per_app_audio", value)) => per_app_audio = value.parse::<bool>().ok(),
+                Some(("tracks", "None")) => tracks = Some(None),
+                Some(("tracks", value)) => {
+                    let value = value
+                        .strip_prefix("Some(")
+                        .and_then(|value| value.strip_suffix(')'))
+                        .and_then(|value| value.parse::<u8>().ok())
+                        .ok_or_else(invalid)?;
+                    tracks = Some(Some(value));
+                }
+                Some(("game", value)) => game = value.parse::<bool>().ok(),
+                _ => {}
+            }
+        }
+        Ok(Capabilities {
+            per_app_audio: per_app_audio.ok_or_else(invalid)?,
+            dynamic_audio_tracks: tracks.ok_or_else(invalid)?,
+            game_capture: game.ok_or_else(invalid)?,
+        })
+    }
+
+    /// Toggle overlay interaction. Updates appear on the overlay feed.
+    pub fn set_interactive(&mut self, on: bool) -> io::Result<()> {
+        expect_ok(self.request(if on {
+            "interactive on"
+        } else {
+            "interactive off"
+        })?)
+    }
+
+    /// Receive events on one reader thread. Dropping the receiver closes the connection.
+    ///
+    /// A control subscription starts with live updates only. An overlay subscription
+    /// starts with a snapshot. EOF, a framing error, or a full event queue disconnects
+    /// the receiver once any queued events have been read.
+    pub fn subscribe(mut self) -> io::Result<Receiver<CoreEvent>> {
+        if self.feed == Feed::Control {
+            expect_ok(self.request("subscribe")?)?;
+        }
+        let mut stream = self
+            .stream
+            .take()
+            .ok_or_else(|| io::Error::new(ErrorKind::NotConnected, "Core connection is closed"))?;
+        let cancellation = stream.get_mut().cancellation()?;
+        let (send, events) = mpsc::sync_channel(EVENT_QUEUE);
+        let reader = thread::Builder::new()
+            .name("shadowless-client".into())
+            .spawn(move || {
+                let mut decoder = EventDecoder::default();
+                let mut frame = Vec::new();
+                while let Ok(true) = read_frame(&mut stream, &mut frame) {
+                    let result = match std::str::from_utf8(&frame) {
+                        Ok(line) => decoder.emit(line, |event| send.try_send(event)),
+                        Err(_) => send.try_send(CoreEvent::Other(
+                            String::from_utf8_lossy(&frame).into_owned(),
+                        )),
+                    };
+                    if result.is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Receiver {
+            events,
+            cancellation,
+            reader: Some(reader),
+        })
+    }
+}
+
+fn overlay_endpoint(control: &Path) -> PathBuf {
+    let mut endpoint = control.as_os_str().to_owned();
+    endpoint.push(transport::OVERLAY_SUFFIX);
+    endpoint.into()
+}
+
+fn expect_ok(reply: String) -> io::Result<()> {
+    check_error(&reply)?;
+    if reply == "ok" {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("Unexpected Core reply: {reply}"),
+        ))
+    }
+}
+
+fn check_error(reply: &str) -> io::Result<()> {
+    match reply.strip_prefix("err ") {
+        Some(error) => Err(io::Error::other(error.to_owned())),
+        None => Ok(()),
+    }
+}
+
+fn read_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<bool> {
+    frame.clear();
+    reader
+        .take((LINE_LIMIT + 1) as u64)
+        .read_until(b'\n', frame)?;
+    if frame.is_empty() {
+        return Ok(false);
+    }
+    if frame.len() > LINE_LIMIT || frame.pop() != Some(b'\n') {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Invalid Core line framing",
+        ));
+    }
+    if frame.last() == Some(&b'\r') {
+        frame.pop();
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn framing_preserves_buffered_events_and_limits_reads() {
+        let mut lines = b"ok\r\nevent recording true\n".to_vec();
+        lines.extend(std::iter::repeat_n(b'x', LINE_LIMIT - 1));
+        lines.push(b'\n');
+        lines.extend(std::iter::repeat_n(b'x', LINE_LIMIT * 2));
+        let mut reader = BufReader::new(Cursor::new(lines));
+        let mut bytes = Vec::new();
+        assert!(read_frame(&mut reader, &mut bytes).unwrap());
+        assert_eq!(bytes, b"ok");
+        assert!(read_frame(&mut reader, &mut bytes).unwrap());
+        assert_eq!(bytes, b"event recording true");
+        assert!(read_frame(&mut reader, &mut bytes).unwrap());
+        assert_eq!(bytes.len(), LINE_LIMIT - 1);
+        assert_eq!(
+            read_frame(&mut reader, &mut bytes).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(bytes.len(), LINE_LIMIT + 1);
+    }
+
+    #[test]
+    fn framing_distinguishes_clean_eof_from_a_truncated_line() {
+        let mut frame = Vec::new();
+        assert!(!read_frame(&mut Cursor::new(b""), &mut frame).unwrap());
+        assert_eq!(
+            read_frame(&mut Cursor::new(b"ok"), &mut frame)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidData
+        );
+    }
+}

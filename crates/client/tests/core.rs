@@ -1,0 +1,280 @@
+#![cfg(target_os = "linux")]
+
+use contracts::{CaptureMode, EventSink};
+use shadowless_client::{Capabilities, Client, CoreEvent, Receiver};
+use shadowless_core_proto::{AudioPlan, BackendError, CaptureBackend, Event, MockBackend};
+use std::fs::{self, DirBuilder};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(3);
+
+struct Runtime(PathBuf);
+
+impl Runtime {
+    fn new() -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "shadowless-client-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let runtime = Self(dir);
+        let probe = runtime.0.join("probe");
+        match UnixListener::bind(&probe) {
+            Ok(_) => fs::remove_file(probe).unwrap(),
+            Err(err) if err.raw_os_error() == Some(1) => {
+                eprintln!("Skipping pathname IPC test: bind(AF_UNIX) is blocked (EPERM)");
+                return None;
+            }
+            Err(err) => panic!("Unix socket probe failed: {err}"),
+        }
+        Some(runtime)
+    }
+
+    fn endpoint(&self) -> PathBuf {
+        self.0.join("core.sock")
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn serve(
+    endpoint: &Path,
+    backend: impl CaptureBackend + 'static,
+    startup_delay: Duration,
+) -> mpsc::Receiver<io::Result<u64>> {
+    let endpoint = endpoint.to_owned();
+    let (send, done) = mpsc::channel();
+    thread::spawn(move || {
+        thread::sleep(startup_delay);
+        let _ = send.send(shadowless_core_proto::serve(&endpoint, Box::new(backend)));
+    });
+    done
+}
+
+fn event(receiver: &Receiver<CoreEvent>) -> CoreEvent {
+    receiver.recv_timeout(WAIT).unwrap()
+}
+
+struct RecordingMock {
+    mock: MockBackend,
+    sink: Option<EventSink>,
+}
+
+impl CaptureBackend for RecordingMock {
+    fn capabilities(&self) -> shadowless_core_proto::Capabilities {
+        self.mock.capabilities()
+    }
+
+    fn start(&mut self, mode: CaptureMode, audio: &AudioPlan) -> Result<(), BackendError> {
+        self.mock.start(mode, audio)?;
+        self.sink.as_ref().unwrap()(Event::RecordingChanged(true));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.mock.stop();
+    }
+
+    fn save_clip(&mut self) -> Result<(), BackendError> {
+        self.mock.save_clip()
+    }
+
+    fn events(&mut self, sink: EventSink) {
+        self.mock.events(sink.clone());
+        self.sink = Some(sink);
+    }
+}
+
+#[test]
+fn requests_and_both_event_feeds() {
+    use CoreEvent::*;
+
+    let Some(runtime) = Runtime::new() else {
+        return;
+    };
+    let endpoint = runtime.endpoint();
+    let backend = RecordingMock {
+        mock: MockBackend::new(runtime.0.clone()),
+        sink: None,
+    };
+    let done = serve(&endpoint, backend, Duration::ZERO);
+    let mut client = Client::reconnect(&endpoint).unwrap();
+    assert_eq!(
+        client.caps().unwrap(),
+        Capabilities {
+            per_app_audio: true,
+            dynamic_audio_tracks: Some(6),
+            game_capture: false
+        }
+    );
+    assert_eq!(
+        client.request("unknown").unwrap(),
+        r#"err Unsupported("unknown command unknown")"#
+    );
+    assert_eq!(client.save().unwrap_err().to_string(), "NotRunning");
+    assert_eq!(
+        client.request("quit\nstart").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+
+    let mut subscription = Client::connect(&endpoint).unwrap();
+    assert_eq!(subscription.request("subscribe").unwrap(), "ok");
+    let control = subscription.subscribe().unwrap();
+    let overlay = Client::connect_overlay(&endpoint)
+        .unwrap()
+        .subscribe()
+        .unwrap();
+    for expected in [
+        Replay(false),
+        Recording(false),
+        Interactive(false),
+        ToastOff,
+    ] {
+        assert_eq!(event(&overlay), expected);
+    }
+
+    // Overlay save before capture publishes an asynchronous error to control subscribers.
+    let mut input =
+        UnixStream::connect(shadowless_core_proto::overlay_socket_path(&endpoint)).unwrap();
+    writeln!(input, r#"{{"ev":"overlay-action","action":"save-30"}}"#).unwrap();
+    assert_eq!(event(&control), Error("NotRunning".into()));
+
+    client.start().unwrap();
+    for feed in [&control, &overlay] {
+        assert_eq!(event(feed), Replay(true));
+        assert_eq!(event(feed), Recording(true));
+    }
+    client.set_interactive(true).unwrap();
+    assert_eq!(event(&overlay), Interactive(true));
+    client.save().unwrap();
+    assert_eq!(
+        event(&control),
+        ClipSaved {
+            path: Some(runtime.0.join("clip-1.mp4")),
+            text: None
+        }
+    );
+    assert_eq!(
+        event(&overlay),
+        ClipSaved {
+            path: None,
+            text: Some("Clip saved".into())
+        }
+    );
+    client.stop().unwrap();
+    for feed in [&control, &overlay] {
+        assert_eq!(event(feed), Replay(false));
+        assert_eq!(event(feed), Recording(false));
+    }
+    client.set_interactive(false).unwrap();
+    assert_eq!(event(&overlay), Interactive(false));
+
+    assert_eq!(client.request("quit").unwrap(), "bye");
+    assert_eq!(done.recv_timeout(WAIT).unwrap().unwrap(), 4);
+}
+
+#[test]
+fn reconnects_after_core_restarts() {
+    let Some(runtime) = Runtime::new() else {
+        return;
+    };
+    let endpoint = runtime.endpoint();
+    let backend = || MockBackend::new(runtime.0.clone());
+    let old = serve(&endpoint, backend(), Duration::ZERO);
+    let mut client = Client::reconnect(&endpoint).unwrap();
+    let events = Client::connect(&endpoint).unwrap().subscribe().unwrap();
+    assert_eq!(client.request("quit").unwrap(), "bye");
+    old.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(
+        events.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(
+        Client::connect(&endpoint).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+
+    let new = serve(&endpoint, backend(), Duration::from_millis(75));
+    let mut client = Client::reconnect(&endpoint).unwrap();
+    client.start().unwrap();
+    assert_eq!(client.request("quit").unwrap(), "bye");
+    new.recv_timeout(WAIT).unwrap().unwrap();
+}
+
+fn scripted_peer(
+    endpoint: &Path,
+    script: impl FnOnce(BufReader<UnixStream>) + Send + 'static,
+) -> thread::JoinHandle<()> {
+    let listener = UnixListener::bind(endpoint).unwrap();
+    thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        socket.set_write_timeout(Some(WAIT)).unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut command = String::new();
+        socket.read_line(&mut command).unwrap();
+        assert_eq!(command, "subscribe\n");
+        script(socket);
+    })
+}
+
+#[test]
+fn preserves_unknown_lines_and_closes_on_oversized_frames() {
+    let Some(runtime) = Runtime::new() else {
+        return;
+    };
+    let endpoint = runtime.endpoint();
+    let peer = scripted_peer(&endpoint, |mut socket| {
+        let mut frames =
+            b"ok\n{malformed\n\xff\n{\"ev\":\"future\"}\nevent state replaying\n".to_vec();
+        frames.extend_from_slice(&[b'x'; 4097]);
+        socket.get_mut().write_all(&frames).unwrap();
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+    });
+    let events = Client::connect(&endpoint).unwrap().subscribe().unwrap();
+    for expected in [
+        CoreEvent::Other("{malformed".into()),
+        CoreEvent::Other("\u{fffd}".into()),
+        CoreEvent::Other(r#"{"ev":"future"}"#.into()),
+        CoreEvent::Replay(true),
+    ] {
+        assert_eq!(event(&events), expected);
+    }
+    assert_eq!(
+        events.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    peer.join().unwrap();
+}
+
+#[test]
+fn dropping_an_idle_subscription_closes_the_peer() {
+    let Some(runtime) = Runtime::new() else {
+        return;
+    };
+    let endpoint = runtime.endpoint();
+    let peer = scripted_peer(&endpoint, |mut socket| {
+        socket.get_mut().write_all(b"ok\n").unwrap();
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+    });
+    let events = Client::connect(&endpoint).unwrap().subscribe().unwrap();
+    assert_eq!(
+        events.recv_timeout(Duration::from_millis(25)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    drop(events);
+    peer.join().unwrap();
+}

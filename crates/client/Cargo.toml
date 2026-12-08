@@ -1,0 +1,18 @@
+[package]
+name = "shadowless-client"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+shadowless-core-proto = { path = "../core" }
+contracts = { package = "shadowless-capture-contracts", path = "../contracts" }
