@@ -1,7 +1,7 @@
 use contracts::{AppIdentity, AudioPlan, AudioTrack, Capabilities, CaptureBackend, TrackRole};
 use gsr_adapter::GsrBackend;
 use shadowless_core_proto::{
-    open_existing_private_directory, serve_with_audio, MockBackend, PortalBackend,
+    open_existing_private_directory, serve_with_library, MockBackend, PortalBackend,
     RestoreTokenStore,
 };
 use std::collections::HashSet;
@@ -22,6 +22,8 @@ const GSR_TRACK_LIMIT: u8 = 6;
 struct Options {
     backend: Backend,
     audio: AudioPlan,
+    settings: Option<PathBuf>,
+    replay_explicit: bool,
 }
 
 #[derive(Debug)]
@@ -38,7 +40,17 @@ enum Backend {
 }
 
 pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Result<u64> {
-    let Options { backend, audio } = Options::parse(args)?;
+    let Options { mut backend, audio, settings, replay_explicit } = Options::parse(args)?;
+    let settings = settings.or_else(default_settings_path);
+    // A stored replay length applies at launch unless --replay-seconds was given explicitly.
+    if let (Backend::Gsr { replay_seconds, .. }, Some(path), false) = (&mut backend, &settings, replay_explicit) {
+        if let Some(stored) = shadowless_core_proto::Settings::load(path).replay_secs {
+            *replay_seconds = stored;
+        }
+    }
+    let library = match &backend {
+        Backend::Mock { clips } | Backend::Gsr { clips, .. } => clips.clone(),
+    };
     let backend: Box<dyn CaptureBackend> = match backend {
         Backend::Mock { clips } => Box::new(MockBackend::new(clips)),
         Backend::Gsr {
@@ -78,7 +90,7 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
             Box::new(PortalBackend::gsr(backend, store, Duration::from_secs(2)))
         }
     };
-    serve_with_audio(socket, backend, audio)
+    serve_with_library(socket, backend, audio, Some(library), settings)
 }
 
 impl Options {
@@ -89,13 +101,14 @@ impl Options {
         let mut tokens = None;
         let mut audio = AudioPlan::Mixed;
         let mut replay_seconds = None;
+        let mut settings = None;
         let mut seen = HashSet::new();
 
         while let Some(option) = args.next() {
             let flag = match option.to_str() {
                 Some(
                     flag @ ("--backend" | "--gsr-bin" | "--clips-dir" | "--token-dir" | "--audio"
-                    | "--replay-seconds"),
+                    | "--replay-seconds" | "--settings-file"),
                 ) => flag,
                 _ => return Err(invalid(format!("Unknown serve option {option:?}"))),
             };
@@ -116,6 +129,7 @@ impl Options {
                 "--clips-dir" => clips = Some(Path::new(&value).components().collect()),
                 "--token-dir" => tokens = Some(PathBuf::from(value)),
                 "--audio" => audio = parse_audio(&value)?,
+                "--settings-file" => settings = Some(PathBuf::from(value)),
                 "--replay-seconds" => {
                     // Match the recorder's accepted replay duration range.
                     replay_seconds = Some(
@@ -132,6 +146,7 @@ impl Options {
             }
         }
 
+        let replay_explicit = replay_seconds.is_some();
         let backend = if gsr {
             let binary = required(binary, "--gsr-bin")?;
             let clips = required(clips, "--clips-dir")?;
@@ -161,7 +176,7 @@ impl Options {
                 clips: clips.unwrap_or_else(std::env::temp_dir),
             }
         };
-        Ok(Self { backend, audio })
+        Ok(Self { backend, audio, settings, replay_explicit })
     }
 }
 
@@ -291,3 +306,16 @@ fn gsr_command(binary: &Path, clips: &Path, replay_seconds: u32, audio: &AudioPl
 #[cfg(test)]
 #[path = "serve_unix_tests.rs"]
 mod tests;
+
+/// Durable per-user location: `$XDG_CONFIG_HOME/shadowless/settings` or `~/.config/shadowless/settings`.
+fn default_settings_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
+    let dir = base.join("shadowless");
+    // Core's other private state uses 0700 directories; do the same here.
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    Some(dir.join("settings"))
+}

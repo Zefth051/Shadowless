@@ -3,53 +3,74 @@ use contracts::{AudioPlan, AudioTrack, TrackRole};
 use std::io;
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Only values the user (or a stored file) set explicitly are `Some`: an unset value never
+/// overrides what Core was launched with.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Settings {
     /// Record the microphone on its own track (track 2) next to system audio (track 1).
-    pub mic: bool,
-    pub replay_secs: u32,
+    pub mic: Option<bool>,
+    pub replay_secs: Option<u32>,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self { mic: false, replay_secs: 30 }
-    }
-}
+pub const DEFAULT_REPLAY_SECS: u32 = 30;
 
 impl Settings {
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         match key {
-            "mic" => self.mic = parse_flag(value)?,
+            "mic" => self.mic = Some(parse_flag(value)?),
             "replay_secs" => {
-                self.replay_secs = value
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|v| (5..=600).contains(v))
-                    .ok_or("replay_secs must be 5..=600")?;
+                self.replay_secs = Some(
+                    value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|v| (5..=600).contains(v))
+                        .ok_or("replay_secs must be 5..=600")?,
+                );
             }
             _ => return Err(format!("unknown setting {key}")),
         }
         Ok(())
     }
 
-    pub fn audio_plan(&self) -> AudioPlan {
-        if !self.mic {
-            return AudioPlan::Mixed;
+    /// The plan the user asked for, or `None` when the microphone choice was never made.
+    pub fn audio_plan(&self) -> Option<AudioPlan> {
+        let mic = self.mic?;
+        if !mic {
+            return Some(AudioPlan::Mixed);
         }
         let track = |n: u8, role| AudioTrack { number: n.try_into().unwrap(), role };
-        AudioPlan::Tracks(vec![track(1, TrackRole::System), track(2, TrackRole::Microphone)])
+        Some(AudioPlan::Tracks(vec![track(1, TrackRole::System), track(2, TrackRole::Microphone)]))
     }
 
-    /// Single line, whitespace-delimited `key=value` fields (also the on-disk format).
+    pub fn replay_secs_or_default(&self) -> u32 {
+        self.replay_secs.unwrap_or(DEFAULT_REPLAY_SECS)
+    }
+
+    fn fields(&self) -> String {
+        let mut out = Vec::new();
+        if let Some(mic) = self.mic {
+            out.push(format!("mic={}", if mic { "on" } else { "off" }));
+        }
+        if let Some(secs) = self.replay_secs {
+            out.push(format!("replay_secs={secs}"));
+        }
+        out.join(" ")
+    }
+
+    /// Effective values as one whitespace-delimited `key=value` line (IPC reply).
     pub fn line(&self) -> String {
-        format!("mic={} replay_secs={}", if self.mic { "on" } else { "off" }, self.replay_secs)
+        format!(
+            "mic={} replay_secs={}",
+            if self.mic.unwrap_or(false) { "on" } else { "off" },
+            self.replay_secs_or_default()
+        )
     }
 
     fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         for field in text.split_ascii_whitespace() {
             if let Some((k, v)) = field.split_once('=') {
-                let _ = settings.set(k, v); // invalid or unknown stored values keep their defaults
+                let _ = settings.set(k, v); // invalid or unknown stored values are ignored
             }
         }
         settings
@@ -59,16 +80,24 @@ impl Settings {
         std::fs::read_to_string(path).map(|t| Self::parse(&t)).unwrap_or_default()
     }
 
-    /// Atomic replace in the (private) directory that already holds Core's other state.
+    /// Atomic replace through a uniquely named, exclusively created temporary file.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, format!("{}\n", self.line()))?;
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let tmp = path.with_extension(format!("tmp{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let result = options
+            .open(&tmp)
+            .and_then(|mut f| writeln!(f, "{}", self.fields()).and_then(|()| f.sync_all()))
+            .and_then(|()| std::fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        std::fs::rename(&tmp, path)
+        result
     }
 }
 
@@ -96,7 +125,12 @@ mod tests {
         let file = dir.join("settings");
         s.save(&file).unwrap();
         assert_eq!(Settings::load(&file), s);
-        assert!(matches!(s.audio_plan(), AudioPlan::Tracks(t) if t.len() == 2));
+        assert!(matches!(s.audio_plan(), Some(AudioPlan::Tracks(t)) if t.len() == 2));
+        // A file that only sets the length never decides the audio plan.
+        let mut only = Settings::default();
+        only.set("replay_secs", "60").unwrap();
+        only.save(&file).unwrap();
+        assert_eq!(Settings::load(&file).audio_plan(), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

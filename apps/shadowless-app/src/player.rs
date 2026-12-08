@@ -46,7 +46,7 @@ impl Gl {
         (self.active_tex)(0x84C0); (self.bind_tex)(0x0DE1, 0); (self.use_prog)(0); (self.bind_vao)(0); (self.bind_buf)(0x8892, 0);
     }
 }
-struct Mpv { h: *mut mpv_handle, ctx: *mut mpv_render_context, pending: Option<String>, release: bool }
+struct Mpv { init: c_int, h: *mut mpv_handle, ctx: *mut mpv_render_context, pending: Option<String>, release: bool }
 fn cstr(s: &str) -> CString { CString::new(s).unwrap() }
 impl Mpv {
     unsafe fn new() -> Self {
@@ -55,20 +55,23 @@ impl Mpv {
         set("vo", "libmpv"); set("keep-open", "yes"); set("terminal", "no"); if let Ok(p) = std::env::var("SHADOWLESS_MPV_LOG") { set("msg-level", "all=v"); set("log-file", &p); } set("audio-display", "no");
         set("hwdec", &std::env::var("SHADOWLESS_HWDEC").unwrap_or("auto-safe".into()));
         set("ao", &std::env::var("SHADOWLESS_AO").unwrap_or(if cfg!(windows) { "wasapi,null" } else { "pipewire,null" }.into()));
-        mpv_initialize(h);
-        Mpv { h, ctx: std::ptr::null_mut(), pending: None, release: false }
+        let init = mpv_initialize(h);
+        Mpv { init, h, ctx: std::ptr::null_mut(), pending: None, release: false }
     }
     /// GL context must be current (called from the rendering notifier).
-    unsafe fn create_ctx(&mut self, weak_ptr: *mut c_void) {
-        if !self.ctx.is_null() { return; }
+    unsafe fn create_ctx(&mut self, weak_ptr: *mut c_void) -> bool {
+        if !self.ctx.is_null() { return true; }
+        if self.init < 0 { return false; }
         let mut gl = mpv_opengl_init_params { get_proc_address: Some(get_proc), get_proc_address_ctx: std::ptr::null_mut() };
         let mut adv: c_int = 1;
         let mut p = [mpv_render_param { type_: mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE, data: c"opengl".as_ptr() as *mut c_void },
             mpv_render_param { type_: mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, data: &mut gl as *mut _ as *mut c_void },
             mpv_render_param { type_: mpv_render_param_type_MPV_RENDER_PARAM_ADVANCED_CONTROL, data: &mut adv as *mut _ as *mut c_void },
             mpv_render_param { type_: mpv_render_param_type_MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() }];
-        mpv_render_context_create(&mut self.ctx, self.h, p.as_mut_ptr());
+        let rc = mpv_render_context_create(&mut self.ctx, self.h, p.as_mut_ptr());
+        if rc < 0 { self.ctx = std::ptr::null_mut(); return false; }
         if !self.ctx.is_null() { mpv_render_context_set_update_callback(self.ctx, Some(on_update), weak_ptr); }
+        !self.ctx.is_null()
     }
     /// Frees every GL object mpv created (textures, FBOs, hwdec surfaces). GL context must be current.
     unsafe fn free_ctx(&mut self) {
@@ -109,7 +112,10 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>) -> slint::Timer {
                     {
                         let mut m = mpv.borrow_mut();
                         if m.ctx.is_null() {
-                            if let Some(f) = m.pending.take() { m.create_ctx(weak_ptr); m.cmd(&["loadfile", &f]); m.pause(false); }
+                            if let Some(f) = m.pending.take() {
+                                if m.create_ctx(weak_ptr) { m.cmd(&["loadfile", &f]); m.pause(false); ui.set_player_error("".into()); }
+                                else { ui.set_player_error("Playback is unavailable: libmpv could not start its OpenGL renderer.".into()); }
+                            }
                         } else if m.release && !on_player { m.free_ctx(); }
                     }
                     let m = mpv.borrow();
@@ -127,6 +133,8 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>) -> slint::Timer {
                             let mut p = [mpv_render_param { type_: mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO, data: &mut fbo as *mut _ as *mut c_void },
                                 mpv_render_param { type_: mpv_render_param_type_MPV_RENDER_PARAM_FLIP_Y, data: &mut flip as *mut _ as *mut c_void },
                                 mpv_render_param { type_: mpv_render_param_type_MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() }];
+                            // ADVANCED_CONTROL contract: process pending update flags before every render.
+                            let _ = mpv_render_context_update(m.ctx);
                             mpv_render_context_render(m.ctx, p.as_mut_ptr());
                         });
                     }

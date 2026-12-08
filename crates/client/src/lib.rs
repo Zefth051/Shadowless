@@ -30,6 +30,37 @@ pub struct Capabilities {
     pub game_capture: bool,
 }
 
+/// A clip in Core's library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryClip {
+    pub name: String,
+    pub bytes: u64,
+    pub modified_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryPage {
+    pub total: usize,
+    pub next: Option<usize>,
+    pub clips: Vec<LibraryClip>,
+}
+
+fn unescape(text: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            out.push(u8::from_str_radix(text.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// An event receiver that owns the connection and its reader thread.
 #[derive(Debug)]
 pub struct Receiver<T> {
@@ -212,6 +243,35 @@ impl Client {
             dynamic_audio_tracks: tracks.ok_or_else(invalid)?,
             game_capture: game.ok_or_else(invalid)?,
         })
+    }
+
+    /// One page of Core's clip library (newest first). `next` is the offset of the next
+    /// page, or `None` after the last one.
+    pub fn library_page(&mut self, offset: usize) -> io::Result<LibraryPage> {
+        let reply = self.request(&format!("library {offset}"))?;
+        check_error(&reply)?;
+        let invalid = || io::Error::new(ErrorKind::InvalidData, "Invalid Core library reply");
+        let mut fields = reply.split(' ');
+        if fields.next() != Some("library") {
+            return Err(invalid());
+        }
+        let total = fields.next().and_then(|f| f.strip_prefix("total=")?.parse().ok()).ok_or_else(invalid)?;
+        let next = match fields.next().and_then(|f| f.strip_prefix("next=")).ok_or_else(invalid)? {
+            "end" => None,
+            n => Some(n.parse().map_err(|_| invalid())?),
+        };
+        let mut clips = Vec::new();
+        for item in fields.filter(|f| !f.is_empty()) {
+            let mut parts = item.splitn(3, ':');
+            let (bytes, secs, name) = (parts.next(), parts.next(), parts.next());
+            let (Some(bytes), Some(secs), Some(name)) = (bytes, secs, name) else { return Err(invalid()) };
+            clips.push(LibraryClip {
+                bytes: bytes.parse().map_err(|_| invalid())?,
+                modified_secs: secs.parse().map_err(|_| invalid())?,
+                name: unescape(name).ok_or_else(invalid)?,
+            });
+        }
+        Ok(LibraryPage { total, next, clips })
     }
 
     /// Read Core-owned settings as `(key, value)` pairs.

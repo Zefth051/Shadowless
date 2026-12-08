@@ -116,6 +116,7 @@ pub(super) struct Core {
     audio: AudioPlan,
     settings: Settings,
     settings_path: Option<std::path::PathBuf>,
+    clips_dir: Option<std::path::PathBuf>,
     inbox: Receiver<Message>,
     clients: HashMap<ClientId, Client>,
     overlay: Overlay,
@@ -151,6 +152,7 @@ impl Core {
                 audio,
                 settings: Settings::default(),
                 settings_path: None,
+                clips_dir: None,
                 inbox: messages,
                 clients: HashMap::new(),
                 overlay: Overlay::default(),
@@ -163,11 +165,17 @@ impl Core {
     /// Persist UI-editable settings at `path` and apply the stored ones now.
     #[cfg(unix)]
     pub(super) fn with_settings_path(mut self, path: std::path::PathBuf) -> Self {
-        if path.exists() {
-            self.settings = Settings::load(&path);
-            self.audio = self.settings.audio_plan();
+        self.settings = Settings::load(&path);
+        if let Some(plan) = self.settings.audio_plan() {
+            self.audio = plan;
         }
         self.settings_path = Some(path);
+        self
+    }
+
+    /// Folder served by the `library` command.
+    pub(super) fn with_clips_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.clips_dir = Some(dir);
         self
     }
 
@@ -179,8 +187,8 @@ impl Core {
             next.save(path)
                 .map_err(|e| contracts::BackendError::Transient(e.to_string()))?;
         }
-        if key == "mic" {
-            self.audio = next.audio_plan();
+        if let (true, Some(plan)) = (key == "mic", next.audio_plan()) {
+            self.audio = plan;
         }
         self.settings = next;
         Ok("ok".into())
@@ -276,6 +284,14 @@ impl Core {
                     c.per_app_audio, c.dynamic_audio_tracks, c.game_capture
                 )
             }),
+            other if other == "library" || other.starts_with("library ") => {
+                let offset = other[7.min(other.len())..].trim().parse().unwrap_or(0);
+                match &self.clips_dir {
+                    Some(dir) => crate::library::page(dir, offset)
+                        .map_err(|e| contracts::BackendError::Transient(e.to_string())),
+                    None => Err(contracts::BackendError::Unsupported),
+                }
+            }
             "settings" => Ok(format!("settings {}", self.settings.line())),
             other if other.starts_with("set ") => {
                 let mut f = other[4..].splitn(2, ' ');

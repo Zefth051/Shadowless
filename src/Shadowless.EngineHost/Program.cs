@@ -42,6 +42,7 @@ public static partial class Program
 {
     private const int ProtocolVersion = 1;
     private const int MaxLineBytes = 64 * 1024;
+    private const long MaxDiscardBytes = 1024 * 1024;
     private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
@@ -148,6 +149,7 @@ public static partial class Program
     {
         var buffer = new byte[4096];
         using var line = new MemoryStream();
+        long discarded = 0;
         async Task Send(object o)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -166,13 +168,20 @@ public static partial class Program
                 {
                     if (buffer[i] != (byte)'\n')
                     {
-                        if (line.Length >= MaxLineBytes)
+                        if (discarded > 0 || line.Length >= MaxLineBytes)
                         {
-                            await Send(new { ev = "error", code = "oversized" });
-                            return false;   // drop this client only; the host keeps running
+                            // Swallow the rest of the oversized line first: the pipe is unbuffered, so replying while
+                            // the client is still blocked in its write would stall both sides until a timeout.
+                            if (++discarded > MaxDiscardBytes) return false;   // endless garbage: drop silently
+                            continue;
                         }
                         line.WriteByte(buffer[i]);
                         continue;
+                    }
+                    if (discarded > 0)
+                    {
+                        await Send(new { ev = "error", code = "oversized" });
+                        return false;   // drop this client only; the host keeps running
                     }
                     string text = Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length);
                     line.SetLength(0);

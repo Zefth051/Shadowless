@@ -2,6 +2,7 @@
 #[cfg(any(windows, test))]
 mod engine_host;
 mod ipc;
+mod library;
 #[cfg(unix)]
 mod portal;
 mod private_fs;
@@ -19,9 +20,12 @@ pub use engine_host::{EngineHostConfig, EngineHostSupervisor};
 pub use ipc::serve_with_engine_host;
 pub use ipc::{overlay_socket_path, request, serve, serve_with_audio};
 #[cfg(unix)]
+pub use ipc::serve_with_library;
+#[cfg(unix)]
 pub use portal::PortalBackend;
 #[cfg(unix)]
 pub use private_fs::open_existing_private_directory;
+pub use settings::Settings;
 pub use token_store::RestoreTokenStore;
 
 use contracts::{CaptureMode, EventSink};

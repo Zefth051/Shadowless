@@ -16,12 +16,28 @@ pub fn serve_with_audio(
     backend: Box<dyn CaptureBackend>,
     audio: AudioPlan,
 ) -> io::Result<u64> {
+    serve_with_library(socket, backend, audio, None, None)
+}
+
+/// As `serve_with_audio`, also serving the clip library at `clips` and persisting settings
+/// at `settings` (a durable per-user file; never the runtime socket directory).
+pub fn serve_with_library(
+    socket: &Path,
+    backend: Box<dyn CaptureBackend>,
+    audio: AudioPlan,
+    clips: Option<std::path::PathBuf>,
+    settings: Option<std::path::PathBuf>,
+) -> io::Result<u64> {
     let _directory = socket::lock_directory(socket)?;
     let control = socket::Socket::bind(socket)?;
     let overlay = socket::Socket::bind(&overlay_socket_path(socket))?;
     let (core, inbox) = Core::new(backend, audio)?;
-    let core = match socket.parent() {
-        Some(dir) => core.with_settings_path(dir.join("settings")),
+    let core = match clips {
+        Some(dir) => core.with_clips_dir(dir),
+        None => core,
+    };
+    let core = match settings {
+        Some(path) => core.with_settings_path(path),
         None => core,
     };
 

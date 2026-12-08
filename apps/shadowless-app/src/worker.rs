@@ -139,6 +139,33 @@ impl Session {
         })
     }
 
+    /// Ask Core for its clip library; fall back to scanning the local folder when Core
+    /// does not serve one (older Core, or a backend without a clips folder).
+    fn publish_library(&mut self, clips_dir: Option<&Path>, publish: &Publish) -> io::Result<bool> {
+        let mut clips = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = match self.commands.library_page(offset) {
+                Ok(page) => page,
+                Err(err) if err.kind() == io::ErrorKind::Other && err.raw_os_error().is_none() => {
+                    return Ok(publish_clips(clips_dir, publish));
+                }
+                Err(err) => return Err(err),
+            };
+            clips.extend(page.clips.into_iter().map(|c| ClipFile {
+                path: clips_dir.map_or_else(|| PathBuf::from(&c.name), |d| d.join(&c.name)),
+                bytes: c.bytes,
+                modified: std::time::UNIX_EPOCH + Duration::from_secs(c.modified_secs),
+            }));
+            match page.next {
+                Some(next) if next > offset && clips.len() < 5000 => offset = next,
+                _ => break,
+            }
+        }
+        let message = if clips.is_empty() { "No clips found".into() } else { String::new() };
+        Ok(publish(Update::Clips(clips, message)))
+    }
+
     fn publish_settings(&mut self, publish: &Publish) -> io::Result<bool> {
         Ok(publish(Update::Settings(self.commands.settings()?)))
     }
@@ -153,7 +180,7 @@ impl Session {
         // A fresh channel per connection keeps queued commands on their original session.
         let (send, actions) = mpsc::sync_channel(1);
         if !publish(Update::Connected(dashboard.clone(), send))
-            || !publish_clips(clips_dir, publish)
+            || !self.publish_library(clips_dir, publish)?
             || !self.publish_settings(publish)?
         {
             return Ok(());
@@ -178,7 +205,7 @@ impl Session {
                     return Ok(());
                 }
                 if let Some(toast) = toast {
-                    if !publish(Update::Toast(toast)) || !publish_clips(clips_dir, publish) {
+                    if !publish(Update::Toast(toast)) || !self.publish_library(clips_dir, publish)? {
                         return Ok(());
                     }
                 }

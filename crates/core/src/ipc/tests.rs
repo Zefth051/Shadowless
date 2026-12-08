@@ -191,3 +191,22 @@ fn settings_are_validated_applied_and_reported() {
     assert_eq!(receive(&mut control), "bye");
     server.join().unwrap();
 }
+
+#[test]
+fn library_lists_the_clips_directory_in_pages() {
+    let dir = std::env::temp_dir().join(format!("sl-ipc-lib-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("one clip.mp4"), b"123").unwrap();
+    let (core, inbox) = Core::new(Box::new(MockBackend::new("/mock".into())), AudioPlan::Mixed).unwrap();
+    let core = core.with_clips_dir(dir.clone());
+    let server = thread::spawn(move || core.run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+    send(&mut control, "library");
+    let reply = receive(&mut control);
+    assert!(reply.starts_with("library total=1 next=end 3:"), "{reply}");
+    assert!(reply.ends_with(":one%20clip.mp4"), "{reply}");
+    send(&mut control, "quit");
+    assert_eq!(receive(&mut control), "bye");
+    server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

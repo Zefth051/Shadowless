@@ -48,7 +48,7 @@ impl Options {
             return Ok((endpoint, None));
         }
         if let Some(binary) = &self.spawn_core {
-            let core = SpawnedCore::start(binary)?;
+            let core = SpawnedCore::start(binary, self.clips_dir.as_deref())?;
             return Ok((core.runtime.endpoint.clone(), Some(core)));
         }
         Ok((default_endpoint(), None))
@@ -126,7 +126,7 @@ pub struct SpawnedCore {
 }
 
 impl SpawnedCore {
-    fn start(binary: &Path) -> io::Result<Self> {
+    fn start(binary: &Path, clips_dir: Option<&Path>) -> io::Result<Self> {
         let runtime = Runtime::new()?;
         let mut command = Command::new(binary);
         command
@@ -135,12 +135,31 @@ impl SpawnedCore {
             .env("TMPDIR", runtime.path())
             .stdin(Stdio::null());
         #[cfg(unix)]
-        command.env("XDG_RUNTIME_DIR", runtime.path());
+        {
+            command.env("XDG_RUNTIME_DIR", runtime.path());
+            // A spawned (development) Core serves the folder the app was pointed at and keeps
+            // its settings in its own throwaway runtime directory, never in the user's config.
+            if let Some(dir) = clips_dir.filter(|d| d.is_absolute()) {
+                command.arg("--clips-dir").arg(dir);
+            }
+            command.arg("--settings-file").arg(runtime.path().join("settings"));
+        }
+        #[cfg(not(unix))]
+        let _ = clips_dir;
         #[cfg(windows)]
         command
             .env("TMP", runtime.path())
             .env("TEMP", runtime.path());
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
+        // A Core that rejects its options exits at once; say so instead of showing "unavailable".
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if let Some(status) = child.try_wait()? {
+                return Err(io::Error::other(format!(
+                    "Core exited immediately ({status}); its message is on this program's stderr"
+                )));
+            }
+        }
         Ok(Self { child, runtime })
     }
 }
@@ -188,7 +207,7 @@ mod tests {
         let binary = fixture.path().join("core-fixture");
         fs::write(&binary, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
         fs::set_permissions(&binary, Permissions::from_mode(0o700)).unwrap();
-        let core = SpawnedCore::start(&binary).unwrap();
+        let core = SpawnedCore::start(&binary, None).unwrap();
         let runtime = core.runtime.path().to_owned();
         let process = PathBuf::from(format!("/proc/{}", core.child.id()));
         assert_eq!(

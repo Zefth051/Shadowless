@@ -67,6 +67,7 @@ export component MainWindow inherits Window {
     callback seek(float);
     callback leave-player();
     in property <bool> player-available;
+    in-out property <string> player-error;
     in-out property <string> current-name;
     in-out property <bool> paused;
     in-out property <float> position;
@@ -144,7 +145,7 @@ export component MainWindow inherits Window {
         alignment: stretch;
 
         Heading { text: "Clips"; }
-        if root.clips-message != "" : Detail { text: root.clips-message; }
+        if root.clips-message != "" : Detail { text: root.clips-message; vertical-alignment: top; vertical-stretch: 0; }
         if root.clips.length > 0 : ListView {
             vertical-stretch: 1;
             // ListView only instantiates rows near the viewport.
@@ -186,6 +187,7 @@ export component MainWindow inherits Window {
         spacing: 8px;
         // libmpv draws underneath this transparent area (left margin 200px, bottom 96px).
         Heading { text: root.current-name; }
+        if root.player-error != "" : Detail { text: root.player-error; color: #ffb5af; }
         Rectangle { vertical-stretch: 1; }
         HorizontalLayout {
             spacing: 12px;
@@ -230,7 +232,7 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        Detail { text: "Applies the next time replay starts. " + root.caps-summary; }
+        Detail { text: "Microphone applies the next time replay starts; replay length applies when Core restarts. " + root.caps-summary; }
     }
 
     Rectangle {

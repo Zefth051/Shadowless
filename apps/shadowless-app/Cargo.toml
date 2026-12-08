@@ -18,11 +18,11 @@ serde_json = "1"
 shadowless-client = { path = "../../crates/client" }
 shadowless-core-proto = { path = "../../crates/core" }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+tempfile = "3"
 
 # Linux needs the Wayland glue explicitly or winit has no display backend (no window appears).
 [target.'cfg(target_os = "linux")'.dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["backend-winit-wayland"] }
-tempfile = "3"
 
 [build-dependencies]
 slint-build = "=1.19.1"
