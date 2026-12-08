@@ -25,7 +25,7 @@ pub(super) fn run(scenario: &str, output: &Path, socket: &Path, use_socket: bool
         .replace('"', "\\\"")
         .replace('🚀', "\\ud83d\\ude80");
     let mut count = 0;
-    let mut awaiting_probe = matches!(scenario, "backend" | "backend-crash");
+    let mut awaiting_probe = matches!(scenario, "backend" | "backend-crash" | "core-serve");
     if scenario == "backend" {
         fs::write(output.join("waiting-to-dispatch"), "").unwrap();
         wait_for(output, "dispatch");
@@ -80,7 +80,7 @@ pub(super) fn run(scenario: &str, output: &Path, socket: &Path, use_socket: bool
             "markers" => r#""name":"stop-replay-recording""#,
             "pause" => r#""name":"set-paused","data":true"#,
             "stop" | "failed-stop" | "crash-stop" | "replay-stop" => r#""name":"stop""#,
-            "backend" if count == 2 => r#""name":"stop""#,
+            "backend" | "core-serve" if count == 2 => r#""name":"stop""#,
             "slow" => r#""name":"save-replay","data":{"seconds":12,"restart-replay":false}"#,
             _ => r#""name":"save-replay""#,
         };
@@ -133,7 +133,7 @@ pub(super) fn run(scenario: &str, output: &Path, socket: &Path, use_socket: bool
             }
             "markers" => eprintln!("gsr info: Stopped recording"),
             "failed-stop" => println!("gsr error: Failed to save recording"),
-            "replay-stop" | "backend" if name_and_data == r#""name":"stop""# => {
+            "replay-stop" | "backend" | "core-serve" if name_and_data == r#""name":"stop""# => {
                 writeln!(stream, r#"{{"id":{id},"result":"ok"}}"#).unwrap();
                 return;
             }

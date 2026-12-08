@@ -1,0 +1,293 @@
+use contracts::{AppIdentity, AudioPlan, AudioTrack, Capabilities, CaptureBackend, TrackRole};
+use gsr_adapter::GsrBackend;
+use shadowless_core_proto::{
+    open_existing_private_directory, serve_with_audio, MockBackend, PortalBackend,
+    RestoreTokenStore,
+};
+use std::collections::HashSet;
+use std::ffi::{CString, OsStr, OsString};
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::num::NonZeroU8;
+use std::os::raw::{c_char, c_int};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const DEFAULT_REPLAY_SECONDS: u32 = 10;
+const GSR_TRACK_LIMIT: u8 = 6;
+
+#[derive(Debug)]
+struct Options {
+    backend: Backend,
+    audio: AudioPlan,
+}
+
+#[derive(Debug)]
+enum Backend {
+    Mock {
+        clips: PathBuf,
+    },
+    Gsr {
+        binary: PathBuf,
+        clips: PathBuf,
+        tokens: PathBuf,
+        replay_seconds: u32,
+    },
+}
+
+pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Result<u64> {
+    let Options { backend, audio } = Options::parse(args)?;
+    let backend: Box<dyn CaptureBackend> = match backend {
+        Backend::Mock { clips } => Box::new(MockBackend::new(clips)),
+        Backend::Gsr {
+            binary,
+            clips,
+            tokens,
+            replay_seconds,
+        } => {
+            let store = RestoreTokenStore::open(&tokens)
+                .map_err(|error| option_error("--token-dir", &tokens, error))?;
+            let socket_parent = socket
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            if fs::canonicalize(socket_parent).is_ok_and(|parent| {
+                fs::canonicalize(&tokens).is_ok_and(|directory| directory == parent)
+            }) {
+                return Err(invalid(
+                    "--token-dir must be separate from the socket directory",
+                ));
+            }
+
+            let output = clips.clone();
+            let backend = GsrBackend::new(
+                move |_, audio| Ok(gsr_command(&binary, &output, replay_seconds, audio)),
+                Capabilities {
+                    separate_mic: true,
+                    dynamic_audio_tracks: Some(GSR_TRACK_LIMIT),
+                    replay_in_ram: true,
+                    // There is no PipeWire application-source discovery on this path.
+                    ..Capabilities::default()
+                },
+                clips,
+                Duration::from_secs(60),
+                Duration::from_secs(15),
+            );
+            Box::new(PortalBackend::gsr(backend, store, Duration::from_secs(2)))
+        }
+    };
+    serve_with_audio(socket, backend, audio)
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Self> {
+        let mut gsr = false;
+        let mut binary = None;
+        let mut clips = None;
+        let mut tokens = None;
+        let mut audio = AudioPlan::Mixed;
+        let mut replay_seconds = None;
+        let mut seen = HashSet::new();
+
+        while let Some(option) = args.next() {
+            let flag = match option.to_str() {
+                Some(
+                    flag @ ("--backend" | "--gsr-bin" | "--clips-dir" | "--token-dir" | "--audio"
+                    | "--replay-seconds"),
+                ) => flag,
+                _ => return Err(invalid(format!("Unknown serve option {option:?}"))),
+            };
+            if !seen.insert(option.clone()) {
+                return Err(invalid(format!("Duplicate option {flag}")));
+            }
+            let value = args
+                .next()
+                .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--"))
+                .ok_or_else(|| invalid(format!("{flag} requires a value")))?;
+            match flag {
+                "--backend" => match value.to_str() {
+                    Some("mock") => gsr = false,
+                    Some("gsr") => gsr = true,
+                    _ => return Err(invalid("--backend must be mock or gsr")),
+                },
+                "--gsr-bin" => binary = Some(PathBuf::from(value)),
+                "--clips-dir" => clips = Some(Path::new(&value).components().collect()),
+                "--token-dir" => tokens = Some(PathBuf::from(value)),
+                "--audio" => audio = parse_audio(&value)?,
+                "--replay-seconds" => {
+                    // Match the recorder's accepted replay duration range.
+                    replay_seconds = Some(
+                        value
+                            .to_str()
+                            .and_then(|seconds| seconds.parse().ok())
+                            .filter(|seconds| (2..=86400).contains(seconds))
+                            .ok_or_else(|| {
+                                invalid("--replay-seconds must be an integer from 2 to 86400")
+                            })?,
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        let backend = if gsr {
+            let binary = required(binary, "--gsr-bin")?;
+            let clips = required(clips, "--clips-dir")?;
+            let tokens = required(tokens, "--token-dir")?;
+            validate_binary(&binary)?;
+            validate_clips(&clips)?;
+            Backend::Gsr {
+                binary,
+                clips,
+                tokens,
+                replay_seconds: replay_seconds.unwrap_or(DEFAULT_REPLAY_SECONDS),
+            }
+        } else {
+            for (present, flag) in [
+                (binary.is_some(), "--gsr-bin"),
+                (tokens.is_some(), "--token-dir"),
+                (replay_seconds.is_some(), "--replay-seconds"),
+            ] {
+                if present {
+                    return Err(invalid(format!("{flag} requires --backend gsr")));
+                }
+            }
+            if let Some(clips) = &clips {
+                validate_clips(clips)?;
+            }
+            Backend::Mock {
+                clips: clips.unwrap_or_else(std::env::temp_dir),
+            }
+        };
+        Ok(Self { backend, audio })
+    }
+}
+
+fn required(value: Option<PathBuf>, flag: &str) -> io::Result<PathBuf> {
+    value.ok_or_else(|| invalid(format!("--backend gsr requires {flag}")))
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, message.into())
+}
+
+fn option_error(flag: &str, path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{flag} {}: {error}", path.display()))
+}
+
+fn validate_binary(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() {
+        return Err(invalid("--gsr-bin must be an absolute executable path"));
+    }
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| invalid("--gsr-bin must not contain a NUL byte"))?;
+    let metadata = fs::metadata(path).map_err(|error| option_error("--gsr-bin", path, error))?;
+    unsafe extern "C" {
+        fn access(path: *const c_char, mode: c_int) -> c_int;
+    }
+    const X_OK: c_int = 1;
+    // SAFETY: c_path is a live, NUL-terminated C string and X_OK is POSIX execute access.
+    if !metadata.is_file() || unsafe { access(c_path.as_ptr(), X_OK) } != 0 {
+        return Err(invalid(format!(
+            "--gsr-bin {} must be an executable file",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_clips(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() {
+        return Err(invalid("--clips-dir must be an absolute directory path"));
+    }
+    open_existing_private_directory(path)
+        .map(drop)
+        .map_err(|error| option_error("--clips-dir", path, error))
+}
+
+fn parse_audio(value: &OsStr) -> io::Result<AudioPlan> {
+    let bad_plan =
+        || invalid("--audio must be mixed or tracks:<number>=system|mic|app:<identity>,...");
+    if value == "mixed" {
+        return Ok(AudioPlan::Mixed);
+    }
+    let spec = value
+        .to_str()
+        .and_then(|value| value.strip_prefix("tracks:"))
+        .ok_or_else(bad_plan)?;
+    let tracks = spec
+        .split(',')
+        .map(|entry| {
+            let (number, role) = entry.split_once('=').ok_or_else(bad_plan)?;
+            let number = number.parse::<NonZeroU8>().map_err(|_| bad_plan())?;
+            let role = match role {
+                "system" => TrackRole::System,
+                "mic" => TrackRole::Microphone,
+                role => {
+                    let identity = role
+                        .strip_prefix("app:")
+                        .filter(|identity| {
+                            !identity.trim().is_empty() && !identity.chars().any(char::is_control)
+                        })
+                        .ok_or_else(bad_plan)?;
+                    TrackRole::Application(AppIdentity(identity.into()))
+                }
+            };
+            Ok(AudioTrack { number, role })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(AudioPlan::Tracks(tracks))
+}
+
+fn gsr_command(binary: &Path, clips: &Path, replay_seconds: u32, audio: &AudioPlan) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .args(["-f", "30", "-k", "h264", "-c", "mp4", "-r"])
+        .arg(replay_seconds.to_string())
+        .args([
+            "-restart-replay-on-save",
+            "no",
+            "-fallback-cpu-encoding",
+            "no",
+            "-o",
+        ])
+        .arg(clips);
+
+    match audio {
+        AudioPlan::Mixed => {
+            command.args(["-a", "default_output"]);
+        }
+        AudioPlan::Tracks(tracks) => {
+            let last = tracks
+                .iter()
+                .map(|track| track.number.get())
+                .max()
+                .unwrap_or(0);
+            for number in 1..=last {
+                let sources: Vec<_> = tracks
+                    .iter()
+                    .filter(|track| track.number.get() == number)
+                    .map(|track| match track.role {
+                        TrackRole::System => "default_output",
+                        TrackRole::Microphone => "default_input",
+                        TrackRole::Application(_) => unreachable!("resolved by the supervisor"),
+                    })
+                    .collect();
+                // A named track with no sources preserves an otherwise empty slot.
+                let mut track_arg = format!("name:Track {number}");
+                for source in sources {
+                    track_arg.push('|');
+                    track_arg.push_str(source);
+                }
+                command.args(["-a", &track_arg]);
+            }
+        }
+    }
+    command
+}
+
+#[cfg(test)]
+#[path = "serve_unix_tests.rs"]
+mod tests;

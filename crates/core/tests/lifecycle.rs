@@ -153,3 +153,204 @@ fn core_rejects_a_nonprivate_socket_directory() {
     assert!(error.to_string().contains("0700"));
     assert!(!socket.exists());
 }
+
+#[path = "../../gsr-adapter/tests/support/fake_gsr.rs"]
+mod fake_gsr;
+
+const FAKE_GSR_SCRIPT: &str = r#"#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -ipc) export SHADOWLESS_FAKE_GSR_SOCKET="$2" ;;
+        -o) export SHADOWLESS_FAKE_GSR_OUTPUT="$2" ;;
+        -portal-session-token-filepath) export SHADOWLESS_FAKE_GSR_HANDOFF="$2" ;;
+        -w) [ "$2" = portal ]; source="$2" ;;
+        -restore-portal-session) [ "$2" = yes ]; restore="$2" ;;
+        -r) [ "$2" = 17 ]; replay="$2" ;;
+        -a) [ "$2" = default_output ]; audio="$2" ;;
+        -f|-k|-c|-restart-replay-on-save|-fallback-cpu-encoding) ;;
+        *) exit 1 ;;
+    esac
+    shift 2
+done
+: "${source:?}" "${restore:?}" "${replay:?}" "${audio:?}"
+exec "$SHADOWLESS_FAKE_GSR_TEST" --exact fake_recorder_process --nocapture
+"#;
+
+#[test]
+fn fake_recorder_process() {
+    let Some(socket) = std::env::var_os("SHADOWLESS_FAKE_GSR_SOCKET") else {
+        return;
+    };
+    let output = PathBuf::from(std::env::var_os("SHADOWLESS_FAKE_GSR_OUTPUT").unwrap());
+    let handoff = PathBuf::from(std::env::var_os("SHADOWLESS_FAKE_GSR_HANDOFF").unwrap());
+    assert_eq!(
+        fs::metadata(&handoff).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(handoff.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777,
+        0o700
+    );
+    fs::write(handoff, "fake-portal-token").unwrap();
+    fake_gsr::run("core-serve", &output, Path::new(&socket), true);
+}
+
+#[test]
+fn core_serve_gsr_persists_tokens_and_broadcasts_saved_clips() {
+    use shadowless_client::{Client, CoreEvent};
+    use std::process::{Command, Stdio};
+
+    let runtime = RuntimeDir::new();
+    if !runtime.supports_named_sockets() {
+        return;
+    }
+    let control = runtime.0.join("core.sock");
+    let clips = runtime.0.join("clips");
+    let tokens = runtime.0.join("tokens");
+    let executable = runtime.0.join("fake-gsr");
+    DirBuilder::new().mode(0o700).create(&clips).unwrap();
+    fs::write(&executable, FAKE_GSR_SCRIPT).unwrap();
+    fs::set_permissions(&executable, Permissions::from_mode(0o700)).unwrap();
+
+    let launch = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_shadowless-core-proto"));
+        command
+            .env_clear()
+            .env("SHADOWLESS_FAKE_GSR_TEST", std::env::current_exe().unwrap())
+            .arg("serve")
+            .arg(&control)
+            .args(["--backend", "gsr", "--gsr-bin"])
+            .arg(&executable)
+            .arg("--clips-dir")
+            .arg(&clips)
+            .arg("--token-dir")
+            .arg(&tokens)
+            .args(["--audio", "tracks:1=app:Firefox", "--replay-seconds", "17"]);
+        command
+    };
+    let mut server = CoreProcess(launch().spawn().unwrap(), control.clone());
+    let mut client = Client::reconnect(&control).unwrap();
+    let capabilities = client.caps().unwrap();
+    assert!(!capabilities.per_app_audio);
+    assert_eq!(capabilities.dynamic_audio_tracks, Some(6));
+    assert!(client
+        .request("caps")
+        .unwrap()
+        .ends_with("audio=mixed audio_degraded=PerAppUnavailable"));
+
+    let mut duplicate = CoreProcess(
+        launch().stderr(Stdio::piped()).spawn().unwrap(),
+        control.clone(),
+    );
+    let status = duplicate.wait_for_exit();
+    assert!(!status.success(), "second Core accepted the same socket");
+    let stderr = duplicate.0.stderr.take().unwrap();
+    let error = io::read_to_string(stderr).unwrap();
+    assert!(
+        error.contains("Core socket directory is already in use"),
+        "{error}"
+    );
+    assert!(
+        client.caps().is_ok(),
+        "second launch interrupted the running server"
+    );
+
+    let events = Client::connect(&control).unwrap().subscribe().unwrap();
+    let overlay = Client::connect_overlay(&control)
+        .unwrap()
+        .subscribe()
+        .unwrap();
+    assert_eq!(
+        overlay.recv_timeout(Duration::from_secs(2)).unwrap(),
+        CoreEvent::Replay(false)
+    );
+    let started = client.start();
+    assert!(started.is_ok(), "{started:?}");
+    let token = tokens.join("restore_token");
+    assert_eq!(fs::read_to_string(&token).unwrap(), "fake-portal-token");
+    for (path, mode) in [(&tokens, 0o700), (&token, 0o600)] {
+        assert_eq!(
+            fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777,
+            mode
+        );
+    }
+
+    client.save().unwrap();
+    let clip = clips.join("clip \"🚀\".mp4");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if let CoreEvent::ClipSaved { path, .. } = event {
+            assert_eq!(path.as_deref(), Some(clip.as_path()));
+            break;
+        }
+    }
+    assert_eq!(fs::read(&clip).unwrap(), b"clip bytes");
+    loop {
+        let event = overlay
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if let CoreEvent::ClipSaved { text, .. } = event {
+            assert_eq!(text.as_deref(), Some("Clip saved"));
+            break;
+        }
+    }
+
+    client.stop().unwrap();
+    loop {
+        if events.recv_timeout(Duration::from_secs(2)).unwrap() == CoreEvent::Replay(false) {
+            break;
+        }
+    }
+    assert_eq!(
+        fs::read_dir(&tokens).unwrap().count(),
+        1,
+        "handoff file was not removed"
+    );
+    assert_eq!(client.request("quit").unwrap(), "bye");
+    assert!(server.wait_for_exit().success());
+    assert!(!control.exists());
+    assert!(!overlay_socket_path(&control).exists());
+}
+
+struct CoreProcess(std::process::Child, PathBuf);
+
+impl CoreProcess {
+    fn wait_for_exit(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "Core did not exit");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for CoreProcess {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        if let Ok(mut client) = UnixStream::connect(&self.1) {
+            let _ = client.write_all(b"quit\n");
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(self.0.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

@@ -19,6 +19,8 @@ pub use ipc::serve_with_engine_host;
 pub use ipc::{overlay_socket_path, request, serve, serve_with_audio};
 #[cfg(unix)]
 pub use portal::PortalBackend;
+#[cfg(unix)]
+pub use private_fs::open_existing_private_directory;
 pub use token_store::RestoreTokenStore;
 
 use contracts::{CaptureMode, EventSink};

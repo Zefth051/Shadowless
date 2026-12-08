@@ -101,6 +101,7 @@ dependencies = [
  "gsr-adapter",
  "serde_json",
  "shadowless-capture-contracts",
+ "shadowless-client",
  "windows-sys",
 ]
 

@@ -1,4 +1,9 @@
-use shadowless_core_proto::{request, serve, MockBackend};
+#[cfg(unix)]
+mod serve_unix;
+
+use shadowless_core_proto::request;
+#[cfg(not(unix))]
+use shadowless_core_proto::{serve, MockBackend};
 #[cfg(windows)]
 use shadowless_core_proto::{serve_with_engine_host, EngineHostConfig};
 use std::env;
@@ -8,7 +13,15 @@ use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+const USAGE: &str = "usage: core req <socket> [cmd]\n\
+    core serve <socket> [--backend mock|gsr] [--gsr-bin <path>] [--clips-dir <dir>]\n\
+    [--token-dir <dir>] [--audio mixed|tracks:<spec>] [--replay-seconds N]\n\
+    Example audio plan: tracks:1=system,2=mic,3=app:Firefox\n\
+    GSR requires an absolute executable path, an existing absolute 0700 clips directory,\n\
+    and a dedicated token directory. Replay defaults to 10 seconds.\n\
+    The socket must be in a private (0700) directory. The overlay connects to <socket>.overlay.";
+#[cfg(not(any(unix, windows)))]
 const USAGE: &str = "usage: core <serve|req> <socket> [cmd]\n\
     The socket must be in a private (0700) directory. The overlay connects to <socket>.overlay.";
 #[cfg(windows)]
@@ -25,11 +38,12 @@ fn main() -> ExitCode {
     let socket = Path::new(&socket);
     let result = match mode.to_str() {
         Some("serve") => {
-            let backend = Box::new(MockBackend::new(env::temp_dir()));
+            #[cfg(unix)]
+            let result = serve_unix::run(socket, args);
             #[cfg(windows)]
-            let result = serve_windows(socket, backend, args);
-            #[cfg(not(windows))]
-            let result = serve(socket, backend);
+            let result = serve_windows(socket, Box::new(MockBackend::new(env::temp_dir())), args);
+            #[cfg(not(any(unix, windows)))]
+            let result = serve(socket, Box::new(MockBackend::new(env::temp_dir())));
             result.map(|events| eprintln!("events broadcast: {events}"))
         }
         Some("req") => match args.next() {
@@ -58,8 +72,16 @@ fn main() -> ExitCode {
 fn serve_windows(
     socket: &Path,
     backend: Box<MockBackend>,
-    mut args: impl Iterator<Item = OsString>,
+    args: impl Iterator<Item = OsString>,
 ) -> io::Result<u64> {
+    let args: Vec<_> = args.collect();
+    if args.iter().any(|arg| arg == "--backend") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "--backend is unsupported on Windows",
+        ));
+    }
+    let mut args = args.into_iter();
     let Some(flag) = args.next() else {
         return serve(socket, backend);
     };
@@ -82,4 +104,19 @@ fn serve_windows(
         return Err(invalid());
     }
     serve_with_engine_host(socket, backend, config)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn windows_rejects_backend_selection() {
+    for backend in ["mock", "gsr"] {
+        let error = serve_windows(
+            Path::new(r"\\.\pipe\unused"),
+            Box::new(MockBackend::new(env::temp_dir())),
+            ["--backend", backend].into_iter().map(OsString::from),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(error.to_string(), "--backend is unsupported on Windows");
+    }
 }

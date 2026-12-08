@@ -1,6 +1,6 @@
 use super::*;
 use crate::{BackendError, Capabilities, MockBackend};
-use contracts::EventSink;
+use contracts::{AppIdentity, AudioTrack, EventSink, TrackRole};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
@@ -71,6 +71,30 @@ fn receive(client: &mut BufReader<File>) -> String {
 
 fn send(client: &mut BufReader<File>, line: &str) {
     writeln!(client.get_mut(), "{line}").unwrap();
+}
+
+#[test]
+fn caps_reports_the_resolved_audio_plan() {
+    for (number, expected) in [
+        (2u8, r"audio=tracks:2=app:Firefox\x20Beta"),
+        (7, "audio=mixed audio_degraded=TrackLimit(6)"),
+    ] {
+        let audio = AudioPlan::Tracks(vec![AudioTrack {
+            number: number.try_into().unwrap(),
+            role: TrackRole::Application(AppIdentity("Firefox Beta".into())),
+        }]);
+        let (core, inbox) = Core::new(Box::new(MockBackend::new("/mock".into())), audio).unwrap();
+        let server = thread::spawn(move || core.run().unwrap());
+        let (mut control, _) = peer(Feed::Control, &inbox);
+        send(&mut control, "caps");
+        assert_eq!(
+            receive(&mut control),
+            format!("caps per_app_audio=true tracks=Some(6) game=false {expected}")
+        );
+        send(&mut control, "quit");
+        assert_eq!(receive(&mut control), "bye");
+        server.join().unwrap();
+    }
 }
 
 #[test]

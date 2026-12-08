@@ -18,6 +18,12 @@ pub(crate) fn open_private_directory(path: &Path, recursive: bool) -> io::Result
         Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err),
     }
+    open_existing_private_directory(path)
+}
+
+/// Open a private directory owned by the current user without creating it.
+#[cfg(unix)]
+pub fn open_existing_private_directory(path: &Path) -> io::Result<File> {
     let entry = fs::symlink_metadata(path)?;
     if !entry.is_dir() || entry.mode() & 0o7777 != 0o700 || entry.uid() != effective_uid() {
         return Err(io::Error::new(

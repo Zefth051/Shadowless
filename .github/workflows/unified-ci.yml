@@ -128,6 +128,18 @@ jobs:
       - name: Toolchain versions
         run: |
           rustc --version; cargo --version
+      - name: Cache cargo registry and the app/prototype target dirs (keyed by lock files and OS image, avoids rebuilding Slint every push)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/shadowless-app/target
+            prototypes/ui-slint/target
+            target
+          key: cargo-${{ matrix.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-${{ matrix.os }}-
       - name: "[ran: unit tests] cargo test --workspace (Windows host)"
         if: needs.changes.outputs.rust == 'true'
         run: cargo test --workspace

@@ -1,5 +1,5 @@
 use crate::private_fs::{effective_uid, open_private_directory, same_inode};
-use std::fs::{self, File, Metadata, Permissions};
+use std::fs::{self, File, Metadata, Permissions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
@@ -14,7 +14,16 @@ pub(super) fn lock_directory(socket: &Path) -> io::Result<File> {
         .unwrap_or_else(|| Path::new("."));
     let directory = open_private_directory(directory, false)?;
     // Serialize startup and stale socket recovery within this runtime directory.
-    directory.try_lock()?;
+    match directory.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(io::Error::new(
+                ErrorKind::AddrInUse,
+                "Core socket directory is already in use",
+            ));
+        }
+        Err(TryLockError::Error(error)) => return Err(error),
+    }
     Ok(directory)
 }
 

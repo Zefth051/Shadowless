@@ -1,6 +1,9 @@
 use super::overlay::{self, Input, Overlay, CLIP_SAVED, TOAST_OFF};
 use crate::rss_kb;
-use contracts::{AudioPlan, CaptureBackend, CaptureMode, Event, RecoveryPolicy, State, Supervisor};
+use contracts::{
+    AudioDegradation, AudioPlan, CaptureBackend, CaptureMode, Event, RecoveryPolicy, State,
+    Supervisor, TrackRole,
+};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -221,8 +224,24 @@ impl Core {
             "stop" => self.supervisor.stop().map(|()| "ok".into()),
             "save" => self.supervisor.save_clip().map(|()| "ok".into()),
             "caps" => self.supervisor.capabilities().map(|c| {
+                let audio = match self.audio.resolve(&c) {
+                    Ok(plan) => format_audio_plan(&plan),
+                    Err(degraded) => {
+                        let reason = match degraded.reason {
+                            AudioDegradation::PerAppUnavailable => "PerAppUnavailable".into(),
+                            AudioDegradation::SeparateMicUnavailable => {
+                                "SeparateMicUnavailable".into()
+                            }
+                            AudioDegradation::TrackLimit { max } => format!("TrackLimit({max})"),
+                        };
+                        format!(
+                            "{} audio_degraded={reason}",
+                            format_audio_plan(&degraded.to)
+                        )
+                    }
+                };
                 format!(
-                    "caps per_app_audio={} tracks={:?} game={}",
+                    "caps per_app_audio={} tracks={:?} game={} audio={audio}",
                     c.per_app_audio, c.dynamic_audio_tracks, c.game_capture
                 )
             }),
@@ -332,6 +351,34 @@ impl Core {
             }
         }
     }
+}
+
+fn format_audio_plan(plan: &AudioPlan) -> String {
+    let AudioPlan::Tracks(tracks) = plan else {
+        return "mixed".into();
+    };
+    let tracks: Vec<_> = tracks
+        .iter()
+        .map(|track| {
+            let role = match &track.role {
+                TrackRole::System => "system".into(),
+                TrackRole::Microphone => "mic".into(),
+                TrackRole::Application(identity) => {
+                    // Keep each capability field within a single whitespace-delimited token.
+                    format!(
+                        "app:{}",
+                        identity
+                            .0
+                            .escape_default()
+                            .to_string()
+                            .replace(' ', "\\x20")
+                    )
+                }
+            };
+            format!("{}={role}", track.number)
+        })
+        .collect();
+    format!("tracks:{}", tracks.join(","))
 }
 
 #[cfg(all(unix, test))]
