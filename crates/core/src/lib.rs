@@ -13,12 +13,17 @@ mod portal;
 mod presence;
 mod private_fs;
 mod settings;
+mod shortcuts;
+#[cfg(target_os = "linux")]
+mod shortcuts_linux;
+#[cfg(windows)]
+mod shortcuts_windows;
 mod token_store;
 #[cfg(windows)]
 mod win_security;
 
 #[cfg(unix)]
-pub use audio_devices::set_recorder;
+pub use audio_devices::{available_ids as available_audio_ids, note_fallback as note_audio_fallback, set_recorder};
 pub use contracts::{
     AudioPlan, BackendError, Capabilities, CaptureBackend, EngineHostState, Event, State,
 };

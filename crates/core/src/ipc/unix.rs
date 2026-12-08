@@ -28,7 +28,7 @@ pub fn serve_with_library(
     clips: Option<std::path::PathBuf>,
     settings: Option<std::path::PathBuf>,
 ) -> io::Result<u64> {
-    serve_full(socket, backend, audio, clips, settings, None)
+    serve_full(socket, backend, audio, clips, settings, None, None)
 }
 
 /// As `serve_with_library`, plus Discord presence with the game catalog at `game_catalog`
@@ -40,6 +40,7 @@ pub fn serve_full(
     clips: Option<std::path::PathBuf>,
     settings: Option<std::path::PathBuf>,
     game_catalog: Option<std::path::PathBuf>,
+    shortcut_app: Option<&str>,
 ) -> io::Result<u64> {
     let _directory = socket::lock_directory(socket)?;
     let control = socket::Socket::bind(socket)?;
@@ -51,6 +52,11 @@ pub fn serve_full(
     };
     let core = match settings {
         Some(path) => core.with_settings_path(path),
+        None => core,
+    };
+    #[cfg(target_os = "linux")]
+    let core = match shortcut_app {
+        Some(app) => core.with_shortcuts(app),
         None => core,
     };
     let core = match game_catalog {

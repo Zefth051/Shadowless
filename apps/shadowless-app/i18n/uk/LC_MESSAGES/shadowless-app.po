@@ -1,0 +1,35 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: uk\n"
+
+msgid "Settings"
+msgstr "Налаштування"
+
+msgid "Cancel"
+msgstr "Скасувати"
+
+msgid "Start"
+msgstr "Початок"
+
+msgid "End"
+msgstr "Кінець"
+
+msgid "Trim"
+msgstr "Обрізати"
+
+msgid "Video codec"
+msgstr "Відеокодек"
+
+msgid "Start recording"
+msgstr "Почати запис"
+
+msgid "Recording paused"
+msgstr "Запис призупинено"
+
+msgid "Recording started"
+msgstr "Запис розпочато"
+
+msgid "Frames per second"
+msgstr "Частота кадрів"
+
+msgid "Per-app audio"
+msgstr "За застосунками"

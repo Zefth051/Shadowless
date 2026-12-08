@@ -24,6 +24,8 @@ struct Options {
     audio: AudioPlan,
     settings: Option<PathBuf>,
     replay_explicit: bool,
+    /// App id for global shortcuts (opt-in: tests and headless runs never touch the desktop).
+    shortcuts_app: Option<String>,
 }
 
 #[derive(Debug)]
@@ -40,7 +42,7 @@ enum Backend {
 }
 
 pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Result<u64> {
-    let Options { mut backend, audio, settings, replay_explicit } = Options::parse(args)?;
+    let Options { mut backend, audio, settings, replay_explicit, shortcuts_app } = Options::parse(args)?;
     let settings = settings.or_else(default_settings_path);
     // A stored replay length applies at launch unless --replay-seconds was given explicitly.
     if let (Backend::Gsr { replay_seconds, .. }, Some(path), false) = (&mut backend, &settings, replay_explicit) {
@@ -56,7 +58,7 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
     let devices = settings
         .as_ref()
         .map(|path| shadowless_core_proto::Settings::load(path))
-        .map(|s| AudioDevices { output: s.output_device, input: s.input_device })
+        .map(|s| AudioDevices { output: s.output_device, input: s.input_device, isolate: s.isolate_apps == Some(true) })
         .unwrap_or_default();
     if let Backend::Gsr { binary, .. } = &backend {
         shadowless_core_proto::set_recorder(binary);
@@ -88,7 +90,12 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
 
             let output = clips.clone();
             let backend = GsrBackend::new(
-                move |mode, audio| Ok(gsr_command(&binary, &output, replay_seconds, &video, &devices, mode, audio)),
+                move |mode, audio| {
+                    // Resolved on every (re)start: an unplugged device falls back to the default
+                    // instead of making the recorder fail, and returns when it is plugged back in.
+                    let devices = devices.available();
+                    Ok(gsr_command(&binary, &output, replay_seconds, &video, &devices, mode, audio))
+                },
                 Capabilities {
                     separate_mic: true,
                     dynamic_audio_tracks: Some(GSR_TRACK_LIMIT),
@@ -110,7 +117,7 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
         .map(PathBuf::from)
         .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("game-catalog.json"))))
         .filter(|p| p.is_file());
-    serve_full(socket, backend, audio, Some(library), settings, catalog)
+    serve_full(socket, backend, audio, Some(library), settings, catalog, shortcuts_app.as_deref())
 }
 
 impl Options {
@@ -122,13 +129,14 @@ impl Options {
         let mut audio = AudioPlan::Mixed;
         let mut replay_seconds = None;
         let mut settings = None;
+        let mut shortcuts_app = None;
         let mut seen = HashSet::new();
 
         while let Some(option) = args.next() {
             let flag = match option.to_str() {
                 Some(
                     flag @ ("--backend" | "--gsr-bin" | "--clips-dir" | "--token-dir" | "--audio"
-                    | "--replay-seconds" | "--settings-file"),
+                    | "--replay-seconds" | "--settings-file" | "--shortcuts-app"),
                 ) => flag,
                 _ => return Err(invalid(format!("Unknown serve option {option:?}"))),
             };
@@ -150,6 +158,7 @@ impl Options {
                 "--token-dir" => tokens = Some(PathBuf::from(value)),
                 "--audio" => audio = parse_audio(&value)?,
                 "--settings-file" => settings = Some(PathBuf::from(value)),
+                "--shortcuts-app" => shortcuts_app = value.to_str().map(str::to_owned),
                 "--replay-seconds" => {
                     // Match the recorder's accepted replay duration range.
                     replay_seconds = Some(
@@ -196,7 +205,7 @@ impl Options {
                 clips: clips.unwrap_or_else(std::env::temp_dir),
             }
         };
-        Ok(Self { backend, audio, settings, replay_explicit })
+        Ok(Self { backend, audio, settings, replay_explicit, shortcuts_app })
     }
 }
 
@@ -303,6 +312,28 @@ fn recording_stamp() -> String {
 struct AudioDevices {
     output: Option<String>,
     input: Option<String>,
+    /// One app track: the system track excludes that app so its audio is not on two tracks.
+    isolate: bool,
+}
+
+impl AudioDevices {
+    /// The stored choice limited to devices the recorder lists now.
+    fn available(&self) -> Self {
+        let Some(ids) = shadowless_core_proto::available_audio_ids() else { return self.clone() };
+        let mut out = self.clone();
+        for (slot, kind) in [(&mut out.output, "output"), (&mut out.input, "input")] {
+            if let Some(id) = slot.as_ref().filter(|id| !ids.contains(id)).cloned() {
+                shadowless_core_proto::note_audio_fallback(&format!("{kind} device {id} is not available; using the system default"));
+                *slot = None;
+            }
+        }
+        out
+    }
+}
+
+/// `device:<id>` for a chosen device, the recorder's keyword for the default.
+fn device_source(choice: &Option<String>, default: &str) -> String {
+    choice.as_ref().map_or_else(|| default.to_owned(), |id| format!("device:{id}"))
 }
 
 fn gsr_command(
@@ -338,7 +369,7 @@ fn gsr_command(
 
     match audio {
         AudioPlan::Mixed => {
-            command.args(["-a", devices.output.as_deref().unwrap_or("default_output")]);
+            command.args(["-a", &device_source(&devices.output, "default_output")]);
         }
         AudioPlan::Tracks(tracks) => {
             let last = tracks
@@ -346,13 +377,22 @@ fn gsr_command(
                 .map(|track| track.number.get())
                 .max()
                 .unwrap_or(0);
+            let app_count = tracks.iter().filter(|t| matches!(t.role, TrackRole::Application(_))).count();
             for number in 1..=last {
                 let sources: Vec<_> = tracks
                     .iter()
                     .filter(|track| track.number.get() == number)
                     .map(|track| match &track.role {
-                        TrackRole::System => devices.output.clone().unwrap_or_else(|| "default_output".into()),
-                        TrackRole::Microphone => devices.input.clone().unwrap_or_else(|| "default_input".into()),
+                        TrackRole::System => match tracks.iter().find(|t| matches!(t.role, TrackRole::Application(_))) {
+                            // Only meaningful for the default output: `app-inverse` is every app but one.
+                            Some(AudioTrack { role: TrackRole::Application(app), .. })
+                                if devices.isolate && app_count == 1 && devices.output.is_none() =>
+                            {
+                                format!("app-inverse:{}", app.0)
+                            }
+                            _ => device_source(&devices.output, "default_output"),
+                        },
+                        TrackRole::Microphone => device_source(&devices.input, "default_input"),
                         TrackRole::Application(app) => format!("app:{}", app.0),
                     })
                     .collect();

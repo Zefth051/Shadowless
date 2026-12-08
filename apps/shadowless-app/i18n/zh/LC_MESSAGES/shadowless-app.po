@@ -1,0 +1,35 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: zh\n"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Start"
+msgstr "开始"
+
+msgid "End"
+msgstr "结束"
+
+msgid "Trim"
+msgstr "剪辑"
+
+msgid "Video codec"
+msgstr "视频编解码器"
+
+msgid "Start recording"
+msgstr "开始录制"
+
+msgid "Recording paused"
+msgstr "录制已暂停"
+
+msgid "Recording started"
+msgstr "录制已开始"
+
+msgid "Frames per second"
+msgstr "帧率"
+
+msgid "Per-app audio"
+msgstr "按应用分配"

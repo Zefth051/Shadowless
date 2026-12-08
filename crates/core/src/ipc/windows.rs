@@ -92,6 +92,12 @@ fn serve_inner(
         Some(dir) => core.with_clips_dir(dir),
         None => core,
     };
+    // Opt-in (the Windows launcher sets it): tests and CI never register desktop-wide hotkeys.
+    let core = if std::env::var_os("SHADOWLESS_GLOBAL_SHORTCUTS").is_some_and(|v| v == "1") {
+        core.with_shortcuts("Shadowless")
+    } else {
+        core
+    };
     thread::scope(|scope| {
         let stop = &stop;
         let spawned = (|| {

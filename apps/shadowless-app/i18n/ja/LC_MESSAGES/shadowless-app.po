@@ -1,0 +1,35 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: ja\n"
+
+msgid "Settings"
+msgstr "設定"
+
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgid "Start"
+msgstr "スタート"
+
+msgid "End"
+msgstr "終了"
+
+msgid "Trim"
+msgstr "トリム"
+
+msgid "Video codec"
+msgstr "動画コーデック"
+
+msgid "Start recording"
+msgstr "録画を開始"
+
+msgid "Recording paused"
+msgstr "録画は一時停止中"
+
+msgid "Recording started"
+msgstr "録画を開始しました"
+
+msgid "Frames per second"
+msgstr "フレームレート"
+
+msgid "Per-app audio"
+msgstr "アプリ別"

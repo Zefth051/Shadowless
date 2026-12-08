@@ -23,7 +23,12 @@ pub struct Settings {
     /// Recorder id of the microphone device; `None` = system default (applies at launch).
     pub input_device: Option<String>,
     /// Applications that each get their own audio track (after system and microphone).
-    pub apps: Vec<String>,
+    /// Each group is one output track; several apps in a group share it (`Game+Chat`).
+    pub apps: Vec<Vec<String>>,
+    /// With exactly one app track, the system track excludes that app (no duplicated audio). Applies at launch.
+    pub isolate_apps: Option<bool>,
+    /// Stored triggers in `shortcuts::IDS` order; `None` = default.
+    pub shortcuts: [Option<String>; 4],
 }
 
 pub const DEFAULT_REPLAY_SECS: u32 = 30;
@@ -41,9 +46,21 @@ impl Settings {
                         .ok_or("replay_secs must be 5..=600")?,
                 );
             }
+            k if crate::shortcuts::KEYS.contains(&k) => {
+                let slot = crate::shortcuts::KEYS.iter().position(|n| *n == k).unwrap();
+                let value = crate::library::unescape(value).ok_or("bad shortcut")?;
+                let trigger = crate::shortcuts::validate(&value)?;
+                if let Some(t) = &trigger {
+                    if let Some(other) = crate::shortcuts::conflict(&self.shortcuts, slot, t) {
+                        return Err(format!("{t} is already used by {}", crate::shortcuts::IDS[other]));
+                    }
+                }
+                self.shortcuts[slot] = trigger;
+            }
             "output_device" => self.output_device = device(value)?,
             "input_device" => self.input_device = device(value)?,
             "app_audio" => self.apps = apps(value)?,
+            "isolate_apps" => self.isolate_apps = Some(parse_flag(value)?),
             "presence" => self.presence = Some(parse_flag(value)?),
             "autostart" => self.autostart = Some(parse_flag(value)?),
             "codec" => {
@@ -75,8 +92,11 @@ impl Settings {
         if self.mic == Some(true) {
             tracks.push(track(2, TrackRole::Microphone));
         }
-        for app in &self.apps {
-            tracks.push(track(tracks.len() + 1, TrackRole::Application(AppIdentity(app.clone()))));
+        for group in &self.apps {
+            let number = tracks.iter().map(|t| usize::from(t.number.get())).max().unwrap_or(0) + 1;
+            for app in group {
+                tracks.push(track(number, TrackRole::Application(AppIdentity(app.clone()))));
+            }
         }
         Some(AudioPlan::Tracks(tracks))
     }
@@ -99,14 +119,22 @@ impl Settings {
         if let Some(fps) = self.fps {
             out.push(format!("fps={fps}"));
         }
+        for (key, value) in crate::shortcuts::KEYS.iter().zip(&self.shortcuts) {
+            if let Some(v) = value {
+                out.push(format!("{key}={}", escape(v)));
+            }
+        }
         if let Some(d) = &self.output_device {
             out.push(format!("output_device={}", escape(d)));
         }
         if let Some(d) = &self.input_device {
             out.push(format!("input_device={}", escape(d)));
         }
+        if let Some(i) = self.isolate_apps {
+            out.push(format!("isolate_apps={}", if i { "on" } else { "off" }));
+        }
         if !self.apps.is_empty() {
-            out.push(format!("app_audio={}", self.apps.iter().map(|a| escape(a)).collect::<Vec<_>>().join(",")));
+            out.push(format!("app_audio={}", format_groups(&self.apps)));
         }
         if let Some(p) = self.presence {
             out.push(format!("presence={}", if p { "on" } else { "off" }));
@@ -129,14 +157,22 @@ impl Settings {
             if self.presence.unwrap_or(false) { "on" } else { "off" }
         );
         // Audio choices appear only when stored: absent means "system default" / "none".
+        for (key, value) in crate::shortcuts::KEYS.iter().zip(&self.shortcuts) {
+            if let Some(v) = value {
+                line.push_str(&format!(" {key}={}", escape(v)));
+            }
+        }
         if let Some(d) = &self.output_device {
             line.push_str(&format!(" output_device={}", escape(d)));
         }
         if let Some(d) = &self.input_device {
             line.push_str(&format!(" input_device={}", escape(d)));
         }
+        if let Some(i) = self.isolate_apps {
+            line.push_str(&format!(" isolate_apps={}", if i { "on" } else { "off" }));
+        }
         if !self.apps.is_empty() {
-            line.push_str(&format!(" app_audio={}", self.apps.iter().map(|a| escape(a)).collect::<Vec<_>>().join(",")));
+            line.push_str(&format!(" app_audio={}", format_groups(&self.apps)));
         }
         line
     }
@@ -201,23 +237,35 @@ fn device(value: &str) -> Result<Option<String>, String> {
     Ok(Some(id))
 }
 
-/// Comma-separated escaped application names; `-` clears the list.
-fn apps(value: &str) -> Result<Vec<String>, String> {
-    let mut out: Vec<String> = Vec::new();
+fn format_groups(groups: &[Vec<String>]) -> String {
+    groups.iter().map(|g| g.iter().map(|a| escape(a)).collect::<Vec<_>>().join("+")).collect::<Vec<_>>().join(",")
+}
+
+/// Track groups: `,` separates tracks, `+` joins apps on one track, names are `%XX` escaped;
+/// `-` clears. An app appears once overall (the same audio never lands on two tracks).
+fn apps(value: &str) -> Result<Vec<Vec<String>>, String> {
+    let mut out: Vec<Vec<String>> = Vec::new();
     if value == "-" {
         return Ok(out); // explicit clear (an empty value cannot travel through `set`)
     }
     for part in value.split(',').filter(|p| !p.is_empty()) {
-        let name = crate::library::unescape(part).ok_or("bad application name")?;
-        if name.is_empty() || name.chars().any(|c| c.is_control() || c == '|') || name.len() > 128 {
-            return Err("invalid application name".into());
+        let mut group: Vec<String> = Vec::new();
+        for name in part.split('+').filter(|n| !n.is_empty()) {
+            let name = crate::library::unescape(name).ok_or("bad application name")?;
+            if name.is_empty() || name.chars().any(|c| c.is_control() || c == '|') || name.len() > 128 {
+                return Err("invalid application name".into());
+            }
+            if out.iter().flatten().chain(group.iter()).any(|n| n.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            group.push(name);
         }
-        if !out.contains(&name) {
-            out.push(name);
+        if !group.is_empty() {
+            out.push(group);
         }
     }
-    if out.len() > 4 {
-        return Err("at most 4 applications".into());
+    if out.len() > 4 || out.iter().map(Vec::len).sum::<usize>() > 12 {
+        return Err("at most 4 application tracks and 12 applications".into());
     }
     Ok(out)
 }
@@ -265,8 +313,8 @@ mod tests {
         s.set("output_device", "sink.hdmi").unwrap();
         s.set("input_device", "default_input").unwrap();
         assert_eq!(s.input_device, None);
-        s.set("app_audio", "Zen,My%20Game,Zen").unwrap();
-        assert_eq!(s.apps, ["Zen", "My Game"]);
+        s.set("app_audio", "Zen+Discord,My%20Game,zen").unwrap();
+        assert_eq!(s.apps, [vec!["Zen", "Discord"], vec!["My Game"]]);
         assert!(s.set("app_audio", "a,b,c,d,e").is_err());
         let dir = tempfile_dir();
         let file = dir.join("settings2");
@@ -274,10 +322,30 @@ mod tests {
         assert_eq!(Settings::load(&file), s);
         // Applications alone decide the plan: system, then one track per app.
         let Some(AudioPlan::Tracks(t)) = s.audio_plan() else { panic!("tracks") };
-        assert_eq!(t.len(), 3);
-        assert_eq!(t[2].role, TrackRole::Application(AppIdentity("My Game".into())));
+        assert_eq!(t.len(), 4, "system + Zen + Discord (same track) + My Game");
+        assert_eq!((t[1].number.get(), t[2].number.get(), t[3].number.get()), (2, 2, 3));
+        assert_eq!(t[3].role, TrackRole::Application(AppIdentity("My Game".into())));
         s.set("app_audio", "").unwrap();
         assert_eq!(s.audio_plan(), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shortcut_settings_validate_conflict_persist_and_reset() {
+        let mut s = Settings::default();
+        assert!(s.set("shortcut_save", "Ctrl%2BShift%2BF9").is_ok());
+        // Alt+Z is the overlay default: a second action may not take it.
+        assert!(s.set("shortcut_pause", "alt%2Bz").unwrap_err().contains("already used"));
+        assert!(s.set("shortcut_pause", "Z").is_err());
+        assert!(s.set("shortcut_pause", "Alt%2BF8").is_ok());
+        let dir = tempfile_dir();
+        let file = dir.join("settings3");
+        s.save(&file).unwrap();
+        let loaded = Settings::load(&file);
+        assert_eq!(loaded.shortcuts, s.shortcuts);
+        assert!(loaded.line().contains("shortcut_save=Ctrl%2BShift%2BF9"));
+        s.set("shortcut_save", "default").unwrap();
+        assert_eq!(s.shortcuts[1], None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

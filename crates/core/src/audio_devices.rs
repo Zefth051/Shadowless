@@ -44,7 +44,27 @@ pub fn reply() -> Result<String, String> {
     let devices = run(binary, "--list-audio-devices").ok_or("the recorder could not list audio devices")?;
     // Application discovery is optional: older recorders do not have it.
     let apps = run(binary, "--list-application-audio").unwrap_or_default();
-    Ok(format_reply(&devices, &apps))
+    let mut reply = format_reply(&devices, &apps);
+    let fallback = FALLBACK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !fallback.is_empty() {
+        reply.push_str(&format!(" fallback={}", escape(&fallback)));
+    }
+    Ok(reply)
+}
+
+/// Ids the recorder currently accepts (`None` when discovery is unavailable).
+pub fn available_ids() -> Option<Vec<String>> {
+    let binary = RECORDER.get()?;
+    let text = run(binary, "--list-audio-devices")?;
+    Some(text.lines().filter_map(|l| l.split_once('|').map(|(id, _)| id.to_owned())).collect())
+}
+
+/// Last time a stored device was replaced by the default because it was gone (shown by `audio-devices`).
+static FALLBACK: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn note_fallback(message: &str) {
+    eprintln!("Shadowless: {message}");
+    *FALLBACK.lock().unwrap_or_else(|e| e.into_inner()) = message.to_owned();
 }
 
 pub(crate) fn format_reply(devices: &str, apps: &str) -> String {

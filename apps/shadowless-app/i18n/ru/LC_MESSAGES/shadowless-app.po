@@ -1,0 +1,35 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: ru\n"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Start"
+msgstr "Начало"
+
+msgid "End"
+msgstr "Конец"
+
+msgid "Trim"
+msgstr "Обрезать"
+
+msgid "Video codec"
+msgstr "Видеокодек"
+
+msgid "Start recording"
+msgstr "Начать запись"
+
+msgid "Recording paused"
+msgstr "Запись приостановлена"
+
+msgid "Recording started"
+msgstr "Запись началась"
+
+msgid "Frames per second"
+msgstr "Частота кадров"
+
+msgid "Per-app audio"
+msgstr "По приложениям"

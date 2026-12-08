@@ -152,12 +152,28 @@ fn apply_update(window: &MainWindow, update: Update) {
             });
         }
         Update::Editor(update) => match update {
-            EditorUpdate::Probed { duration_ms, audio_tracks } => {
+            EditorUpdate::Probed { duration_ms, audio } => {
                 window.set_editor_duration_ms(i32::try_from(duration_ms).unwrap_or(i32::MAX));
                 window.set_editor_start_ms(0.0);
                 window.set_editor_end_ms(duration_ms as f32);
-                window.set_editor_audio_tracks(i32::try_from(audio_tracks).unwrap_or(0));
+                window.set_editor_thumbs(ModelRc::new(VecModel::from(vec![slint::Image::default(); worker::THUMBS])));
+                window.set_editor_audio_tracks(i32::try_from(audio.len()).unwrap_or(0));
+                window.set_editor_tracks(ModelRc::new(VecModel::from(
+                    audio
+                        .into_iter()
+                        .map(|(index, label)| TrackRow { label: label.into(), index: i32::try_from(index).unwrap_or(0), on: true })
+                        .collect::<Vec<_>>(),
+                )));
                 window.set_editor_status("".into());
+            }
+            EditorUpdate::Thumb { index, path } => {
+                if let Ok(image) = slint::Image::load_from_path(&path) {
+                    if let Some(model) = window.get_editor_thumbs().as_any().downcast_ref::<VecModel<slint::Image>>() {
+                        if index < model.row_count() {
+                            model.set_row_data(index, image);
+                        }
+                    }
+                }
             }
             EditorUpdate::Progress(pct) => {
                 window.set_editor_busy(true);
@@ -174,6 +190,17 @@ fn apply_update(window: &MainWindow, update: Update) {
                 window.set_editor_status(localize(window, &format!("Trim failed: {reason}")));
             }
         },
+        Update::Shortcuts(status) => {
+            window.set_shortcut_backend(status.backend.as_str().into());
+            window.set_shortcut_note(localize(window, &status.note));
+            window.set_shortcut_rows(ModelRc::new(VecModel::from(
+                status
+                    .rows
+                    .into_iter()
+                    .map(|r| ShortcutRow { id: r.id.into(), trigger: r.trigger.into(), state: r.state.into() })
+                    .collect::<Vec<_>>(),
+            )));
+        }
         Update::Audio(devices) => {
             AUDIO.with(|a| a.borrow_mut().devices = devices);
             refresh_audio(window);
@@ -186,14 +213,24 @@ fn apply_update(window: &MainWindow, update: Update) {
             });
             for (key, value) in pairs {
                 match key.as_str() {
+                    "isolate_apps" => window.set_setting_isolate(value == "on"),
                     "output_device" | "input_device" | "app_audio" => {
                         AUDIO.with(|a| {
                             let mut a = a.borrow_mut();
-                            let value = unescape_setting(&value);
+                            // Only the app list keeps its `,` and `+` separators while decoding.
+                            let value = if key == "app_audio" {
+                                value
+                                    .split(',')
+                                    .map(|g| g.split('+').map(unescape_setting).collect::<Vec<_>>().join("+"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            } else {
+                                unescape_setting(&value)
+                            };
                             match key.as_str() {
                                 "output_device" => a.output = value,
                                 "input_device" => a.input = value,
-                                _ => a.app = value.split(',').next().unwrap_or_default().to_owned(),
+                                _ => a.app = value,
                             }
                         });
                         refresh_audio(window);
@@ -251,7 +288,6 @@ fn unescape_setting(value: &str) -> String {
 
 fn refresh_audio(window: &MainWindow) {
     let default = localize(window, "System default");
-    let none = localize(window, "None");
     AUDIO.with(|a| {
         let a = a.borrow();
         // Monitors ("Monitor of …") capture system output; the rest are microphones.
@@ -272,25 +308,30 @@ fn refresh_audio(window: &MainWindow) {
         };
         window.set_audio_output_labels(labels(true, &default));
         window.set_audio_input_labels(labels(false, &default));
-        let mut apps = vec![none.clone()];
-        apps.extend(a.devices.apps.iter().map(|n| slint::SharedString::from(n.as_str())));
-        window.set_audio_app_labels(ModelRc::new(VecModel::from(apps)));
+        window.set_audio_app_hint(a.devices.apps.join(", ").into());
         window.set_audio_output_current(current(&a.output, &default));
         window.set_audio_input_current(current(&a.input, &default));
-        window.set_audio_app_current(if a.app.is_empty() { none } else { a.app.as_str().into() });
+        window.set_audio_app_text(a.app.as_str().into());
     });
 }
 
 fn apply_audio_choice(window: &MainWindow, actions: &SyncSender<Command>, kind: &str, label: &str) {
     let default = localize(window, "System default");
-    let none = localize(window, "None");
     let id_of = |label: &str| {
         AUDIO.with(|a| a.borrow().devices.devices.iter().find(|(_, l)| l == label).map(|(id, _)| id.clone()))
     };
     let (key, value) = match kind {
         "output" => ("output_device", if label == default.as_str() { String::new() } else { id_of(label).unwrap_or_default() }),
         "input" => ("input_device", if label == default.as_str() { String::new() } else { id_of(label).unwrap_or_default() }),
-        _ => ("app_audio", if label == none.as_str() { String::new() } else { label.to_owned() }),
+        _ => {
+            // "Game+Chat, Music" -> %XX-escaped names, `+` inside a track and `,` between tracks.
+            let groups: Vec<String> = label
+                .split(',')
+                .map(|g| g.split('+').map(str::trim).filter(|n| !n.is_empty()).map(escape_setting).collect::<Vec<_>>().join("+"))
+                .filter(|g| !g.is_empty())
+                .collect();
+            return send_command(window, actions, Command::Setting("app_audio".into(), if groups.is_empty() { "-".into() } else { groups.join(",") }));
+        }
     };
     // An empty value clears the choice; Core would otherwise read it as a missing argument.
     let value = if value.is_empty() { "default".to_owned() } else { escape_setting(&value) };
@@ -350,9 +391,16 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
         }
     });
     let weak = window.as_weak();
-    window.on_export_trim(move |name, start, end, audio, precise| {
+    window.on_export_trim(move |name, start, end, precise| {
         if let Some(window) = weak.upgrade() {
             if !window.get_action_pending() && window.get_connection() == "Connected" {
+                // All tracks selected = keep everything (None); otherwise exactly the checked ones.
+                let rows: Vec<_> = window.get_editor_tracks().iter().collect();
+                let tracks = if rows.iter().all(|r| r.on) {
+                    None
+                } else {
+                    Some(rows.iter().filter(|r| r.on).map(|r| r.index as u32).collect::<Vec<_>>())
+                };
                 window.set_editor_busy(true);
                 window.set_editor_progress(0);
                 window.set_editor_status("".into());
@@ -363,7 +411,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
                         name: name.to_string(),
                         start_ms: start.max(0.0) as u64,
                         end_ms: end.max(0.0) as u64,
-                        audio,
+                        tracks,
                         precise,
                     },
                 );
@@ -406,6 +454,10 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             let _ = cancel_actions.try_send(Command::CancelTrim);
             window.set_editor_status(localize(&window, "Cancelling…"));
         }
+    });
+    let refresh_actions = setting_actions.clone();
+    window.on_refresh_shortcuts(move || {
+        let _ = refresh_actions.try_send(Command::RefreshShortcuts);
     });
     let weak = window.as_weak();
     let audio_actions = setting_actions.clone();

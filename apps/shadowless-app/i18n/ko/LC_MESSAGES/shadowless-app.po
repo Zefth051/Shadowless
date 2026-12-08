@@ -1,0 +1,35 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: ko\n"
+
+msgid "Settings"
+msgstr "설정"
+
+msgid "Cancel"
+msgstr "취소"
+
+msgid "Start"
+msgstr "시작"
+
+msgid "End"
+msgstr "끝"
+
+msgid "Trim"
+msgstr "트림"
+
+msgid "Video codec"
+msgstr "비디오 코덱"
+
+msgid "Start recording"
+msgstr "녹화 시작"
+
+msgid "Recording paused"
+msgstr "녹화 일시 정지됨"
+
+msgid "Recording started"
+msgstr "녹화를 시작했습니다"
+
+msgid "Frames per second"
+msgstr "프레임 속도"
+
+msgid "Per-app audio"
+msgstr "앱별 라우팅"

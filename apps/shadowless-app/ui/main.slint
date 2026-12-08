@@ -1,5 +1,7 @@
-import { Button, ListView, Switch, Slider, ComboBox, CheckBox } from "std-widgets.slint";
+import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
 
+export struct ShortcutRow { id: string, trigger: string, state: string }
+export struct TrackRow { label: string, index: int, on: bool }
 export struct Clip { name: string, size: string, modified: string, selected: bool }
 export enum Action { start-replay, stop, save-clip, start-recording, pause, resume }
 
@@ -126,7 +128,9 @@ export component MainWindow inherits Window {
     callback change-setting(string, string);
     callback delete-clip(string);
     callback open-editor(string);
-    callback export-trim(string, float, float, bool, bool);
+    callback export-trim(string, float, float, bool);
+    in-out property <[TrackRow]> editor-tracks: [];
+    in-out property <[image]> editor-thumbs: [];
     callback toggle-select(int);
     callback merge-selected();
     in-out property <int> selected-count: 0;
@@ -149,11 +153,16 @@ export component MainWindow inherits Window {
     in-out property <string> setting-fps: "30";
     in-out property <[string]> audio-output-labels: [];
     in-out property <[string]> audio-input-labels: [];
-    in-out property <[string]> audio-app-labels: [];
     in-out property <string> audio-output-current;
     in-out property <string> audio-input-current;
-    in-out property <string> audio-app-current;
+    in-out property <string> audio-app-text;
+    in-out property <string> audio-app-hint;
+    in-out property <bool> setting-isolate: false;
     callback change-audio(string, string);
+    in-out property <[ShortcutRow]> shortcut-rows: [];
+    in-out property <string> shortcut-backend: "none";
+    in-out property <string> shortcut-note;
+    callback refresh-shortcuts();
 
     in-out property <string> page: "dashboard";
     property <bool> connected: connection == "Connected";
@@ -337,6 +346,13 @@ export component MainWindow inherits Window {
                     enabled: !root.editor-busy;
                     changed(v) => { root.editor-start-ms = Math.min(v, root.editor-end-ms - 500); }
                 }
+                HorizontalLayout {
+                    height: 54px;
+                    for thumb in root.editor-thumbs : Image {
+                        source: thumb;
+                        image-fit: cover;
+                    }
+                }
                 Detail { text: @tr("End") + " · " + Math.round(root.editor-end-ms / 100) / 10 + " s"; }
                 Slider {
                     minimum: 0; maximum: root.editor-duration-ms;
@@ -351,18 +367,19 @@ export component MainWindow inherits Window {
                     toggled => { root.editor-precise = self.checked; }
                 }
                 Detail { text: root.editor-precise ? @tr("Precise: slower, slight quality loss, exact cut") : @tr("Fast: no re-encode, cut starts at the previous keyframe"); }
-                Switch {
-                    text: @tr("Keep audio");
-                    checked: root.editor-audio;
-                    enabled: !root.editor-busy && root.editor-audio-tracks > 0;
-                    toggled => { root.editor-audio = self.checked; }
+                Detail { text: root.editor-tracks.length == 0 ? @tr("This clip has no audio tracks") : @tr("Audio tracks to keep"); }
+                for track[i] in root.editor-tracks : CheckBox {
+                    text: track.label;
+                    checked: track.on;
+                    enabled: !root.editor-busy;
+                    toggled => { root.editor-tracks[i].on = self.checked; }
                 }
                 HorizontalLayout {
                     spacing: 12px;
                     Button {
                         text: root.editor-precise ? @tr("Export (re-encode)") : @tr("Export (no re-encode)");
                         enabled: !root.editor-busy && root.actions-enabled && root.editor-end-ms - root.editor-start-ms >= 500;
-                        clicked => { root.export-trim(root.editor-name, root.editor-start-ms, root.editor-end-ms, root.editor-audio, root.editor-precise); }
+                        clicked => { root.export-trim(root.editor-name, root.editor-start-ms, root.editor-end-ms, root.editor-precise); }
                     }
                     if root.editor-busy : Button {
                         text: @tr("Cancel");
@@ -445,13 +462,21 @@ export component MainWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    Detail { text: @tr("Application on its own track"); vertical-alignment: center; }
-                    ComboBox {
-                        model: root.audio-app-labels;
-                        current-value: root.audio-app-current;
+                    Detail { text: @tr("Application tracks (+ shares a track, comma separates tracks)"); vertical-alignment: center; }
+                    LineEdit {
+                        width: 320px;
+                        placeholder-text: @tr("e.g. Game+Chat, Music");
+                        text: root.audio-app-text;
                         enabled: root.actions-enabled;
-                        selected(v) => { root.change-audio("app", v); }
+                        accepted(v) => { root.change-audio("app", v); }
                     }
+                }
+                Detail { text: @tr("Running applications: {}", root.audio-app-hint); visible: root.audio-app-hint != ""; }
+                Switch {
+                    text: @tr("With one application track, remove that application from the system track");
+                    checked: root.setting-isolate;
+                    enabled: root.actions-enabled;
+                    toggled => { root.change-setting("isolate_apps", self.checked ? "on" : "off"); }
                 }
                 Detail { text: @tr("Replay length · {} s", root.setting-replay-secs); }
                 Slider {
@@ -460,6 +485,41 @@ export component MainWindow inherits Window {
                     value: root.setting-replay-secs;
                     enabled: root.actions-enabled;
                     released(v) => { root.change-setting("replay_secs", "\{Math.round(v)}"); }
+                }
+            }
+        }
+        Detail { text: root.error-text; color: #ff8a8a; visible: root.error-text != ""; }
+        Heading { text: @tr("Global shortcuts"); }
+        Card {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                for row in root.shortcut-rows : HorizontalLayout {
+                    spacing: 12px;
+                    Detail {
+                        width: 220px;
+                        vertical-alignment: center;
+                        text: row.id == "toggle-overlay" ? @tr("Show or hide the overlay") :
+                              row.id == "save-replay" ? @tr("Save clip") :
+                              row.id == "toggle-capture" ? @tr("Start or stop capture") : @tr("Pause or resume");
+                    }
+                    LineEdit {
+                        width: 200px;
+                        text: row.trigger;
+                        enabled: root.actions-enabled;
+                        accepted(v) => { root.change-setting("shortcut_" + (row.id == "toggle-overlay" ? "overlay" : row.id == "save-replay" ? "save" : row.id == "toggle-capture" ? "capture" : "pause"), v == "" ? "default" : v); }
+                    }
+                    Detail {
+                        vertical-alignment: center;
+                        text: row.state == "active" ? @tr("Active") :
+                              row.state == "conflict" ? @tr("Already used by another shortcut") :
+                              row.state == "unassigned" ? @tr("Not assigned by the desktop") : @tr("Pending");
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Button { text: @tr("Refresh status"); clicked => { root.refresh-shortcuts(); } }
+                    Detail { vertical-alignment: center; text: root.shortcut-backend == "none" ? @tr("Global shortcuts unavailable. Bind the Core command in your compositor instead.") + " " + root.shortcut-note : @tr("Portal shortcuts · type e.g. Ctrl+Shift+F10 and press Enter"); }
                 }
             }
         }

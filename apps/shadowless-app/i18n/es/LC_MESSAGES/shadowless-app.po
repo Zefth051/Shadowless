@@ -174,11 +174,62 @@ msgstr "Dispositivo de audio del sistema"
 msgid "Microphone device"
 msgstr "Dispositivo de micrófono"
 
-msgid "Application on its own track"
-msgstr "Aplicación en su propia pista"
+msgid "Application tracks (+ shares a track, comma separates tracks)"
+msgstr "Pistas de aplicaciones (+ comparte pista, la coma separa pistas)"
 
 msgid "System default"
 msgstr "Predeterminado del sistema"
 
 msgid "None"
 msgstr "Ninguna"
+
+msgid "Global shortcuts"
+msgstr "Atajos globales"
+
+msgid "Show or hide the overlay"
+msgstr "Mostrar u ocultar el overlay"
+
+msgid "Save clip"
+msgstr "Guardar clip"
+
+msgid "Start or stop capture"
+msgstr "Iniciar o detener la captura"
+
+msgid "Pause or resume"
+msgstr "Pausar o reanudar"
+
+msgid "Active"
+msgstr "Activo"
+
+msgid "Already used by another shortcut"
+msgstr "Ya lo usa otro atajo"
+
+msgid "Not assigned by the desktop"
+msgstr "El escritorio no lo ha asignado"
+
+msgid "Pending"
+msgstr "Pendiente"
+
+msgid "Refresh status"
+msgstr "Actualizar estado"
+
+msgid "Global shortcuts unavailable. Bind the Core command in your compositor instead."
+msgstr "Atajos globales no disponibles. Enlaza el comando de Core en tu compositor."
+
+msgid "Portal shortcuts · type e.g. Ctrl+Shift+F10 and press Enter"
+msgstr "Atajos del portal · escribe p. ej. Ctrl+Shift+F10 y pulsa Intro"
+
+msgid "e.g. Game+Chat, Music"
+msgstr "p. ej. Juego+Chat, Música"
+
+msgid "Running applications: {}"
+msgstr "Aplicaciones con audio: {}"
+
+msgid "With one application track, remove that application from the system track"
+msgstr "Con una pista de aplicación, quitar esa aplicación de la pista del sistema"
+
+msgid "This clip has no audio tracks"
+msgstr "Este clip no tiene pistas de audio"
+
+msgid "Audio tracks to keep"
+msgstr "Pistas de audio que conservar"

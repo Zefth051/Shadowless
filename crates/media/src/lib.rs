@@ -202,6 +202,22 @@ impl From<io::Error> for MediaError {
     }
 }
 
+/// Keeps the newest `keep` pictures of a thumbnail cache (best effort).
+fn prune_cache(dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jpg"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if files.len() > keep {
+        files.sort();
+        for (_, path) in files.drain(..files.len() - keep) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MediaService {
     clips_dir: PathBuf,
@@ -222,6 +238,48 @@ impl MediaService {
         cancel.check()?;
         let (source, format) = self.resolve(source)?;
         self.probe_clip(&source, format, cancel)
+    }
+
+    /// One JPEG frame of `source` at `at`, scaled to `width` pixels, generated on demand and cached
+    /// in `cache_dir` (keyed by the clip's identity, size and modification time, so edits or a
+    /// replaced file never reuse a stale picture). Returns the cached file.
+    pub fn thumbnail(
+        &self,
+        source: &Path,
+        at: Duration,
+        width: u32,
+        cache_dir: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf, MediaError> {
+        use std::hash::{Hash, Hasher};
+        cancel.check()?;
+        let (path, format) = self.resolve(source)?;
+        let meta = fs::metadata(&path)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (&path, meta.len(), meta.modified().ok(), at.as_millis(), width).hash(&mut hasher);
+        fs::create_dir_all(cache_dir)?;
+        let target = cache_dir.join(format!("{:016x}.jpg", hasher.finish()));
+        if target.metadata().is_ok_and(|m| m.len() > 0) {
+            return Ok(target);
+        }
+        let temporary = tempfile::Builder::new().prefix(".thumb-").suffix(".jpg").tempfile_in(cache_dir)?.into_temp_path();
+        let mut command = Command::new(&self.tools.ffmpeg);
+        command.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-ss"]).arg(format!("{}us", at.as_micros()));
+        input_options(&mut command, format);
+        command
+            .arg("-i")
+            .arg(&path)
+            .args(["-frames:v", "1", "-an", "-vf"])
+            .arg(format!("scale={}:-2", width.clamp(16, 1280)))
+            .args(["-q:v", "5", "-y"])
+            .arg(&temporary);
+        process::run(command, cancel, Duration::from_secs(20), |_| Ok(()), || {})?;
+        if temporary.metadata().map_or(true, |m| m.len() == 0) {
+            return Err(MediaError::EmptyExport);
+        }
+        temporary.persist(&target).map_err(|e| MediaError::Io(e.error))?;
+        prune_cache(cache_dir, 400);
+        Ok(target)
     }
 
     /// Copies the first video stream and selected audio into a new sibling file

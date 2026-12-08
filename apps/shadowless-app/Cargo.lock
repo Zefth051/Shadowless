@@ -3652,6 +3652,7 @@ dependencies = [
  "shadowless-capture-contracts",
  "shadowless-media",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]

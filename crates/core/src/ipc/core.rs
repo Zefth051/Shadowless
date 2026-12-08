@@ -1,6 +1,10 @@
 use super::overlay::{self, Input, Overlay, CLIP_SAVED, TOAST_OFF};
 use crate::rss_kb;
 use crate::settings::Settings;
+#[cfg(target_os = "linux")]
+use crate::shortcuts_linux::Shortcuts;
+#[cfg(windows)]
+use crate::shortcuts_windows::Shortcuts;
 use contracts::{
     AudioDegradation, AudioPlan, CaptureBackend, CaptureMode, Event, RecoveryPolicy, State,
     Supervisor, TrackRole,
@@ -54,6 +58,8 @@ pub(super) enum Message {
     TrimProgress(u8),
     MediaFinished(media::Kind, Result<String, String>),
     ListenerFailed(io::Error),
+    /// A global shortcut fired (action id).
+    Shortcut(String),
 }
 
 pub(super) type Inbox = SyncSender<Message>;
@@ -125,6 +131,9 @@ pub(super) struct Core {
     settings: Settings,
     #[cfg(unix)]
     presence: Option<crate::presence::Presence>,
+    #[cfg(any(target_os = "linux", windows))]
+    shortcuts: Option<Shortcuts>,
+    paused: bool,
     settings_path: Option<std::path::PathBuf>,
     clips_dir: Option<std::path::PathBuf>,
     inbox: Receiver<Message>,
@@ -165,6 +174,9 @@ impl Core {
                 settings: Settings::default(),
                 #[cfg(unix)]
                 presence: None,
+                #[cfg(any(target_os = "linux", windows))]
+                shortcuts: None,
+                paused: false,
                 settings_path: None,
                 clips_dir: None,
                 inbox: messages,
@@ -197,6 +209,16 @@ impl Core {
         self
     }
 
+    /// Global shortcuts (portal session + Hyprland binds) for `app_id`; opt-in so tests never touch the desktop.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn with_shortcuts(mut self, app_id: &str) -> Self {
+        let sender = self.sender.clone();
+        self.shortcuts = Some(Shortcuts::start(app_id, &self.settings.shortcuts, move |id| {
+            let _ = sender.send(Message::Shortcut(id.to_owned()));
+        }));
+        self
+    }
+
     /// Folder served by the library and media commands.
     pub(super) fn with_clips_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.clips_dir = Some(dir);
@@ -218,6 +240,10 @@ impl Core {
         if let Some(path) = &self.settings_path {
             next.save(path)
                 .map_err(|e| contracts::BackendError::Transient(e.to_string()))?;
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if let (true, Some(shortcuts)) = (crate::shortcuts::KEYS.contains(&key), &self.shortcuts) {
+            shortcuts.set(&next.shortcuts);
         }
         if let (true, Some(plan)) = (key == "mic" || key == "app_audio", next.audio_plan()) {
             self.audio = plan;
@@ -307,10 +333,28 @@ impl Core {
                         self.control_input(id, &line);
                     }
                 }
+                Message::Shortcut(id) => self.shortcut_action(&id),
                 Message::ListenerFailed(err) => return Err(err),
             }
         }
         Ok(None)
+    }
+
+    fn shortcut_action(&mut self, id: &str) {
+        let result = match id {
+            "save-replay" => self.supervisor.save_clip(),
+            "toggle-capture" if self.overlay.replay || self.overlay.recording => self.supervisor.stop(),
+            "toggle-capture" => self.supervisor.start(CaptureMode::Replay, self.audio.clone()),
+            "pause-recording" => self.supervisor.set_paused(!self.paused),
+            "toggle-overlay" => {
+                self.set_interactive(!self.overlay.interactive);
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if let Err(err) = result {
+            self.broadcast(Feed::Control, &format!("event failed {err:?}"));
+        }
     }
 
     fn control_input(&mut self, id: ClientId, line: &str) {
@@ -386,6 +430,19 @@ impl Core {
                 None => Err(contracts::BackendError::Unsupported),
             },
             "settings" => Ok(format!("settings {}", self.settings.line())),
+            #[cfg(any(target_os = "linux", windows))]
+            "shortcuts" => Ok(match &self.shortcuts {
+                Some(s) => s.status().line(&crate::shortcuts::effective(&self.settings.shortcuts)),
+                None => format!(
+                    "shortcuts none {} note=Global%20shortcuts%20are%20not%20enabled",
+                    crate::shortcuts::IDS
+                        .iter()
+                        .zip(crate::shortcuts::effective(&self.settings.shortcuts))
+                        .map(|(id, t)| format!("{id}={},unassigned", crate::settings::escape(&t)))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+            }),
             #[cfg(unix)]
             "audio-devices" => crate::audio_devices::reply().map_err(contracts::BackendError::Transient),
             other if other.starts_with("set ") => {
@@ -479,7 +536,10 @@ impl Core {
             }
             Event::Failed(error) => format!("event failed {error:?}"),
             Event::AudioDegraded { reason } => format!("event audio-degraded {reason:?}"),
-            Event::PauseChanged(on) => format!("event paused {on}"),
+            Event::PauseChanged(on) => {
+                self.paused = on;
+                format!("event paused {on}")
+            }
             Event::AuthenticationChanged(on) => format!("event authenticating {on}"),
             Event::FinalizationProgress => "event finalization-progress".into(),
             Event::Diagnostic(message) => {

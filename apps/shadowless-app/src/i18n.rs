@@ -20,6 +20,8 @@ pub fn classify(text: &str) -> Option<(&'static str, Vec<String>)> {
         "Merging…",
         "Select 2 to 16 clips to merge",
         "Cancelling…",
+        "System default",
+        "None",
         "No clips folder configured. Launch with --clips-dir to choose a folder.",
     ];
     if let Some(known) = EXACT.iter().find(|k| **k == text) {

@@ -1,0 +1,35 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: pl\n"
+
+msgid "Settings"
+msgstr "Ustawienia"
+
+msgid "Cancel"
+msgstr "Anuluj"
+
+msgid "Start"
+msgstr "Zacznij"
+
+msgid "End"
+msgstr "Koniec"
+
+msgid "Trim"
+msgstr "Przytnij"
+
+msgid "Video codec"
+msgstr "Kodek wideo"
+
+msgid "Start recording"
+msgstr "Rozpocznij nagrywanie"
+
+msgid "Recording paused"
+msgstr "Nagrywanie wstrzymane"
+
+msgid "Recording started"
+msgstr "Nagrywanie rozpoczęte"
+
+msgid "Frames per second"
+msgstr "Liczba klatek na sekundę"
+
+msgid "Per-app audio"
+msgstr "Według aplikacji"

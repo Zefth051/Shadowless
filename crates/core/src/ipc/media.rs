@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 pub(in crate::ipc) enum Kind {
     Probe,
     Trim,
+    Thumb,
 }
 
 enum Operation {
     Probe,
+    Thumb { at: Duration, width: u32 },
     Merge(Vec<String>),
     Trim {
         start: Duration,
@@ -31,6 +33,11 @@ impl Operation {
     fn parse(kind: Kind, mut fields: std::str::SplitAsciiWhitespace<'_>) -> Option<Self> {
         let operation = match kind {
             Kind::Probe => Self::Probe,
+            Kind::Thumb => {
+                let at = Duration::from_millis(fields.next()?.parse().ok()?);
+                let width = fields.next().map_or(Some(160), |w| w.parse().ok())?;
+                Self::Thumb { at, width }
+            }
             Kind::Trim => {
                 let start = fields.next()?.parse().ok()?;
                 let end = fields.next()?.parse().ok()?;
@@ -71,6 +78,7 @@ struct Worker {
 pub(super) struct Workers {
     probe: Option<Worker>,
     trim: Option<Worker>,
+    thumb: Option<Worker>,
     pub(super) tools: ToolPaths,
 }
 
@@ -79,30 +87,31 @@ impl Workers {
         match kind {
             Kind::Probe => &mut self.probe,
             Kind::Trim => &mut self.trim,
+            Kind::Thumb => &mut self.thumb,
         }
     }
 
     pub(super) fn pending(&self, client: ClientId) -> bool {
-        [&self.probe, &self.trim]
+        [&self.probe, &self.trim, &self.thumb]
             .into_iter()
             .flatten()
             .any(|job| job.owner == client)
     }
 
     pub(super) fn disconnected(&self, client: ClientId) {
-        if let Some(job) = self.probe.as_ref().filter(|job| job.owner == client) {
+        for job in [&self.probe, &self.thumb].into_iter().flatten().filter(|job| job.owner == client) {
             job.cancel.cancel();
         }
     }
 
     pub(super) fn cancel(&self) {
-        for job in [&self.probe, &self.trim].into_iter().flatten() {
+        for job in [&self.probe, &self.trim, &self.thumb].into_iter().flatten() {
             job.cancel.cancel();
         }
     }
 
     pub(super) fn join(self) {
-        for job in [self.probe, self.trim].into_iter().flatten() {
+        for job in [self.probe, self.trim, self.thumb].into_iter().flatten() {
             let _ = job.thread.join();
         }
     }
@@ -114,6 +123,7 @@ impl Core {
         let kind = match fields.next() {
             Some("probe") => Kind::Probe,
             Some("trim") => Kind::Trim,
+            Some("thumb") => Kind::Thumb,
             Some("cancel-trim") => {
                 if fields.next().is_some() {
                     self.reply(id, "err usage: cancel-trim".into());
@@ -149,6 +159,7 @@ impl Core {
             let operation = Operation::parse(kind, fields).ok_or(match kind {
                 Kind::Probe => "usage: probe <escaped-name>",
                 Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise]",
+                Kind::Thumb => "usage: thumb <escaped-name> <at_ms> [width]",
             })?;
             self.start_media(id, kind, name, operation)
         })();
@@ -172,6 +183,7 @@ impl Core {
             return Err(match kind {
                 Kind::Probe => "A probe is already running",
                 Kind::Trim => "A trim is already running",
+                Kind::Thumb => "A thumbnail is already being generated",
             });
         }
         let cancel = CancellationToken::new();
@@ -199,6 +211,7 @@ impl Core {
         let job = self.media.slot(kind).take().expect("active media worker");
         let reply = match (kind, result) {
             (Kind::Probe, Ok(json)) => format!("probe {json}"),
+            (Kind::Thumb, Ok(path)) => format!("thumb {path}"),
             (Kind::Trim, Ok(name)) => {
                 self.broadcast(Feed::Control, "event trim-progress 100");
                 self.broadcast(Feed::Control, &format!("event trim-done {name}"));
@@ -278,6 +291,11 @@ fn run(
         }
         match operation {
             Operation::Merge(_) => unreachable!(),
+            Operation::Thumb { at, width } => {
+                let cache = thumbnail_cache().ok_or("No cache directory available")?;
+                let path = service.thumbnail(source, at, width, &cache, cancel)?;
+                Ok(escape(path.to_str().ok_or("Invalid cache path")?))
+            }
             Operation::Probe => {
                 let info = service.probe(source, cancel)?;
                 let json = serde_json::to_string(&info)?;
@@ -318,6 +336,24 @@ fn run(
         }
     })();
     result.map_err(|error| bounded_reason(&error.to_string()))
+}
+
+/// `$XDG_CACHE_HOME/shadowless-dev/thumbs` (or `~/.cache/...`, `%LOCALAPPDATA%` on Windows), private.
+fn thumbnail_cache() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))?;
+    let dir = base.join("shadowless-dev").join("thumbs");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 fn bounded_reason(reason: &str) -> String {

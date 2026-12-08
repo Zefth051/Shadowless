@@ -48,6 +48,22 @@ pub struct LibraryPage {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShortcutRow {
+    /// Action id: `toggle-overlay`, `save-replay`, `toggle-capture`, `pause-recording`.
+    pub id: String,
+    pub trigger: String,
+    /// `pending`, `active`, `conflict` or `unassigned`.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShortcutStatus {
+    pub backend: String,
+    pub note: String,
+    pub rows: Vec<ShortcutRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioDevices {
     pub devices: Vec<(String, String)>,
     pub apps: Vec<String>,
@@ -351,6 +367,17 @@ impl Client {
 
     /// Like [Self::trim]; `precise` re-encodes so the cut is frame-accurate (slower, new
     /// generation of the video), otherwise streams are copied from the preceding keyframe.
+    /// Path of a cached JPEG of the clip at `at_ms` (generated on demand by Core).
+    pub fn thumbnail(&mut self, name: &str, at_ms: u64, width: u32) -> io::Result<PathBuf> {
+        let reply = self.request(&format!("thumb {} {at_ms} {width}", escape(name)))?;
+        check_error(&reply)?;
+        reply
+            .strip_prefix("thumb ")
+            .and_then(unescape)
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid Core thumb reply"))
+    }
+
     pub fn trim_mode(
         &mut self,
         name: &str,
@@ -441,6 +468,30 @@ impl Client {
                 }
             } else if let Some(app) = field.strip_prefix("app=").and_then(unescape) {
                 out.apps.push(app);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Global shortcut status: backend (`portal`, `portal+hyprland`, `none`), one row per action.
+    pub fn shortcuts(&mut self) -> io::Result<ShortcutStatus> {
+        let reply = self.request("shortcuts")?;
+        check_error(&reply)?;
+        let fields = reply.strip_prefix("shortcuts ").ok_or_else(|| {
+            io::Error::new(ErrorKind::InvalidData, "Invalid Core shortcuts reply")
+        })?;
+        let mut parts = fields.split_ascii_whitespace();
+        let mut out = ShortcutStatus { backend: parts.next().unwrap_or("none").into(), ..Default::default() };
+        for field in parts {
+            let Some((key, value)) = field.split_once('=') else { continue };
+            if key == "note" {
+                out.note = unescape(value).unwrap_or_default();
+            } else if let Some((trigger, state)) = value.rsplit_once(',') {
+                out.rows.push(ShortcutRow {
+                    id: key.into(),
+                    trigger: unescape(trigger).unwrap_or_default(),
+                    state: state.into(),
+                });
             }
         }
         Ok(out)
