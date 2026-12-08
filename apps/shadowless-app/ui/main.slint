@@ -21,6 +21,8 @@ export global Tr {
         key == "Available" ? @tr("Available") :
         key == "Unavailable" ? @tr("Unavailable") :
         key == "Merging…" ? @tr("Merging…") :
+        key == "System default" ? @tr("System default") :
+        key == "None" ? @tr("None") :
         key == "Select 2 to 16 clips to merge" ? @tr("Select 2 to 16 clips to merge") :
         key == "Cancelling…" ? @tr("Cancelling…") :
         key == "No clips folder configured. Launch with --clips-dir to choose a folder." ? @tr("No clips folder configured. Launch with --clips-dir to choose a folder.") :
@@ -145,6 +147,13 @@ export component MainWindow inherits Window {
     in-out property <bool> setting-presence: false;
     in-out property <string> setting-codec: "h264";
     in-out property <string> setting-fps: "30";
+    in-out property <[string]> audio-output-labels: [];
+    in-out property <[string]> audio-input-labels: [];
+    in-out property <[string]> audio-app-labels: [];
+    in-out property <string> audio-output-current;
+    in-out property <string> audio-input-current;
+    in-out property <string> audio-app-current;
+    callback change-audio(string, string);
 
     in-out property <string> page: "dashboard";
     property <bool> connected: connection == "Connected";
@@ -414,6 +423,36 @@ export component MainWindow inherits Window {
                         selected(v) => { root.change-setting("fps", v); }
                     }
                 }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Detail { text: @tr("System audio device"); vertical-alignment: center; }
+                    ComboBox {
+                        model: root.audio-output-labels;
+                        current-value: root.audio-output-current;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-audio("output", v); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Detail { text: @tr("Microphone device"); vertical-alignment: center; }
+                    ComboBox {
+                        model: root.audio-input-labels;
+                        current-value: root.audio-input-current;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-audio("input", v); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Detail { text: @tr("Application on its own track"); vertical-alignment: center; }
+                    ComboBox {
+                        model: root.audio-app-labels;
+                        current-value: root.audio-app-current;
+                        enabled: root.actions-enabled;
+                        selected(v) => { root.change-audio("app", v); }
+                    }
+                }
                 Detail { text: @tr("Replay length · {} s", root.setting-replay-secs); }
                 Slider {
                     minimum: 5;
@@ -424,7 +463,7 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        Detail { text: @tr("Microphone applies the next time replay starts; replay length, codec and frame rate apply when Core restarts.") + " " + root.caps-summary; }
+        Detail { text: @tr("Microphone applies the next time replay starts; replay length, codec, frame rate and audio devices apply when Core restarts; the application track applies the next time replay starts.") + " " + root.caps-summary; }
     }
 
     Rectangle {

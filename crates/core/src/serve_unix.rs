@@ -53,6 +53,14 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
         .as_ref()
         .map(|path| shadowless_core_proto::Settings::load(path))
         .map_or((String::from("h264"), 30), |s| (s.codec.unwrap_or_else(|| "h264".into()), s.fps.unwrap_or(30)));
+    let devices = settings
+        .as_ref()
+        .map(|path| shadowless_core_proto::Settings::load(path))
+        .map(|s| AudioDevices { output: s.output_device, input: s.input_device })
+        .unwrap_or_default();
+    if let Backend::Gsr { binary, .. } = &backend {
+        shadowless_core_proto::set_recorder(binary);
+    }
     let library = match &backend {
         Backend::Mock { clips } | Backend::Gsr { clips, .. } => clips.clone(),
     };
@@ -80,13 +88,14 @@ pub(super) fn run(socket: &Path, args: impl Iterator<Item = OsString>) -> io::Re
 
             let output = clips.clone();
             let backend = GsrBackend::new(
-                move |mode, audio| Ok(gsr_command(&binary, &output, replay_seconds, &video, mode, audio)),
+                move |mode, audio| Ok(gsr_command(&binary, &output, replay_seconds, &video, &devices, mode, audio)),
                 Capabilities {
                     separate_mic: true,
                     dynamic_audio_tracks: Some(GSR_TRACK_LIMIT),
                     replay_in_ram: true,
                     simultaneous_record_and_replay: true,
-                    // There is no PipeWire application-source discovery on this path.
+                    // GSR resolves `app:<name>` sources itself.
+                    per_app_audio: true,
                     ..Capabilities::default()
                 },
                 clips,
@@ -289,11 +298,19 @@ fn recording_stamp() -> String {
     )
 }
 
+/// Device choices from the stored settings (`None` = system default); applied at launch.
+#[derive(Debug, Clone, Default)]
+struct AudioDevices {
+    output: Option<String>,
+    input: Option<String>,
+}
+
 fn gsr_command(
     binary: &Path,
     clips: &Path,
     replay_seconds: u32,
     video: &(String, u32),
+    devices: &AudioDevices,
     mode: CaptureMode,
     audio: &AudioPlan,
 ) -> Command {
@@ -321,7 +338,7 @@ fn gsr_command(
 
     match audio {
         AudioPlan::Mixed => {
-            command.args(["-a", "default_output"]);
+            command.args(["-a", devices.output.as_deref().unwrap_or("default_output")]);
         }
         AudioPlan::Tracks(tracks) => {
             let last = tracks
@@ -333,17 +350,17 @@ fn gsr_command(
                 let sources: Vec<_> = tracks
                     .iter()
                     .filter(|track| track.number.get() == number)
-                    .map(|track| match track.role {
-                        TrackRole::System => "default_output",
-                        TrackRole::Microphone => "default_input",
-                        TrackRole::Application(_) => unreachable!("resolved by the supervisor"),
+                    .map(|track| match &track.role {
+                        TrackRole::System => devices.output.clone().unwrap_or_else(|| "default_output".into()),
+                        TrackRole::Microphone => devices.input.clone().unwrap_or_else(|| "default_input".into()),
+                        TrackRole::Application(app) => format!("app:{}", app.0),
                     })
                     .collect();
                 // A named track with no sources preserves an otherwise empty slot.
                 let mut track_arg = format!("name:Track {number}");
                 for source in sources {
                     track_arg.push('|');
-                    track_arg.push_str(source);
+                    track_arg.push_str(&source);
                 }
                 command.args(["-a", &track_arg]);
             }

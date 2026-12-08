@@ -1,4 +1,6 @@
 //! Headless capture supervisor and local IPC for UI and overlay clients.
+#[cfg(unix)]
+mod audio_devices;
 #[cfg(target_os = "linux")]
 mod autostart;
 #[cfg(any(windows, test))]
@@ -15,6 +17,8 @@ mod token_store;
 #[cfg(windows)]
 mod win_security;
 
+#[cfg(unix)]
+pub use audio_devices::set_recorder;
 pub use contracts::{
     AudioPlan, BackendError, Capabilities, CaptureBackend, EngineHostState, Event, State,
 };

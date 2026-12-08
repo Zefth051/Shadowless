@@ -219,7 +219,7 @@ impl Core {
             next.save(path)
                 .map_err(|e| contracts::BackendError::Transient(e.to_string()))?;
         }
-        if let (true, Some(plan)) = (key == "mic", next.audio_plan()) {
+        if let (true, Some(plan)) = (key == "mic" || key == "app_audio", next.audio_plan()) {
             self.audio = plan;
         }
         self.settings = next;
@@ -386,6 +386,8 @@ impl Core {
                 None => Err(contracts::BackendError::Unsupported),
             },
             "settings" => Ok(format!("settings {}", self.settings.line())),
+            #[cfg(unix)]
+            "audio-devices" => crate::audio_devices::reply().map_err(contracts::BackendError::Transient),
             other if other.starts_with("set ") => {
                 let mut f = other[4..].splitn(2, ' ');
                 match (f.next(), f.next()) {

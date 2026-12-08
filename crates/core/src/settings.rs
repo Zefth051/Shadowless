@@ -1,5 +1,5 @@
 //! User-visible settings owned by Core. UI clients read and change them over IPC.
-use contracts::{AudioPlan, AudioTrack, TrackRole};
+use contracts::{AppIdentity, AudioPlan, AudioTrack, TrackRole};
 use std::io;
 use std::path::Path;
 
@@ -18,6 +18,12 @@ pub struct Settings {
     pub autostart: Option<bool>,
     /// Discord Rich Presence while a known game is focused (off by default in the dev build).
     pub presence: Option<bool>,
+    /// Recorder id of the output (system audio) device; `None` = system default (applies at launch).
+    pub output_device: Option<String>,
+    /// Recorder id of the microphone device; `None` = system default (applies at launch).
+    pub input_device: Option<String>,
+    /// Applications that each get their own audio track (after system and microphone).
+    pub apps: Vec<String>,
 }
 
 pub const DEFAULT_REPLAY_SECS: u32 = 30;
@@ -35,6 +41,9 @@ impl Settings {
                         .ok_or("replay_secs must be 5..=600")?,
                 );
             }
+            "output_device" => self.output_device = device(value)?,
+            "input_device" => self.input_device = device(value)?,
+            "app_audio" => self.apps = apps(value)?,
             "presence" => self.presence = Some(parse_flag(value)?),
             "autostart" => self.autostart = Some(parse_flag(value)?),
             "codec" => {
@@ -55,12 +64,21 @@ impl Settings {
 
     /// The plan the user asked for, or `None` when the microphone choice was never made.
     pub fn audio_plan(&self) -> Option<AudioPlan> {
-        let mic = self.mic?;
-        if !mic {
+        if self.mic.is_none() && self.apps.is_empty() {
+            return None;
+        }
+        if self.mic != Some(true) && self.apps.is_empty() {
             return Some(AudioPlan::Mixed);
         }
-        let track = |n: u8, role| AudioTrack { number: n.try_into().unwrap(), role };
-        Some(AudioPlan::Tracks(vec![track(1, TrackRole::System), track(2, TrackRole::Microphone)]))
+        let track = |n: usize, role| AudioTrack { number: u8::try_from(n).unwrap().try_into().unwrap(), role };
+        let mut tracks = vec![track(1, TrackRole::System)];
+        if self.mic == Some(true) {
+            tracks.push(track(2, TrackRole::Microphone));
+        }
+        for app in &self.apps {
+            tracks.push(track(tracks.len() + 1, TrackRole::Application(AppIdentity(app.clone()))));
+        }
+        Some(AudioPlan::Tracks(tracks))
     }
 
     pub fn replay_secs_or_default(&self) -> u32 {
@@ -81,6 +99,15 @@ impl Settings {
         if let Some(fps) = self.fps {
             out.push(format!("fps={fps}"));
         }
+        if let Some(d) = &self.output_device {
+            out.push(format!("output_device={}", escape(d)));
+        }
+        if let Some(d) = &self.input_device {
+            out.push(format!("input_device={}", escape(d)));
+        }
+        if !self.apps.is_empty() {
+            out.push(format!("app_audio={}", self.apps.iter().map(|a| escape(a)).collect::<Vec<_>>().join(",")));
+        }
         if let Some(p) = self.presence {
             out.push(format!("presence={}", if p { "on" } else { "off" }));
         }
@@ -92,7 +119,7 @@ impl Settings {
 
     /// Effective values as one whitespace-delimited `key=value` line (IPC reply).
     pub fn line(&self) -> String {
-        format!(
+        let mut line = format!(
             "mic={} replay_secs={} codec={} fps={} autostart={} presence={}",
             if self.mic.unwrap_or(false) { "on" } else { "off" },
             self.replay_secs_or_default(),
@@ -100,7 +127,18 @@ impl Settings {
             self.fps.unwrap_or(30),
             if self.autostart.unwrap_or(false) { "on" } else { "off" },
             if self.presence.unwrap_or(false) { "on" } else { "off" }
-        )
+        );
+        // Audio choices appear only when stored: absent means "system default" / "none".
+        if let Some(d) = &self.output_device {
+            line.push_str(&format!(" output_device={}", escape(d)));
+        }
+        if let Some(d) = &self.input_device {
+            line.push_str(&format!(" input_device={}", escape(d)));
+        }
+        if !self.apps.is_empty() {
+            line.push_str(&format!(" app_audio={}", self.apps.iter().map(|a| escape(a)).collect::<Vec<_>>().join(",")));
+        }
+        line
     }
 
     fn parse(text: &str) -> Self {
@@ -138,6 +176,52 @@ impl Settings {
     }
 }
 
+/// Settings travel as whitespace-delimited tokens: everything outside a safe set is `%XX`.
+pub fn escape(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"._-:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// An escaped device id; empty or `default` selects the system default.
+fn device(value: &str) -> Result<Option<String>, String> {
+    let id = crate::library::unescape(value).ok_or("bad device id")?;
+    if id.is_empty() || id == "default" || id == "default_output" || id == "default_input" {
+        return Ok(None);
+    }
+    if id.chars().any(|c| c.is_control() || c == '|') || id.len() > 256 {
+        return Err("invalid device id".into());
+    }
+    Ok(Some(id))
+}
+
+/// Comma-separated escaped application names; `-` clears the list.
+fn apps(value: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    if value == "-" {
+        return Ok(out); // explicit clear (an empty value cannot travel through `set`)
+    }
+    for part in value.split(',').filter(|p| !p.is_empty()) {
+        let name = crate::library::unescape(part).ok_or("bad application name")?;
+        if name.is_empty() || name.chars().any(|c| c.is_control() || c == '|') || name.len() > 128 {
+            return Err("invalid application name".into());
+        }
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    if out.len() > 4 {
+        return Err("at most 4 applications".into());
+    }
+    Ok(out)
+}
+
 fn parse_flag(value: &str) -> Result<bool, String> {
     match value {
         "on" | "true" => Ok(true),
@@ -171,6 +255,29 @@ mod tests {
         only.set("replay_secs", "60").unwrap();
         only.save(&file).unwrap();
         assert_eq!(Settings::load(&file).audio_plan(), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn devices_and_apps_validate_round_trip_and_build_tracks() {
+        let mut s = Settings::default();
+        s.set("output_device", "alsa_output.x%7Cy").unwrap_err();
+        s.set("output_device", "sink.hdmi").unwrap();
+        s.set("input_device", "default_input").unwrap();
+        assert_eq!(s.input_device, None);
+        s.set("app_audio", "Zen,My%20Game,Zen").unwrap();
+        assert_eq!(s.apps, ["Zen", "My Game"]);
+        assert!(s.set("app_audio", "a,b,c,d,e").is_err());
+        let dir = tempfile_dir();
+        let file = dir.join("settings2");
+        s.save(&file).unwrap();
+        assert_eq!(Settings::load(&file), s);
+        // Applications alone decide the plan: system, then one track per app.
+        let Some(AudioPlan::Tracks(t)) = s.audio_plan() else { panic!("tracks") };
+        assert_eq!(t.len(), 3);
+        assert_eq!(t[2].role, TrackRole::Application(AppIdentity("My Game".into())));
+        s.set("app_audio", "").unwrap();
+        assert_eq!(s.audio_plan(), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1,6 +1,6 @@
 use crate::model::{scan_clips, ClipFile, Connection, Dashboard};
 use crate::Action;
-use shadowless_client::{Capabilities, Client, CoreEvent, Receiver, StreamKind};
+use shadowless_client::{AudioDevices, Capabilities, Client, CoreEvent, Receiver, StreamKind};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,7 @@ pub enum Update {
     Toast(String),
     Clips(Vec<ClipFile>, String),
     Settings(Vec<(String, String)>),
+    Audio(AudioDevices),
     Editor(EditorUpdate),
 }
 
@@ -181,6 +182,11 @@ impl Session {
         Ok(publish(Update::Clips(clips, message)))
     }
 
+    /// Device discovery is best effort: a recorder without it leaves the pickers on "Default".
+    fn publish_audio(&mut self, publish: &Publish) -> bool {
+        publish(Update::Audio(self.commands.audio_devices().unwrap_or_default()))
+    }
+
     fn publish_settings(&mut self, publish: &Publish) -> io::Result<bool> {
         Ok(publish(Update::Settings(self.commands.settings()?)))
     }
@@ -197,6 +203,7 @@ impl Session {
         if !publish(Update::Connected(dashboard.clone(), send))
             || !self.publish_library(clips_dir, publish)?
             || !self.publish_settings(publish)?
+            || !self.publish_audio(publish)
         {
             return Ok(());
         }

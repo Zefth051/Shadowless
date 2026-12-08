@@ -167,7 +167,7 @@ while [ "$#" -gt 0 ]; do
         -w) [ "$2" = portal ]; source="$2" ;;
         -restore-portal-session) [ "$2" = yes ]; restore="$2" ;;
         -r) [ "$2" = 17 ]; replay="$2" ;;
-        -a) [ "$2" = default_output ]; audio="$2" ;;
+        -a) [ "$2" = "name:Track 1|app:Firefox" ]; audio="$2" ;;
         -f|-k|-c|-restart-replay-on-save|-fallback-cpu-encoding) ;;
         *) exit 1 ;;
     esac
@@ -236,12 +236,12 @@ fn core_serve_gsr_persists_tokens_and_broadcasts_saved_clips() {
     let mut server = CoreProcess(launch().spawn().unwrap(), control.clone());
     let mut client = Client::reconnect(&control).unwrap();
     let capabilities = client.caps().unwrap();
-    assert!(!capabilities.per_app_audio);
+    assert!(capabilities.per_app_audio);
     assert_eq!(capabilities.dynamic_audio_tracks, Some(6));
     assert!(client
         .request("caps")
         .unwrap()
-        .ends_with("audio=mixed audio_degraded=PerAppUnavailable"));
+        .ends_with("audio=tracks:1=app:Firefox"));
 
     let mut duplicate = CoreProcess(
         launch().stderr(Stdio::piped()).spawn().unwrap(),

@@ -120,6 +120,7 @@ fn parses_track_roles_and_preserves_sparse_track_numbers_in_gsr() {
         Path::new("/clips"),
         86400,
         &("hevc".to_string(), 60),
+        &AudioDevices::default(),
         CaptureMode::Replay,
         &AudioPlan::Tracks(tracks[..3].to_vec()),
     );
@@ -252,7 +253,7 @@ fn audio_none_requests_no_audio_source() {
 fn gsr_command_per_capture_mode() {
     let video = ("h264".to_string(), 30);
     let args = |mode| {
-        gsr_command(Path::new("/gsr"), Path::new("/clips"), 20, &video, mode, &AudioPlan::Mixed)
+        gsr_command(Path::new("/gsr"), Path::new("/clips"), 20, &video, &AudioDevices::default(), mode, &AudioPlan::Mixed)
             .get_args()
             .map(|a| a.to_str().unwrap().to_owned())
             .collect::<Vec<_>>()
@@ -265,4 +266,36 @@ fn gsr_command_per_capture_mode() {
     assert!(!rec.contains(&"-r".to_string()), "record-only has no replay buffer");
     let out = rec.windows(2).find(|a| a[0] == "-o").unwrap()[1].clone();
     assert!(out.starts_with("/clips/Recording_") && out.ends_with(".mp4"), "{out}");
+}
+
+#[test]
+fn selected_devices_and_apps_reach_the_recorder_arguments() {
+    let devices = AudioDevices { output: Some("sink.hdmi.monitor".into()), input: Some("alsa_input.usb-X".into()) };
+    let plan = AudioPlan::Tracks(vec![
+        AudioTrack { number: 1.try_into().unwrap(), role: TrackRole::System },
+        AudioTrack { number: 2.try_into().unwrap(), role: TrackRole::Microphone },
+        AudioTrack { number: 3.try_into().unwrap(), role: TrackRole::Application(AppIdentity("Zen".into())) },
+    ]);
+    let args: Vec<_> = gsr_command(
+        Path::new("/gsr"),
+        Path::new("/clips"),
+        20,
+        &("h264".to_string(), 30),
+        &devices,
+        CaptureMode::Replay,
+        &plan,
+    )
+    .get_args()
+    .map(|a| a.to_str().unwrap().to_owned())
+    .collect();
+    for expected in ["name:Track 1|sink.hdmi.monitor", "name:Track 2|alsa_input.usb-X", "name:Track 3|app:Zen"] {
+        assert!(args.windows(2).any(|a| a[0] == "-a" && a[1] == expected), "{expected} in {args:?}");
+    }
+    let mixed: Vec<_> = gsr_command(
+        Path::new("/gsr"), Path::new("/clips"), 20, &("h264".to_string(), 30), &devices, CaptureMode::Replay, &AudioPlan::Mixed,
+    )
+    .get_args()
+    .map(|a| a.to_str().unwrap().to_owned())
+    .collect();
+    assert!(mixed.windows(2).any(|a| a == ["-a", "sink.hdmi.monitor"]));
 }

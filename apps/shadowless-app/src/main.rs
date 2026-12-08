@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, UNIX_EPOCH};
+use shadowless_client::{escape_setting, AudioDevices};
+use std::cell::RefCell;
 use worker::{Command, EditorUpdate, Update, Worker};
 
 slint::include_modules!();
@@ -172,9 +174,30 @@ fn apply_update(window: &MainWindow, update: Update) {
                 window.set_editor_status(localize(window, &format!("Trim failed: {reason}")));
             }
         },
+        Update::Audio(devices) => {
+            AUDIO.with(|a| a.borrow_mut().devices = devices);
+            refresh_audio(window);
+        }
         Update::Settings(pairs) => {
+            // Cleared choices are absent from the reply: start from "nothing stored".
+            AUDIO.with(|a| {
+                let mut a = a.borrow_mut();
+                (a.output, a.input, a.app) = Default::default();
+            });
             for (key, value) in pairs {
                 match key.as_str() {
+                    "output_device" | "input_device" | "app_audio" => {
+                        AUDIO.with(|a| {
+                            let mut a = a.borrow_mut();
+                            let value = unescape_setting(&value);
+                            match key.as_str() {
+                                "output_device" => a.output = value,
+                                "input_device" => a.input = value,
+                                _ => a.app = value.split(',').next().unwrap_or_default().to_owned(),
+                            }
+                        });
+                        refresh_audio(window);
+                    }
                     "mic" => window.set_setting_mic(value == "on"),
                     "replay_secs" => window.set_setting_replay_secs(value.parse().unwrap_or(30)),
                     "codec" => window.set_setting_codec(value.into()),
@@ -193,6 +216,86 @@ fn apply_update(window: &MainWindow, update: Update) {
             window.set_selected_count(0);
         }
     }
+}
+
+/// What the audio pickers know: Core's device list and the ids currently stored in settings.
+#[derive(Default)]
+struct AudioState {
+    devices: AudioDevices,
+    output: String,
+    input: String,
+    app: String,
+}
+
+thread_local! {
+    static AUDIO: RefCell<AudioState> = RefCell::new(AudioState::default());
+}
+
+/// `%XX` decoding for values Core prints in `settings` (the app list is comma separated).
+fn unescape_setting(value: &str) -> String {
+    let (mut out, bytes, mut i) = (Vec::new(), value.as_bytes(), 0);
+    while i < bytes.len() {
+        match (bytes[i], value.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn refresh_audio(window: &MainWindow) {
+    let default = localize(window, "System default");
+    let none = localize(window, "None");
+    AUDIO.with(|a| {
+        let a = a.borrow();
+        // Monitors ("Monitor of …") capture system output; the rest are microphones.
+        let is_output = |id: &str| id == "default_output" || id.contains(".monitor");
+        let labels = |outputs: bool, first: &slint::SharedString| {
+            let mut rows = vec![first.clone()];
+            rows.extend(
+                a.devices
+                    .devices
+                    .iter()
+                    .filter(|(id, _)| is_output(id) == outputs && !id.starts_with("default_"))
+                    .map(|(_, label)| label.as_str().into()),
+            );
+            ModelRc::new(VecModel::from(rows))
+        };
+        let current = |id: &str, fallback: &slint::SharedString| -> slint::SharedString {
+            a.devices.devices.iter().find(|(d, _)| d == id).map_or_else(|| fallback.clone(), |(_, l)| l.as_str().into())
+        };
+        window.set_audio_output_labels(labels(true, &default));
+        window.set_audio_input_labels(labels(false, &default));
+        let mut apps = vec![none.clone()];
+        apps.extend(a.devices.apps.iter().map(|n| slint::SharedString::from(n.as_str())));
+        window.set_audio_app_labels(ModelRc::new(VecModel::from(apps)));
+        window.set_audio_output_current(current(&a.output, &default));
+        window.set_audio_input_current(current(&a.input, &default));
+        window.set_audio_app_current(if a.app.is_empty() { none } else { a.app.as_str().into() });
+    });
+}
+
+fn apply_audio_choice(window: &MainWindow, actions: &SyncSender<Command>, kind: &str, label: &str) {
+    let default = localize(window, "System default");
+    let none = localize(window, "None");
+    let id_of = |label: &str| {
+        AUDIO.with(|a| a.borrow().devices.devices.iter().find(|(_, l)| l == label).map(|(id, _)| id.clone()))
+    };
+    let (key, value) = match kind {
+        "output" => ("output_device", if label == default.as_str() { String::new() } else { id_of(label).unwrap_or_default() }),
+        "input" => ("input_device", if label == default.as_str() { String::new() } else { id_of(label).unwrap_or_default() }),
+        _ => ("app_audio", if label == none.as_str() { String::new() } else { label.to_owned() }),
+    };
+    // An empty value clears the choice; Core would otherwise read it as a missing argument.
+    let value = if value.is_empty() { "default".to_owned() } else { escape_setting(&value) };
+    let value = if key == "app_audio" && value == "default" { "-".to_owned() } else { value };
+    send_command(window, actions, Command::Setting(key.into(), value));
 }
 
 fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
@@ -302,6 +405,15 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             // Cancel must work while a trim runs; the command slot may be busy, so retry later is up to the user.
             let _ = cancel_actions.try_send(Command::CancelTrim);
             window.set_editor_status(localize(&window, "Cancelling…"));
+        }
+    });
+    let weak = window.as_weak();
+    let audio_actions = setting_actions.clone();
+    window.on_change_audio(move |kind, label| {
+        if let Some(window) = weak.upgrade() {
+            if !window.get_action_pending() && window.get_connection() == "Connected" {
+                apply_audio_choice(&window, &audio_actions, &kind, &label);
+            }
         }
     });
     let weak = window.as_weak();

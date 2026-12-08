@@ -47,6 +47,17 @@ pub struct LibraryPage {
     pub clips: Vec<LibraryClip>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioDevices {
+    pub devices: Vec<(String, String)>,
+    pub apps: Vec<String>,
+}
+
+/// Escapes a setting value (device id, application list entry) for `set_setting`.
+pub fn escape_setting(text: &str) -> String {
+    escape(text)
+}
+
 fn unescape(text: &str) -> Option<String> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
@@ -411,6 +422,28 @@ impl Client {
             .filter_map(|f| f.split_once('='))
             .map(|(k, v)| (k.into(), v.into()))
             .collect())
+    }
+
+    /// Audio devices `(id, label)` and running audio applications the recorder can capture.
+    pub fn audio_devices(&mut self) -> io::Result<AudioDevices> {
+        let reply = self.request("audio-devices")?;
+        check_error(&reply)?;
+        let fields = reply.strip_prefix("audio-devices").ok_or_else(|| {
+            io::Error::new(ErrorKind::InvalidData, "Invalid Core audio-devices reply")
+        })?;
+        let mut out = AudioDevices::default();
+        for field in fields.split_ascii_whitespace() {
+            if let Some(device) = field.strip_prefix("dev=") {
+                if let Some((id, label)) = device.split_once('|') {
+                    if let (Some(id), Some(label)) = (unescape(id), unescape(label)) {
+                        out.devices.push((id, label));
+                    }
+                }
+            } else if let Some(app) = field.strip_prefix("app=").and_then(unescape) {
+                out.apps.push(app);
+            }
+        }
+        Ok(out)
     }
 
     /// Change one Core-owned setting. Core validates and persists it.
