@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
@@ -28,6 +28,8 @@ pub enum Update {
     /// Real contents of the recovery store (list + usage straight from Core).
     Recovery(RecoverySnapshot),
     RecoveryFailed(String),
+    /// Capacity pre-flight for the Save dialog (`Err`: Core could not tell).
+    Space(Result<shadowless_client::SpaceCheck, String>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -74,6 +76,7 @@ pub enum Command {
     Trim { name: String, start_ms: u64, end_ms: u64, tracks: Option<Vec<u32>>, options: shadowless_client::ExportOptions },
     /// Replace the original (temp -> verify -> original to recovery store -> atomic replace).
     Replace { name: String, start_ms: u64, end_ms: u64, tracks: Option<Vec<u32>>, options: shadowless_client::ExportOptions },
+    SpaceCheck(String),
     RecoveryRefresh,
     RecoveryRestore(String),
     RecoverySaveCopy(String),
@@ -168,6 +171,8 @@ struct Session {
     caps: Capabilities,
     replay: bool,
     recording: bool,
+    /// Failures of export requests that never reached Core (no control event will ever arrive for them).
+    request_failures: Arc<Mutex<Vec<String>>>,
 }
 
 impl Session {
@@ -196,6 +201,7 @@ impl Session {
             caps,
             replay,
             recording,
+            request_failures: Arc::default(),
         })
     }
 
@@ -256,9 +262,24 @@ impl Session {
         publish(Update::Shortcuts(self.commands.shortcuts().unwrap_or_default()))
     }
 
+    /// Every recovery entry (follows the continuation offsets; bounded so a corrupt index cannot loop forever).
+    fn all_recovery_entries(&mut self) -> io::Result<Vec<shadowless_client::RecoveryEntry>> {
+        let mut entries = Vec::new();
+        let mut offset = 0;
+        for _ in 0..1000 {
+            let page = self.commands.recovery_list(offset)?;
+            entries.extend(page.entries);
+            match page.next {
+                Some(next) if next > offset => offset = next,
+                _ => break,
+            }
+        }
+        Ok(entries)
+    }
+
     fn publish_recovery(&mut self, publish: &Publish) {
-        match (self.commands.recovery_list(0), self.commands.recovery_usage()) {
-            (Ok(page), Ok(usage)) => { publish(Update::Recovery(RecoverySnapshot { entries: page.entries, usage })); }
+        match (self.all_recovery_entries(), self.commands.recovery_usage()) {
+            (Ok(entries), Ok(usage)) => { publish(Update::Recovery(RecoverySnapshot { entries, usage })); }
             (Err(e), _) | (_, Err(e)) => { publish(Update::RecoveryFailed(e.to_string())); }
         }
     }
@@ -270,7 +291,7 @@ impl Session {
 
     /// `<stem> (recovered)[ n].<ext>` next to the original; never overwrites an existing file.
     fn recovery_copy_path(&mut self, id: &str) -> io::Result<PathBuf> {
-        let entry = self.commands.recovery_list(0)?.entries.into_iter().find(|e| e.version_id == id)
+        let entry = self.all_recovery_entries()?.into_iter().find(|e| e.version_id == id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Version not found"))?;
         let dir = entry.original_path.parent().map(Path::to_path_buf).unwrap_or_default();
         let stem = entry.original_path.file_stem().and_then(|s| s.to_str()).unwrap_or("clip").to_owned();
@@ -304,6 +325,8 @@ impl Session {
         {
             return Ok(());
         }
+        // History must be visible right after startup, not only after the first recovery event.
+        self.publish_recovery(publish);
 
         while !stop.load(Ordering::Relaxed) {
             for _ in 0..EVENT_BATCH {
@@ -316,6 +339,12 @@ impl Session {
                     }
                     // Start/stop/restart changes what is really being recorded.
                     self.publish_audio_status(publish);
+                }
+            }
+            let failed: Vec<String> = std::mem::take(&mut *self.request_failures.lock().unwrap_or_else(|e| e.into_inner()));
+            for reason in failed {
+                if !publish(Update::Editor(EditorUpdate::Failed(reason))) {
+                    return Ok(());
                 }
             }
             for _ in 0..EVENT_BATCH {
@@ -452,27 +481,36 @@ impl Session {
                             // Own connections: the trim reply arrives when it finishes and must not
                             // block this loop; progress and the outcome come from the control feed.
                             let endpoint = self.endpoint.clone();
+                            let failures = self.request_failures.clone();
                             thread::spawn(move || {
                                 let tracks = tracks.as_deref();
                                 if let Err(err) = Client::connect(&endpoint)
                                     .and_then(|mut c| c.export(&name, start_ms, end_ms, tracks, &options))
                                 {
                                     eprintln!("Shadowless: trim request failed: {err}");
+                                    failures.lock().unwrap_or_else(|e| e.into_inner()).push(err.to_string());
                                 }
                             });
                             ("trim the clip", Ok(()))
                         }
                         Command::Replace { name, start_ms, end_ms, tracks, options } => {
                             let endpoint = self.endpoint.clone();
+                            let failures = self.request_failures.clone();
                             thread::spawn(move || {
                                 let tracks = tracks.as_deref();
                                 if let Err(err) = Client::connect(&endpoint)
                                     .and_then(|mut c| c.replace(&name, start_ms, end_ms, tracks, &options))
                                 {
                                     eprintln!("Shadowless: replace request failed: {err}");
+                                    failures.lock().unwrap_or_else(|e| e.into_inner()).push(err.to_string());
                                 }
                             });
                             ("replace the original", Ok(()))
+                        }
+                        Command::SpaceCheck(name) => {
+                            let outcome = self.commands.space(&name).map_err(|e| e.to_string());
+                            publish(Update::Space(outcome));
+                            ("check free space", Ok(()))
                         }
                         Command::RecoveryRefresh => {
                             self.publish_recovery(publish);
@@ -500,6 +538,7 @@ impl Session {
                         }
                         Command::Merge(names) => {
                             let endpoint = self.endpoint.clone();
+                            let failures = self.request_failures.clone();
                             thread::spawn(move || {
                                 let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                                 if let Err(err) = Client::connect(&endpoint).and_then(|mut c| c.merge(&refs)) {
@@ -510,6 +549,7 @@ impl Session {
                         }
                         Command::CancelTrim => {
                             let endpoint = self.endpoint.clone();
+                            let failures = self.request_failures.clone();
                             thread::spawn(move || {
                                 let _ = Client::connect(&endpoint).and_then(|mut c| c.cancel_trim());
                             });

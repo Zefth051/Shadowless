@@ -253,6 +253,44 @@ fn finalize(
     Ok(())
 }
 
+/// Make `path` free of a marker journal before Replace/Restore touches it.
+/// Journal states: live (the file is being recorded: refuse), abandoned/stale (finalize it now; if that is
+/// impossible keep the journal under a `.abandoned-<unix>` name so nothing is lost and the operation is not blocked forever).
+pub(super) fn settle_journal(
+    path: &Path,
+    live: &Mutex<HashSet<PathBuf>>,
+    tools: &ToolPaths,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let sidecar = marker_sidecar_path(path);
+    if sidecar.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if live.lock().unwrap().contains(&canonical) || live.lock().unwrap().contains(path) {
+        return Err("This recording is still in progress".into());
+    }
+    let set_aside = |why: &dyn std::fmt::Display| -> Result<(), String> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let mut aside = sidecar.clone().into_os_string();
+        aside.push(format!(".abandoned-{stamp}"));
+        fs::rename(&sidecar, &aside)
+            .map_err(|e| format!("Marker journal could not be settled ({why}) or set aside ({e})"))?;
+        eprintln!("Shadowless: marker journal of {} kept as {aside:?} ({why})", path.display());
+        Ok(())
+    };
+    match finalize(path, tools, cancel, true) {
+        // `finalize` leaves a journal without a single complete row in place (crash before the first marker):
+        // nothing to embed, so keep the bytes aside and unblock Replace/Restore.
+        Ok(()) if sidecar.symlink_metadata().is_ok() => set_aside(&"no complete marker rows"),
+        Ok(()) => Ok(()),
+        Err(shadowless_media::MediaError::Cancelled) => Err("Operation cancelled".into()),
+        Err(error) => set_aside(&error),
+    }
+}
+
 fn recover(
     root: &Path,
     visit_folders: bool,
@@ -281,5 +319,59 @@ fn recover(
                 finish(media);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+
+    fn journal(path: &Path, t: f64) {
+        fs::write(marker_sidecar_path(path), format!("{{\"version\":1,\"markers\":[{{\"t\":{t},\"label\":\"m\"}}]}}")).unwrap();
+    }
+
+    fn tools_ok() -> bool {
+        ["ffmpeg", "ffprobe"].iter().all(|t| std::process::Command::new(t).arg("-version").output().is_ok_and(|o| o.status.success()))
+    }
+
+    #[test]
+    fn live_journal_is_refused_and_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("Recording_a.mp4");
+        fs::write(&clip, b"x").unwrap();
+        journal(&clip, 1.0);
+        let live = Mutex::new(HashSet::from([clip.canonicalize().unwrap()]));
+        let err = settle_journal(&clip, &live, &ToolPaths::default(), &CancellationToken::new()).unwrap_err();
+        assert!(err.contains("in progress"));
+        assert!(marker_sidecar_path(&clip).exists());
+    }
+
+    #[test]
+    fn stale_journal_of_a_real_file_is_finalized_into_chapters() {
+        if !tools_ok() { return; }
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("Recording_b.mp4");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=12", "-t", "3", "-c:v", "libx264", "-y"])
+            .arg(&clip).status().unwrap().success());
+        journal(&clip, 1.0);
+        settle_journal(&clip, &Mutex::new(HashSet::new()), &ToolPaths::default(), &CancellationToken::new()).unwrap();
+        assert!(!marker_sidecar_path(&clip).exists());
+        let service = MediaService::new(dir.path(), ToolPaths::default()).unwrap();
+        let rows = service.chapters(Path::new("Recording_b.mp4"), &CancellationToken::new()).unwrap();
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn unrecoverable_journal_is_set_aside_not_blocking_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("Recording_c.mp4");
+        fs::write(&clip, b"not a video").unwrap();
+        journal(&clip, 1.0);
+        settle_journal(&clip, &Mutex::new(HashSet::new()), &ToolPaths::default(), &CancellationToken::new()).unwrap();
+        assert!(!marker_sidecar_path(&clip).exists());
+        let kept: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.contains(".markers.json.abandoned-")).collect();
+        assert_eq!(kept.len(), 1, "the markers are kept for the owner: {kept:?}");
+        assert_eq!(fs::read(&clip).unwrap(), b"not a video");
     }
 }

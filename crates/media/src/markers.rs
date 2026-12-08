@@ -62,6 +62,19 @@ pub fn read_markers(media: &Path) -> Vec<Marker> {
 pub fn append_marker(media: &Path, marker: &Marker) -> io::Result<()> {
     let mut bytes = encode_record(marker)?;
     let sidecar = marker_sidecar_path(media);
+    // A supported version-1 journal is one JSON document: appending a JSONL row would make it unreadable.
+    // Migrate it atomically to rows first.
+    if let Ok(meta) = fs::symlink_metadata(&sidecar) {
+        if meta.is_file() && meta.len() <= MAX_BYTES {
+            if let Ok(old) = fs::read(&sidecar) {
+                if serde_json::from_slice::<Sidecar<Vec<Marker>>>(&old).is_ok_and(|d| d.version == VERSION) {
+                    let mut rows = read_markers(media);
+                    rows.push(marker.clone());
+                    return write_markers(media, &rows);
+                }
+            }
+        }
+    }
     let created = match fs::symlink_metadata(&sidecar) {
         Ok(meta) if !meta.is_file() => return Err(io::Error::other("Invalid marker journal")),
         Ok(_) => false,
@@ -264,12 +277,13 @@ impl crate::MediaService {
             MarkerFormat::Csv => {
                 write!(output, "t,label\r\n")?;
                 for row in rows {
-                    write!(
-                        output,
-                        "{},\"{}\"\r\n",
-                        row.t,
-                        row.label.replace('"', "\"\"")
-                    )?;
+                    // Spreadsheet formula injection: labels starting with = + - @ (or control whitespace) get a leading '.
+                    let label = if row.label.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+                        format!("'{}", row.label)
+                    } else {
+                        row.label.clone()
+                    };
+                    write!(output, "{},\"{}\"\r\n", row.t, label.replace('"', "\"\""))?;
                 }
             }
             MarkerFormat::Edl => {

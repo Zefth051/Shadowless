@@ -92,6 +92,7 @@ export component MainWindow inherits Window {
     in property <string> save-space-text;
     callback replace-original(string, float, float, bool);
     callback recovery-refresh();
+    callback check-space(string);
     callback recovery-restore(string);
     callback recovery-save-copy(string);
     callback recovery-delete(string);
@@ -294,7 +295,7 @@ export component MainWindow inherits Window {
         delete-marker(a0) => { root.delete-marker(a0); }
         export-markers() => { root.export-markers(); }
         editor-tracks <=> root.editor-tracks;
-        request-save() => { root.save-dialog-open = true; }
+        request-save() => { root.check-space(root.editor-name); }
         open-recovery() => { root.recovery-open = true; root.recovery-refresh(); }
         recovery-count: root.recovery-entries.length;
         export-trim(a0, a1, a2, a3) => { root.export-trim(a0, a1, a2, a3); }

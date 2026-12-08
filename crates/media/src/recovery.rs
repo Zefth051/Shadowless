@@ -196,6 +196,17 @@ impl Index {
     }
 }
 
+/// Free bytes on the volume holding `path` (used by Core's export pre-flight).
+pub fn free_space(path: &Path) -> io::Result<u64> {
+    platform::free_space(path)
+}
+
+/// Conservative upper bound of an export of `source_len` bytes: a trim/export never needs more than the
+/// source plus 5 % (stream copy is smaller; a re-encode with default settings stays within the source bitrate).
+pub fn export_bound(source_len: u64) -> u64 {
+    source_len.saturating_add(source_len / 20)
+}
+
 #[derive(Debug, Clone)]
 pub struct RecoveryStore {
     clips: PathBuf,

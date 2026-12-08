@@ -153,3 +153,35 @@ fn an_instant_replay_clip_never_gains_chapters() {
     replace(&service, "Replay_d.mp4", 1_000, 4_000).unwrap();
     assert!(titles(&probe(&file)).is_empty());
 }
+
+fn keyframes(path: &Path) -> Vec<f64> {
+    let out = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"]).arg(path).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(",K")).filter_map(|l| l.split(',').next()?.parse().ok()).collect()
+}
+
+/// Fast (stream-copy) trims from a non-keyframe start keep preroll at NEGATIVE timestamps, so the output timeline starts at
+/// the requested start and chapters rebased against it still sit on the same content (checked, not assumed).
+#[test]
+fn fast_trim_from_a_non_keyframe_keeps_chapters_on_the_content() {
+    if !have_ffmpeg() { return; }
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["mp4", "mkv"] {
+        let name = format!("Recording_p.{ext}");
+        let file = dir.path().join(&name);
+        recording(&file); // keyframe every 30 frames (~1 s): 0, 1.001, 2.002, 3.003 ...
+        embed_chapters(&file, &[marker(3.003, "at keyframe")]).unwrap();
+        let service = MediaService::new(dir.path(), ToolPaths::default()).unwrap();
+        let settings = ExportSettings::default();
+        let out = service.export(
+            ExportRequest {
+                trim: TrimRequest { mode: TrimMode::Fast, source: Path::new(&name), start: Duration::from_millis(2_500), end: Duration::from_millis(5_500), audio: AudioSelection::All },
+                merge_audio: false, settings: &settings, destination: Destination::NewFile,
+            },
+            &CancellationToken::new(), |_| {},
+        ).unwrap();
+        let p = probe(&out);
+        let chapter = p["chapters"].as_array().unwrap().iter().find(|c| c["tags"]["title"] == "at keyframe").unwrap()["start_time"].as_str().unwrap().parse::<f64>().unwrap();
+        // Source keyframe 3.003 s must be the output keyframe at chapter time (3.003 - 2.5 = 0.503 s).
+        assert!(keyframes(&out).iter().any(|k| (k - chapter).abs() < 0.02), "{ext}: chapter {chapter} vs keyframes {:?}", keyframes(&out));
+    }
+}

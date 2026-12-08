@@ -21,6 +21,14 @@ pub use event::CoreEvent;
 pub use markers::MarkerAdded;
 pub use recovery::{InsufficientSpace, RecoveryEntry, RecoveryPage, RecoveryUsage, Retention};
 
+/// Result of [Client::space].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpaceCheck {
+    pub new_needed: u64,
+    pub replace_needed: u64,
+    pub free: u64,
+}
+
 /// Options of [Client::export]. `video_codec`: `h264|hevc`; `audio_codec`: `aac|opus`; empty = keep the original streams.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportOptions {
@@ -470,6 +478,22 @@ impl Client {
         options: &ExportOptions,
     ) -> io::Result<String> {
         self.export_to(name, start_ms, end_ms, tracks, options, options.overwrite.then_some("overwrite"))
+    }
+
+    /// Capacity pre-flight for the Save dialog: conservative bytes needed for a new file / for Replace original, and free bytes.
+    pub fn space(&mut self, name: &str) -> io::Result<SpaceCheck> {
+        let reply = self.request(&format!("space {}", escape(name)))?;
+        check_error(&reply)?;
+        let bad = || io::Error::new(ErrorKind::InvalidData, "Invalid Core space reply");
+        let rest = reply.strip_prefix("space ").ok_or_else(bad)?;
+        let get = |key: &str| -> Option<u64> {
+            rest.split_ascii_whitespace().find_map(|f| f.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+        };
+        Ok(SpaceCheck {
+            new_needed: get("new").ok_or_else(bad)?,
+            replace_needed: get("replace").ok_or_else(bad)?,
+            free: get("free").ok_or_else(bad)?,
+        })
     }
 
     /// Replace the source at its original path and keep its previous bytes in recovery.

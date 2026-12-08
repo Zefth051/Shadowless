@@ -9,6 +9,8 @@ use shadowless_media::{
     AudioCodec, AudioSelection, CancellationToken, Destination, ExportRequest, ExportSettings, MediaService, ToolPaths,
     MarkerFormat, TrimMode, TrimRequest, VideoCodec,
 };
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -197,6 +199,22 @@ impl Core {
                 }
                 return true;
             }
+            Some("space") => {
+                let reply = (|| -> Result<String, String> {
+                    let name = fields.next().and_then(clip_name).ok_or("usage: space <escaped-name>")?;
+                    let dir = self.clips_dir.clone().ok_or("Unsupported")?;
+                    let root = std::fs::canonicalize(&dir).map_err(|e| e.to_string())?;
+                    let source = library::resolve_clip(&root, &name).map_err(|e| e.to_string())?;
+                    let len = std::fs::metadata(&source).map_err(|e| e.to_string())?.len();
+                    let new = shadowless_media::recovery::export_bound(len);
+                    // Replace keeps the original in the store (a copy when the store is on another volume) plus the new file.
+                    let replace = new.saturating_add(len);
+                    let free = shadowless_media::recovery::free_space(&root).map_err(|e| e.to_string())?;
+                    Ok(format!("space new={new} replace={replace} free={free}"))
+                })();
+                self.reply(id, reply.unwrap_or_else(|e| format!("err {e}")));
+                return true;
+            }
             Some("probe") => Kind::Probe,
             Some("trim" | "export") => Kind::Trim,
             Some("thumb") => Kind::Thumb,
@@ -281,13 +299,18 @@ impl Core {
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let inbox = self.sender.clone();
+        let live = Arc::clone(&self.marked_recordings);
         let thread = thread::Builder::new()
             .name("shadowless-core-media".into())
             .spawn(move || {
                 let restoring = matches!(&operation, Operation::Recovery(command) if command.is_restore());
                 let (result, recovery_changed, library_changed) = match recovery_config.map(|config| config.open(&dir)).transpose() {
                     Ok(store) => {
-                        let result = run(dir, tools, &name, operation, &token, &inbox, store.as_ref());
+                        let settled = settle_before(&dir, &name, &operation, store.as_ref(), &live, &tools, &token);
+                        let result = match settled {
+                            Ok(()) => run(dir, tools, &name, operation, &token, &inbox, store.as_ref()),
+                            Err(reason) => Err(bounded_reason(&reason)),
+                        };
                         let recovery_changed = store.as_ref().is_some_and(|store| store.changed());
                         let library_changed = (restoring && result.is_ok())
                             || (result.is_err() || !matches!(kind, Kind::Trim))
@@ -338,6 +361,34 @@ impl Core {
         self.reply(job.owner, reply);
         job.owner
     }
+}
+
+/// Replace-original and restore-over-original must not meet a live or stale marker journal.
+fn settle_before(
+    dir: &Path,
+    name: &str,
+    operation: &Operation,
+    store: Option<&shadowless_media::recovery::RecoveryStore>,
+    live: &Mutex<HashSet<PathBuf>>,
+    tools: &ToolPaths,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let target = match operation {
+        Operation::Trim { overwrite: true, .. } => {
+            let root = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+            library::resolve_clip(&root, name).map_err(|e| e.to_string())?
+        }
+        Operation::Recovery(command) => {
+            let Some(id) = command.restore_over_original() else { return Ok(()) };
+            let Some(store) = store else { return Ok(()) };
+            match store.list().map_err(|e| e.to_string())?.into_iter().find(|e| e.version_id == id) {
+                Some(entry) => entry.original_path,
+                None => return Ok(()),
+            }
+        }
+        _ => return Ok(()),
+    };
+    super::markers::settle_journal(&target, live, tools, cancel)
 }
 
 fn clip_name(escaped: &str) -> Option<String> {
@@ -437,6 +488,13 @@ fn run(
                         .as_deref()
                         .map_or(AudioSelection::All, AudioSelection::Keep),
                 };
+                if !overwrite {
+                    let needed = shadowless_media::recovery::export_bound(std::fs::metadata(source)?.len());
+                    let available = shadowless_media::recovery::free_space(&root)?;
+                    if available < needed {
+                        return Err(shadowless_media::MediaError::InsufficientSpace { needed, available }.into());
+                    }
+                }
                 let mut last = 0;
                 let mut reported = Instant::now();
                 let request = ExportRequest {

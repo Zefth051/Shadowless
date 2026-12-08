@@ -111,8 +111,8 @@ export component Timeline inherits Rectangle {
         }
         moved => {
             let ms = root.ms-at(self.mouse-x);
-            if (root.drag == 1) { root.start-ms = min(ms, root.end-ms - root.min-span); }
-            else if (root.drag == 2) { root.end-ms = max(ms, root.start-ms + root.min-span); }
+            if (root.drag == 1) { root.start-ms = max(0, min(ms, root.end-ms - root.min-span)); }
+            else if (root.drag == 2) { root.end-ms = min(root.duration-ms, max(ms, root.start-ms + root.min-span)); }
             else if (root.drag == 3) { root.playhead-ms = ms; root.seek(ms); }
         }
     }

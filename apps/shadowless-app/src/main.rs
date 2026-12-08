@@ -241,13 +241,10 @@ fn apply_update(window: &MainWindow, update: Update) {
                 window.set_editor_progress(i32::from(pct));
             }
             EditorUpdate::Insufficient { needed, available } => {
+                // Raced with another writer after the pre-flight: show the real numbers Core refused with.
                 window.set_editor_busy(false);
                 window.set_editor_progress(0);
-                // Core's figure covers the original kept in recovery plus the result; a new file alone needs about the result part.
                 window.set_save_space_text(localize(window, &format!("{} needed, {} free.", human_bytes(needed), human_bytes(available))));
-                let new_needs = needed / 2;
-                window.set_save_new_fits(available >= new_needs);
-                window.set_save_new_space_text(localize(window, &format!("Not even a new file fits: about {} needed, {} free. Free space first.", human_bytes(new_needs), human_bytes(available))));
                 window.set_save_insufficient(true);
                 window.set_save_dialog_open(true);
             }
@@ -262,6 +259,23 @@ fn apply_update(window: &MainWindow, update: Update) {
                 window.set_editor_status(localize(window, &format!("Trim failed: {reason}")));
             }
         },
+        Update::Space(outcome) => {
+            // Conservative capacity check from Core (`space`): source size + 5 % for a new file; Replace also keeps the original.
+            match outcome {
+                Ok(c) => {
+                    window.set_save_insufficient(c.free < c.replace_needed);
+                    window.set_save_new_fits(c.free >= c.new_needed);
+                    window.set_save_space_text(localize(window, &format!("About {} needed to replace and keep the original, {} free.", human_bytes(c.replace_needed), human_bytes(c.free))));
+                    window.set_save_new_space_text(localize(window, &format!("Not even a new file fits: about {} needed, {} free. Free space first.", human_bytes(c.new_needed), human_bytes(c.free))));
+                }
+                Err(_) => {
+                    // Core could not tell: do not block; the export itself still refuses when there is no room.
+                    window.set_save_insufficient(false);
+                    window.set_save_new_fits(true);
+                }
+            }
+            window.set_save_dialog_open(true);
+        }
         Update::Recovery(snapshot) => recovery_ui::apply(window, snapshot),
         Update::RecoveryFailed(reason) => window.set_editor_status(localize(window, &format!("Recovery: {reason}"))),
         Update::Shortcuts(status) => {
@@ -539,6 +553,16 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     let weak = window.as_weak();
     let recovery_actions = shared.clone();
     window.on_recovery_empty(move |text| recovery_send(&weak, &recovery_actions, Command::RecoveryEmpty(text.to_string())));
+    let weak = window.as_weak();
+    let space_actions = shared.clone();
+    window.on_check_space(move |name| {
+        let Some(w) = weak.upgrade() else { return };
+        if !w.get_action_pending() && w.get_connection() == "Connected" {
+            send_command(&w, &space_actions, Command::SpaceCheck(name.to_string()));
+        } else {
+            w.set_save_dialog_open(true);
+        }
+    });
     let weak = window.as_weak();
     let recovery_actions = shared.clone();
     window.on_recovery_refresh(move || recovery_send(&weak, &recovery_actions, Command::RecoveryRefresh));

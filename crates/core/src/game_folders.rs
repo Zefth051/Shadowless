@@ -94,6 +94,12 @@ pub fn file_into_game_folder(clips: &Path, saved: &Path, game: &str) -> io::Resu
         };
         let marker_target = shadowless_media::marker_sidecar_path(Path::new(&filename));
         if has_markers {
+            // Never let a journal sit beside a DIFFERENT existing clip, even briefly: startup recovery would
+            // embed these markers into it. Pick a name where both the clip and its journal are free.
+            let occupied = |n: &Path| clips.join(&folder).join(n).symlink_metadata().is_ok();
+            if occupied(Path::new(&filename)) || occupied(&marker_target) {
+                continue;
+            }
             match target.move_file(sidecar.as_os_str(), marker_target.as_os_str()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

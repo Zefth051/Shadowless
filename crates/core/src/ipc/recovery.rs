@@ -90,6 +90,14 @@ impl Command {
         fields.next().is_none().then_some(command)
     }
 
+    /// The version a restore-over-original would bring back (`None` for copies and other commands).
+    pub(super) fn restore_over_original(&self) -> Option<&str> {
+        match self {
+            Self::Restore(id, None) => Some(id),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_restore(&self) -> bool {
         matches!(self, Self::Restore(..))
     }

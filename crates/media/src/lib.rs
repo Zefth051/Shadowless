@@ -503,7 +503,6 @@ impl MediaService {
         }
 
         let parent = source.parent().expect("resolved clip has a parent");
-        let start_s = request.start.as_secs_f64();
         let end_s = request.end.as_secs_f64();
         let journal = read_markers(&source);
         let rows = if journal.is_empty() {
@@ -511,8 +510,16 @@ impl MediaService {
         } else {
             chapters::journal_chapters(&journal, info.duration.as_secs_f64(), format)?
         };
+        // Stream copy starts at the keyframe before `start` and the output timeline begins there (preroll is not
+        // hidden), so chapters are rebased against that measured origin; re-encoded video starts exactly at `start`.
+        // Skipped (no extra ffmpeg run) when there are no chapters to place.
+        let start_s = if rows.is_empty() || reencode_video {
+            request.start.as_secs_f64()
+        } else {
+            self.copy_origin(&source, format, request.start, cancel).unwrap_or_else(|| request.start.as_secs_f64())
+        };
         let rows: Vec<_> = rows.into_iter()
-            .filter(|row| row.start >= start_s && row.start <= end_s)
+            .filter(|row| row.start >= request.start.as_secs_f64() && row.start <= end_s)
             .map(|row| chapters::Chapter {
                 start: row.start - start_s,
                 end: row.end.min(end_s) - start_s,
@@ -564,12 +571,19 @@ impl MediaService {
             ])
             .arg(format!("{start}us"));
         input_options(&mut command, format);
+        // `-t` on the INPUT limits what is read; as an output option ffmpeg would also drop every chapter that starts
+        // after it, which loses chapters when a stream copy keeps keyframe preroll (output timeline is longer than `-t`).
+        let copy_only = !reencode_video && !reencode_audio;
+        if copy_only {
+            command.arg("-t").arg(format!("{length}us"));
+        }
         command.arg("-i").arg(&source);
         chapters::chapter_input(&mut command, metadata.as_ref());
         chapters::chapter_map(&mut command, metadata.as_ref(), format);
+        if !copy_only {
+            command.arg("-t").arg(format!("{length}us"));
+        }
         command
-            .arg("-t")
-            .arg(format!("{length}us"))
             .arg("-map")
             .arg(format!("0:{}", video.index));
         if full.merge_audio {
@@ -765,6 +779,50 @@ impl MediaService {
         let destination = publish(temporary, &first, "_merged", cancel)?;
         progress(1.0);
         Ok(destination)
+    }
+
+    /// Source time that becomes 0 in a stream-copied trim starting at `start`. ffmpeg starts at the video keyframe
+    /// at or before `start` and shifts the timeline by a container-dependent decode delay, so it is MEASURED: a tiny
+    /// stream-copy of the first 0.3 s gives the output pts of that keyframe, the source gives its pts.
+    /// `None` when anything fails (callers fall back to `start`).
+    fn copy_origin(&self, source: &Path, format: Format, start: Duration, cancel: &CancellationToken) -> Option<f64> {
+        #[derive(Deserialize)]
+        struct Packets { packets: Vec<Packet> }
+        #[derive(Deserialize)]
+        struct Packet { pts_time: Option<String>, flags: Option<String> }
+        let first_pts = |path: &Path, interval: Option<String>, pick_last: bool| -> Option<f64> {
+            let mut command = Command::new(&self.tools.ffprobe);
+            command.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "json"]);
+            match interval {
+                Some(i) => { command.args(["-read_intervals", &i]); }
+                None => { command.args(["-read_intervals", "%+#1"]); }
+            }
+            input_options(&mut command, format);
+            command.arg("-i").arg(path);
+            let output = process::run(command, cancel, Duration::from_secs(15), process::read_probe, || {}).ok()?;
+            let parsed: Packets = serde_json::from_slice(&output).ok()?;
+            let key = pick_last;
+            let mut times = parsed.packets.iter().filter(|p| !key || p.flags.as_deref().is_some_and(|f| f.contains('K')))
+                .filter_map(|p| p.pts_time.as_ref()?.parse::<f64>().ok());
+            if key { times.last() } else { times.next() }
+        };
+        // Last video keyframe within 60 s before `start` (typical GOPs are 1-10 s).
+        let from = (start.as_secs_f64() - 60.0).max(0.0);
+        let keyframe = first_pts(source, Some(format!("{from}%{}", start.as_secs_f64())), true)?;
+        if !keyframe.is_finite() || keyframe > start.as_secs_f64() + 0.001 {
+            return None;
+        }
+        let parent = source.parent()?;
+        let probe_file = tempfile::Builder::new().prefix(".shadowless-origin-").suffix(&format!(".{}", format.output)).tempfile_in(parent).ok()?;
+        let mut command = Command::new(&self.tools.ffmpeg);
+        command.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss"]).arg(format!("{}us", start.as_micros()));
+        input_options(&mut command, format);
+        command.arg("-i").arg(source).args(["-t", "0.3", "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero", "-f", format.output]).arg(probe_file.path());
+        // Bounded by -t 0.3 and a timeout; killed on cancel.
+        process::run(command, cancel, Duration::from_secs(20), process::read_probe, || {}).ok()?;
+        let out_pts = first_pts(probe_file.path(), None, false)?;
+        let origin = keyframe - out_pts;
+        (origin.is_finite() && origin >= 0.0 && origin <= start.as_secs_f64() + 0.001).then_some(origin)
     }
 
     fn probe_clip(
