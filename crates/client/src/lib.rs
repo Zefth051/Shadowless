@@ -274,6 +274,19 @@ impl Client {
         Ok(LibraryPage { total, next, clips })
     }
 
+    /// Move a clip from Core's library to the Trash. `name` is a file name from `library_page`.
+    pub fn delete_clip(&mut self, name: &str) -> io::Result<()> {
+        let mut escaped = String::new();
+        for b in name.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+                escaped.push(b as char);
+            } else {
+                escaped.push_str(&format!("%{b:02X}"));
+            }
+        }
+        expect_ok(self.request(&format!("delete {escaped}"))?)
+    }
+
     /// Read Core-owned settings as `(key, value)` pairs.
     pub fn settings(&mut self) -> io::Result<Vec<(String, String)>> {
         let reply = self.request("settings")?;

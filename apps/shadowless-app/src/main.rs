@@ -138,11 +138,20 @@ fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
 
 fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     let setting_actions = actions.clone();
+    let delete_actions = actions.clone();
     let weak = window.as_weak();
     window.on_action(move |action| {
         if let Some(window) = weak.upgrade() {
             if !window.get_action_pending() && window.get_connection() == "Connected" {
                 send_command(&window, &actions, Command::Action(action));
+            }
+        }
+    });
+    let weak = window.as_weak();
+    window.on_delete_clip(move |name| {
+        if let Some(window) = weak.upgrade() {
+            if !window.get_action_pending() && window.get_connection() == "Connected" {
+                send_command(&window, &delete_actions, Command::Delete(name.to_string()));
             }
         }
     });

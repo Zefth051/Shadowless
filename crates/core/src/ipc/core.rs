@@ -292,6 +292,17 @@ impl Core {
                     None => Err(contracts::BackendError::Unsupported),
                 }
             }
+            other if other.starts_with("delete ") => match &self.clips_dir {
+                // Names arrive percent-escaped like in `library` replies.
+                Some(dir) => crate::library::unescape(&other[7..])
+                    .ok_or_else(|| contracts::BackendError::Transient("bad name".into()))
+                    .and_then(|name| {
+                        crate::library::trash(dir, &name)
+                            .map_err(|e| contracts::BackendError::Transient(e.to_string()))
+                    })
+                    .map(|()| "ok".into()),
+                None => Err(contracts::BackendError::Unsupported),
+            },
             "settings" => Ok(format!("settings {}", self.settings.line())),
             other if other.starts_with("set ") => {
                 let mut f = other[4..].splitn(2, ' ');

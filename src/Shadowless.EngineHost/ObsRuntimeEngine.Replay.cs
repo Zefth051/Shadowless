@@ -4,9 +4,10 @@ namespace Shadowless.EngineHost;
 
 internal sealed partial class ObsRuntimeEngine
 {
-    private sealed class ReplaySession(ObsReplayEngine engine)
+    private sealed class ReplaySession(ObsReplayEngine engine, Config effectiveAudio)
     {
         internal readonly ObsReplayEngine Engine = engine;
+        internal Config EffectiveAudio = effectiveAudio;
         internal AudioDeviceNotifications? Devices;
         internal int DevicesChanged;
         internal string? Fault;
@@ -43,9 +44,13 @@ internal sealed partial class ObsRuntimeEngine
             AppDataPaths.ApplyCapturePaths(settings);
             Localization.CultureName = settings.ObsLocale;
             var engine = new ObsReplayEngine(settings, settings.WindowsGraphicsCaptureReady);
-            var session = new ReplaySession(engine);
+            // Fault callbacks can arrive during start, before the session is published.
+            var session = new ReplaySession(engine, settings);
             engine.Faulted += reason => Interlocked.CompareExchange(ref session.Fault, reason, null);
             engine.Start(); // The linked engine cleans up a partially started graph.
+            session.EffectiveAudio = engine.AudioRoutingFallback is null ? settings : settings.WithMixedAudio();
+            if (engine.SystemAudioDropped)
+                session.EffectiveAudio = session.EffectiveAudio.WithoutSystemAudio();
             session.HealthCheckStarts = Environment.TickCount64 + 8000;
             _session = session;
             _lastSave = null;
@@ -209,7 +214,8 @@ internal sealed partial class ObsRuntimeEngine
             engine.IsGameCapture ? "waiting-for-hook" : "inactive";
         string? fallback = engine.SystemAudioDropped ? "NoFreeSystemTrack" : engine.AudioRoutingFallback?.ToString();
         return new(state, session.Pending is not null, _lastSave, engine.AvailableReplaySeconds,
-            fault, engine.ActiveGameExecutable, engine.ActiveCodec, fallback);
+            fault, engine.ActiveGameExecutable, engine.ActiveCodec, fallback,
+            ReplayAudioPlan.From(session.EffectiveAudio, engine.ActiveGameExecutable));
     }
 
     private EngineError? ReplayStopCore()
@@ -219,16 +225,6 @@ internal sealed partial class ObsRuntimeEngine
         try { session.Devices?.Dispose(); }
         catch (Exception ex) { Log.Write($"Microphone monitor teardown: {ex.Message}"); }
 
-        if (session.Pending is { TimedOut: false } pending)
-            SettleSave(session, pending, stopping: true);
-        if (session.Pending is { } abandoned)
-        {
-            // Dispose settles the libobs-backed task after we stop tracking it.
-            _ = abandoned.Operation.Completion.ContinueWith(task => { _ = task.Exception; },
-                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
-
         try
         {
             // The linked Dispose logs replay finalization errors. Releasing the
@@ -236,12 +232,23 @@ internal sealed partial class ObsRuntimeEngine
             session.Engine.SetReplayBufferEnabled(false);
             return null;
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
         {
             return new("replay-stop-failed", ex.Message);
         }
         finally
         {
+            // Replay output teardown disconnects the saved callback. Observe
+            // any completion that won that race before disposing the graph.
+            if (session.Pending is { TimedOut: false } pending)
+                SettleSave(session, pending, stopping: true);
+            if (session.Pending is { } abandoned)
+            {
+                // Dispose settles the libobs-backed task after we stop tracking it.
+                _ = abandoned.Operation.Completion.ContinueWith(task => { _ = task.Exception; },
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
             try
             {
                 session.Engine.Dispose();

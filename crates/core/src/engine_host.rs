@@ -1,9 +1,47 @@
 mod protocol;
+#[cfg(any(windows, test))]
+mod replay;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
 pub use windows::EngineHostConfig;
+
+#[cfg(windows)]
+pub(crate) fn replay_backend(
+    config: EngineHostConfig,
+    outcomes: contracts::EventSink,
+) -> io::Result<Box<dyn contracts::CaptureBackend>> {
+    let mut settings = config.replay_settings.clone();
+    let object = settings.as_object_mut().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected EngineHost replay settings object",
+        )
+    })?;
+    if !object.contains_key("outputDirectory") {
+        let profile = std::env::var_os("USERPROFILE").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Windows user profile is unavailable",
+            )
+        })?;
+        let directory = std::path::PathBuf::from(profile)
+            .join("Videos")
+            .join("Shadowless");
+        let path = directory.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Replay output path must be Unicode",
+            )
+        })?;
+        object.insert("outputDirectory".into(), path.into());
+    }
+    let organize = config.organize_replays_by_game;
+    let spawner = windows::WindowsSpawner::for_replay(config)?;
+    let backend = replay::ReplayBackend::new(spawner, settings, organize, outcomes)?;
+    Ok(Box::new(backend))
+}
 
 use contracts::{EngineHostState, RecoveryPolicy};
 use std::io;
@@ -26,6 +64,16 @@ trait HostProcess {
     fn identity(&self) -> (u32, &str);
     fn check(&mut self) -> io::Result<()>;
     fn shutdown(&mut self);
+
+    #[cfg(any(windows, test))]
+    fn exchange(&mut self, _request: &serde_json::Value) -> io::Result<serde_json::Value> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(any(windows, test))]
+    fn failure(&self) -> contracts::BackendError {
+        contracts::BackendError::EngineCrashed { code: -1 }
+    }
 
     #[cfg(windows)]
     fn capabilities(&mut self) -> io::Result<serde_json::Value> {

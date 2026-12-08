@@ -1,13 +1,13 @@
 use super::core::{attach_io, request_io, Core, Feed, Inbox, Message};
 use super::overlay_socket_path;
 use crate::win_security::{current_user_sid, owned, verify_private, wide, PrivateAcl};
-use crate::{EngineHostConfig, EngineHostSupervisor};
+use crate::EngineHostConfig;
 use contracts::{AudioPlan, CaptureBackend};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
@@ -45,20 +45,31 @@ pub fn serve_with_audio(
     serve_inner(socket, backend, audio, None)
 }
 
-/// Serve Core IPC while owning the configured EngineHost.
+/// Serve Core IPC using the configured EngineHost as the capture backend.
+/// The legacy backend parameter keeps the current CLI call site compatible.
 pub fn serve_with_engine_host(
     socket: &Path,
-    backend: Box<dyn CaptureBackend>,
+    _backend: Box<dyn CaptureBackend>,
     config: EngineHostConfig,
 ) -> io::Result<u64> {
-    serve_inner(socket, backend, AudioPlan::Mixed, Some(config))
+    // Save outcomes and teardown errors are independently delivered. The
+    // generic supervisor stops accepting capture callbacks during teardown
+    // and interprets any Failed callback as a failing graph.
+    let (outcomes, events) = mpsc::channel();
+    let backend = crate::engine_host::replay_backend(
+        config,
+        Arc::new(move |event| {
+            let _ = outcomes.send(event);
+        }),
+    )?;
+    serve_inner(socket, backend, AudioPlan::Mixed, Some(events))
 }
 
 fn serve_inner(
     socket: &Path,
     backend: Box<dyn CaptureBackend>,
     audio: AudioPlan,
-    engine_host: Option<EngineHostConfig>,
+    outcomes: Option<mpsc::Receiver<contracts::Event>>,
 ) -> io::Result<u64> {
     let control = pipe_name(socket)?;
     let overlay = pipe_name(&overlay_socket_path(socket))?;
@@ -68,11 +79,19 @@ fn serve_inner(
     let overlay_pipe = create_pipe(&overlay, &acl, true)?;
     let stop = Signal::new()?;
     let (core, inbox) = Core::new(backend, audio)?;
-    let _engine_host = engine_host.map(EngineHostSupervisor::start).transpose()?;
-
     thread::scope(|scope| {
         let stop = &stop;
         let spawned = (|| {
+            if let Some(outcomes) = outcomes {
+                let inbox = inbox.clone();
+                thread::Builder::new().spawn_scoped(scope, move || {
+                    for event in outcomes {
+                        if inbox.send(Message::Backend(event)).is_err() {
+                            break;
+                        }
+                    }
+                })?;
+            }
             for (name, pipe, feed) in [
                 (control, control_pipe, Feed::Control),
                 (overlay, overlay_pipe, Feed::Overlay),
@@ -198,7 +217,7 @@ pub(crate) fn connect_to_child(name: &[u16], child_pid: u32) -> io::Result<PipeS
             err
         }
     })?;
-    // EngineHost uses .NET's CurrentUserOnly ACL. Authenticate the launched
+    // EngineHost uses a current-user DACL. Authenticate the launched
     // process using the kernel's server PID before sending any protocol data.
     let mut server_pid = 0;
     // SAFETY: the pipe handle and output pointer are valid for the call.

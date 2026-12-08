@@ -237,3 +237,9 @@ fn validates_gsr_paths_before_creating_store_or_socket_directory() {
         .contains("separate from the socket directory"));
     assert!(!shared_socket.exists());
 }
+
+#[test]
+fn audio_none_requests_no_audio_source() {
+    let options = parse(&["--audio", "none"]).unwrap();
+    assert_eq!(options.audio, AudioPlan::Tracks(Vec::new()));
+}

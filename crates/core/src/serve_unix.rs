@@ -224,9 +224,13 @@ fn validate_clips(path: &Path) -> io::Result<()> {
 
 fn parse_audio(value: &OsStr) -> io::Result<AudioPlan> {
     let bad_plan =
-        || invalid("--audio must be mixed or tracks:<number>=system|mic|app:<identity>,...");
+        || invalid("--audio must be mixed, none or tracks:<number>=system|mic|app:<identity>,...");
     if value == "mixed" {
         return Ok(AudioPlan::Mixed);
+    }
+    if value == "none" {
+        // Video only: no audio source is requested from the recorder.
+        return Ok(AudioPlan::Tracks(Vec::new()));
     }
     let spec = value
         .to_str()
@@ -307,13 +311,13 @@ fn gsr_command(binary: &Path, clips: &Path, replay_seconds: u32, audio: &AudioPl
 #[path = "serve_unix_tests.rs"]
 mod tests;
 
-/// Durable per-user location: `$XDG_CONFIG_HOME/shadowless/settings` or `~/.config/shadowless/settings`.
+/// Durable per-user location: `$XDG_CONFIG_HOME/shadowless-dev/settings` or `~/.config/shadowless-dev/settings` (never the stable app's `Shadowless` directory).
 fn default_settings_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
-    let dir = base.join("shadowless");
+    let dir = base.join("shadowless-dev");
     // Core's other private state uses 0700 directories; do the same here.
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;

@@ -1,17 +1,22 @@
 #![cfg(windows)]
 
 use serde_json::json;
-use shadowless_core_proto::{EngineHostConfig, EngineHostState, EngineHostSupervisor};
+use shadowless_core_proto::{
+    request, serve_with_engine_host, EngineHostConfig, EngineHostState, EngineHostSupervisor,
+    MockBackend,
+};
 use std::env;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_WRITE_DATA, SYNCHRONIZE};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -57,12 +62,150 @@ impl Host {
         })
     }
 
-    fn supervise(&self, max_attempts: u32) -> EngineHostSupervisor {
+    fn config(&self) -> EngineHostConfig {
         let mut config = EngineHostConfig::for_dotnet(&self.dotnet, &self.dll);
         config.pipe_name = Some(self.pipe.clone());
-        config.recovery.max_attempts = max_attempts;
         config.startup_timeout = Duration::from_secs(10);
+        config
+    }
+
+    fn supervise(&self, max_attempts: u32) -> EngineHostSupervisor {
+        let mut config = self.config();
+        config.recovery.max_attempts = max_attempts;
         EngineHostSupervisor::start(config).expect("start EngineHost supervisor")
+    }
+}
+
+#[test]
+fn replay_over_core_ipc_outlives_clients_and_publishes_one_final_path() {
+    let Some(host) = Host::from_env() else {
+        return;
+    };
+    let output = env::temp_dir().join(&host.pipe);
+    let endpoint = PathBuf::from(format!(r"\\.\pipe\{}-core", host.pipe));
+    let mut config = host.config();
+    config.qa_fake_replay = true;
+    config.organize_replays_by_game = true;
+    config.replay_settings = json!({"outputDirectory": output});
+
+    let (exited, exit) = mpsc::channel();
+    let core_pipe = endpoint.clone();
+    thread::spawn(move || {
+        // Keep the mock's output separate to prove Core sends saves to the host.
+        let mock_dir = output.join("unused-mock");
+        let _ = exited.send(serve_with_engine_host(
+            &core_pipe,
+            Box::new(MockBackend::new(mock_dir)),
+            config,
+        ));
+    });
+    let fixture = ReplayCore {
+        endpoint,
+        output: env::temp_dir().join(host.pipe),
+        exit,
+    };
+    assert!(fixture.command("caps").contains("game=true"));
+    assert_eq!(fixture.command("start"), "ok");
+    // Requests use one-shot clients. Capture must still be active after start's
+    // client disappears, and the next subscriber sees the final routed file.
+    let lines = fixture.subscribe();
+    assert_eq!(lines.recv_timeout(READY_TIMEOUT).unwrap(), "ok");
+    assert_eq!(fixture.command("save"), "ok");
+    let deadline = Instant::now() + READY_TIMEOUT;
+    let path = loop {
+        let line = lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if let Some(path) = line.strip_prefix("event clip ") {
+            break PathBuf::from(path);
+        }
+    };
+    assert_eq!(
+        path.parent().unwrap().canonicalize().unwrap(),
+        fixture.output.join("fixture").canonicalize().unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "Synthetic EngineHost replay fixture"
+    );
+    assert!(!fixture.output.join("unused-mock").exists());
+    assert_eq!(fixture.command("stop"), "ok");
+    assert!(fixture.command("save").contains("NotRunning"));
+    assert_eq!(fixture.command("quit"), "bye");
+    fixture.exit.recv_timeout(READY_TIMEOUT).unwrap().unwrap();
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => assert!(
+                !line.starts_with("event clip "),
+                "duplicate completion: {line}"
+            ),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("Core subscription did not close"),
+        }
+    }
+}
+
+struct ReplayCore {
+    endpoint: PathBuf,
+    output: PathBuf,
+    exit: mpsc::Receiver<io::Result<u64>>,
+}
+
+impl ReplayCore {
+    fn command(&self, command: &'static str) -> String {
+        let (reply, result) = mpsc::channel();
+        let endpoint = self.endpoint.clone();
+        thread::spawn(move || {
+            let deadline = Instant::now() + READY_TIMEOUT;
+            let answer = loop {
+                match request(&endpoint, command) {
+                    Err(err)
+                        if err.kind() == io::ErrorKind::NotFound && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    result => break result,
+                }
+            };
+            let _ = reply.send(answer);
+        });
+        result.recv_timeout(READY_TIMEOUT).unwrap().unwrap()
+    }
+
+    fn subscribe(&self) -> mpsc::Receiver<String> {
+        let (events, lines) = mpsc::channel();
+        let endpoint = self.endpoint.clone();
+        thread::spawn(move || {
+            let mut pipe = open_core_pipe(&endpoint).unwrap();
+            writeln!(pipe, "subscribe").unwrap();
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if events.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        lines
+    }
+}
+
+fn open_core_pipe(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE)
+        .share_mode(0)
+        .open(path)
+}
+
+impl Drop for ReplayCore {
+    fn drop(&mut self) {
+        if let Err(mpsc::TryRecvError::Empty) = self.exit.try_recv() {
+            let endpoint = self.endpoint.clone();
+            thread::spawn(move || {
+                let _ = request(&endpoint, "quit");
+            });
+            let _ = self.exit.recv_timeout(READY_TIMEOUT);
+        }
+        let _ = std::fs::remove_dir_all(&self.output);
     }
 }
 
@@ -75,10 +218,19 @@ fn hello_caps_and_graceful_stop() {
     let process = open_process(ready(&supervisor, None));
     let caps = supervisor.capabilities().expect("request EngineHost caps");
     // The fake engine has no native process-audio source, so it never reports processAudio; the OS rules add more fields.
-    for (key, want) in [("replay", json!(true)), ("recording", json!(true)), ("processAudio", json!(false)), ("tracks", json!(6)), ("audioFallback", json!("mixed"))] {
+    for (key, want) in [
+        ("replay", json!(true)),
+        ("recording", json!(true)),
+        ("processAudio", json!(false)),
+        ("tracks", json!(6)),
+        ("audioFallback", json!("mixed")),
+    ] {
         assert_eq!(caps[key], want, "caps.{key} in {caps}");
     }
-    assert!(caps["os"].as_str().is_some_and(|os| os.starts_with("10.")), "caps.os in {caps}");
+    assert!(
+        caps["os"].as_str().is_some_and(|os| os.starts_with("10.")),
+        "caps.os in {caps}"
+    );
     supervisor.stop();
     assert_eq!(exit_code(process.as_raw_handle()), 0);
 }

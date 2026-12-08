@@ -9,8 +9,8 @@ pub const USAGE: &str =
     "Usage: shadowless-app [--core <endpoint>] [--spawn-core <binary>] [--clips-dir <folder>]\n\
     shadowless-app --selftest\n\n\
     Core endpoint precedence: --core, SHADOWLESS_CORE, --spawn-core, platform default.\n\
-    Default endpoint: $XDG_RUNTIME_DIR/shadowless/core.sock (Unix, temp dir fallback)\n\
-    or \\\\.\\pipe\\shadowless (Windows).";
+    Default endpoint: $XDG_RUNTIME_DIR/shadowless-dev/core.sock (Unix, temp dir fallback)\n\
+    or \\\\.\\pipe\\shadowless-dev (Windows).";
 
 #[derive(Default)]
 pub struct Options {
@@ -65,12 +65,12 @@ fn env_path(name: &str) -> Option<PathBuf> {
 fn default_endpoint() -> PathBuf {
     env_path("XDG_RUNTIME_DIR")
         .unwrap_or_else(env::temp_dir)
-        .join("shadowless/core.sock")
+        .join("shadowless-dev/core.sock")
 }
 
 #[cfg(windows)]
 fn default_endpoint() -> PathBuf {
-    PathBuf::from(r"\\.\pipe\shadowless")
+    PathBuf::from(r"\\.\pipe\shadowless-dev")
 }
 
 pub struct Runtime {

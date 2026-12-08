@@ -10,7 +10,12 @@ public static partial class Program
         var protocol = new ProtocolSession(engine);
         long connection = 1;
         string directory = Path.GetTempPath();
-        var settings = new { outputDirectory = directory };
+        var settings = new
+        {
+            outputDirectory = directory,
+            audioRoutingMode = "advanced",
+            processAudioRoutes = new[] { new { executable = "fixture.exe", track = 2 } },
+        };
 
         bool failures = false;
         void Check(string name, bool passed)
@@ -60,6 +65,9 @@ public static partial class Program
         JsonElement status = await Ask(new { cmd = "status", id = 42 });
         JsonElement replay = status.GetProperty("replay");
         JsonElement save = replay.GetProperty("save");
+        Check("Windows 10 effective audio falls back to mixed",
+            replay.GetProperty("audioFallback").GetString() == "UnsupportedWindowsVersion" &&
+            replay.GetProperty("audio").GetProperty("mode").GetString() == "mixed");
         Check("status correlates the request and the pending save",
             Event(status, "status", 42) && status.GetProperty("lastRequestId").GetInt64() == 7 &&
             replay.GetProperty("state").GetString() == "active" && replay.GetProperty("savePending").GetBoolean() &&
@@ -113,6 +121,30 @@ public static partial class Program
             Error(await Ask(new { cmd = "replay-save", id = 13, generation = nextGeneration }), "waiting-for-hook", 13));
         Check("clean final stop", Event(await Ask(new { cmd = "replay-stop", id = 14, generation = nextGeneration }), "replay-stop", 14));
 
+        using var modern = new FakeEngine(new Version(10, 0, 22631), writeFixtureClips: true);
+        protocol = new ProtocolSession(modern);
+        Check("start with all advanced audio tracks assigned", Event(await Ask(new
+        {
+            cmd = "replay-start", id = 1, generation = 0,
+            settings = new
+            {
+                outputDirectory = directory, audioRoutingMode = "advanced",
+                captureMicrophone = true, advancedMicrophoneTrack = 6,
+                processAudioRoutes = Enumerable.Range(1, 5)
+                    .Select(track => new { executable = $"fixture{track}.exe", track }),
+            },
+        }), "replay-start", 1));
+        replay = (await Ask(new { cmd = "status" })).GetProperty("replay");
+        JsonElement[] tracks = replay.GetProperty("audio").GetProperty("tracks").EnumerateArray().ToArray();
+        Check("track exhaustion preserves application and mic assignments",
+            replay.GetProperty("audioFallback").GetString() == "NoFreeSystemTrack" &&
+            tracks.Length == 6 &&
+            Enumerable.Range(1, 5).All(number => tracks.Any(track =>
+                track.GetProperty("role").GetString() == "application" &&
+                track.GetProperty("number").GetInt32() == number &&
+                track.GetProperty("executable").GetString() == $"fixture{number}.exe")) &&
+            tracks.Any(track => track.GetProperty("role").GetString() == "microphone" &&
+                track.GetProperty("number").GetInt32() == 6));
         Console.WriteLine("NOT RUN real OBS replay start/save/stop (requires an interactive Windows GPU fixture)");
         return failures ? 1 : 0;
     }

@@ -3,7 +3,7 @@ use super::{HostProcess, ProcessSpawner, DEFAULT_STABLE_PERIOD};
 use crate::ipc::windows::{connect_to_child, millis_until, pipe_name, PipeStream, PIPE_PREFIX};
 use crate::win_security::{current_user_sid, owned, wide};
 use contracts::RecoveryPolicy;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::{self, BufReader, ErrorKind, Write};
 use std::mem::size_of;
@@ -42,6 +42,12 @@ pub struct EngineHostConfig {
     pub startup_timeout: Duration,
     /// One deadline for shutdown, acknowledgement, and process exit.
     pub shutdown_timeout: Duration,
+    /// Capture settings sent to the host. Omitted keys use the host's defaults.
+    pub replay_settings: Value,
+    /// Organize completed replays into per-game folders using their submission identity.
+    pub organize_replays_by_game: bool,
+    /// Enable the synthetic replay engine for integration tests.
+    pub qa_fake_replay: bool,
 }
 
 impl EngineHostConfig {
@@ -58,6 +64,9 @@ impl EngineHostConfig {
             stable_period: DEFAULT_STABLE_PERIOD,
             startup_timeout: Duration::from_secs(5),
             shutdown_timeout: Duration::from_secs(2),
+            replay_settings: json!({}),
+            organize_replays_by_game: false,
+            qa_fake_replay: false,
         }
     }
 
@@ -80,6 +89,21 @@ pub(super) struct WindowsSpawner {
 impl WindowsSpawner {
     pub(super) fn new(config: EngineHostConfig) -> io::Result<Self> {
         Self::with_args(config, "")
+    }
+
+    pub(super) fn for_replay(mut config: EngineHostConfig) -> io::Result<Self> {
+        let args = if config.qa_fake_replay {
+            " --qa-fake-replay"
+        } else {
+            " --require-obs"
+        };
+        // A capture host has up to 10 s to tear down OBS, followed by the
+        // owner thread join and a bounded pipe write.
+        config.shutdown_timeout = config.shutdown_timeout.max(Duration::from_secs(17));
+        Self::with_args(
+            config,
+            &format!("{args} --client-pid {}", std::process::id()),
+        )
     }
 
     fn with_args(config: EngineHostConfig, args: &str) -> io::Result<Self> {
@@ -203,10 +227,7 @@ impl HostProcess for WindowsHost {
     }
 
     fn capabilities(&mut self) -> io::Result<Value> {
-        let pipe = self.pipe.get_mut();
-        pipe.set_deadline(Instant::now() + self.request_timeout);
-        pipe.write_all(b"{\"cmd\":\"caps\"}\n")?;
-        let mut reply = read_event(&mut self.pipe)?;
+        let mut reply = self.exchange(&json!({"cmd": "caps"}))?;
         if reply["ev"] != "caps" || !reply["caps"].is_object() {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
@@ -214,6 +235,32 @@ impl HostProcess for WindowsHost {
             ));
         }
         Ok(reply["caps"].take())
+    }
+
+    fn exchange(&mut self, request: &Value) -> io::Result<Value> {
+        self.child.ensure_alive()?;
+        let timeout = match request["cmd"].as_str() {
+            Some("replay-start") => Duration::from_secs(36),
+            Some("replay-save" | "replay-stop" | "status") => Duration::from_secs(16),
+            _ => self.request_timeout,
+        };
+        let bytes = request.to_string();
+        if bytes.len() > super::protocol::MAX_LINE_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "EngineHost request exceeds 64 KiB",
+            ));
+        }
+        let pipe = self.pipe.get_mut();
+        pipe.set_deadline(Instant::now() + timeout);
+        writeln!(pipe, "{bytes}")?;
+        read_event(&mut self.pipe)
+    }
+
+    fn failure(&self) -> contracts::BackendError {
+        contracts::BackendError::EngineCrashed {
+            code: self.child.exit_code().ok().flatten().unwrap_or(-1),
+        }
     }
 
     fn shutdown(&mut self) {
@@ -323,18 +370,25 @@ impl JobChild {
     }
 
     fn ensure_alive(&self) -> io::Result<()> {
+        match self.exit_code()? {
+            None => Ok(()),
+            Some(code) => Err(io::Error::new(
+                ErrorKind::BrokenPipe,
+                format!("EngineHost exited ({code})"),
+            )),
+        }
+    }
+
+    fn exit_code(&self) -> io::Result<Option<i32>> {
         if !self.wait(0)? {
-            return Ok(());
+            return Ok(None);
         }
         let mut code = 0;
         // SAFETY: the process handle and the exit code pointer are live.
         if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        Err(io::Error::new(
-            ErrorKind::BrokenPipe,
-            format!("EngineHost exited ({code})"),
-        ))
+        Ok(Some(code as i32))
     }
 }
 

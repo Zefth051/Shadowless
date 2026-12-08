@@ -1,8 +1,10 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace Shadowless.EngineHost;
 
@@ -30,6 +32,8 @@ public static class OsCapabilities
             // Windows 10 (and any OS without per-process loopback): saved routing is kept, capture falls back to mixed audio.
             ["audioFallback"] = availability == "Available" ? "none" : "mixed",
             ["tracks"] = 6,
+            ["separateMic"] = availability == "Available",
+            ["gameCapture"] = true,
             ["replay"] = true,
             ["recording"] = true,
         };
@@ -48,6 +52,10 @@ public static partial class Program
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
     };
 
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint clientProcessId);
+
     public static async Task<int> Main(string[] args)
     {
         if (args is ["--qa-protocol"]) return await RunProtocolQaAsync();
@@ -55,6 +63,9 @@ public static partial class Program
         string pipeName = "shadowless-engine-" + WindowsIdentity.GetCurrent().User!.Value;
         Version os = Environment.OSVersion.Version;
         string? runtimeDirectory = null;
+        bool fakeReplay = false;
+        bool requireObs = false;
+        uint? expectedClientPid = null;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -65,6 +76,17 @@ public static partial class Program
                 // QA uses this override to exercise capability rules for different Windows builds.
                 case "--os-version" when i + 1 < args.Length:
                     os = Version.Parse(args[++i]);
+                    break;
+                case "--qa-fake-replay":
+                    fakeReplay = true;
+                    break;
+                case "--require-obs":
+                    requireObs = true;
+                    break;
+                case "--client-pid":
+                    if (i + 1 == args.Length || !uint.TryParse(args[++i], out uint pid) || pid == 0)
+                        return 2;
+                    expectedClientPid = pid;
                     break;
                 case "--obs-runtime":
                     if (i + 1 == args.Length || string.IsNullOrWhiteSpace(args[i + 1]) ||
@@ -79,6 +101,19 @@ public static partial class Program
         }
         long connections = 0;
         bool shutdown = false;
+        if (fakeReplay && (requireObs || runtimeDirectory is not null))
+        {
+            Console.Error.WriteLine("engine host: the fake replay fixture cannot load OBS");
+            return 2;
+        }
+        bool startSmokeProbe = runtimeDirectory is not null;
+        if (!fakeReplay && runtimeDirectory is null && File.Exists(Path.Combine(AppContext.BaseDirectory, "obs.dll")))
+            runtimeDirectory = AppContext.BaseDirectory;
+        if (requireObs && runtimeDirectory is null)
+        {
+            Console.Error.WriteLine("engine host: obs.dll was not found beside the host");
+            return 5;
+        }
         // One server instance for the whole process lifetime (maxNumberOfServerInstances: 1 => a second host on the same name fails to start).
         // DACL = current user only. The pipe name stays reserved across client disconnects.
         NamedPipeServerStream server;
@@ -99,10 +134,7 @@ public static partial class Program
         }
         await using (server)
         {
-            bool startSmokeProbe = runtimeDirectory is not null;
-            if (runtimeDirectory is null && File.Exists(Path.Combine(AppContext.BaseDirectory, "obs.dll")))
-                runtimeDirectory = AppContext.BaseDirectory;
-            IEngine engine = runtimeDirectory is null ? new FakeEngine(os) : new ObsRuntimeEngine(os, runtimeDirectory);
+            IEngine engine = runtimeDirectory is null ? new FakeEngine(os, fakeReplay) : new ObsRuntimeEngine(os, runtimeDirectory);
             var protocol = new ProtocolSession(engine);
             using CancellationTokenSource stopping = new CancellationTokenSource();
 
@@ -123,6 +155,12 @@ public static partial class Program
                     while (!shutdown)
                     {
                         await server.WaitForConnectionAsync(stopping.Token);
+                        if (expectedClientPid is uint expected &&
+                            (!GetNamedPipeClientProcessId(server.SafePipeHandle, out uint peer) || peer != expected))
+                        {
+                            server.Disconnect();
+                            continue;
+                        }
                         connections++;
                         shutdown = await ServeClientAsync(server, protocol, connections, stopping.Token);
                         if (!shutdown)

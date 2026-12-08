@@ -1,0 +1,441 @@
+use super::*;
+use contracts::{RecoveryPolicy, State, Supervisor};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Pipe {
+    launches: u32,
+    requests: Vec<(u32, Value)>,
+    dropped: Vec<u32>,
+    broken: bool,
+    lose_save_reply: bool,
+    wrong_generation: bool,
+    save_result: Option<Value>,
+    fail_stop: bool,
+}
+
+struct FakeSpawner(Arc<Mutex<Pipe>>);
+
+struct FakeChild {
+    pipe: Arc<Mutex<Pipe>>,
+    pid: u32,
+    generation: i64,
+    last_mutation: i64,
+    active: bool,
+    save: Option<i64>,
+}
+
+impl ProcessSpawner for FakeSpawner {
+    type Process = FakeChild;
+
+    fn spawn(&mut self) -> io::Result<FakeChild> {
+        let mut pipe = self.0.lock().unwrap();
+        pipe.launches += 1;
+        pipe.broken = false;
+        pipe.save_result = None;
+        Ok(FakeChild {
+            pipe: self.0.clone(),
+            pid: pipe.launches,
+            generation: 0,
+            last_mutation: 0,
+            active: false,
+            save: None,
+        })
+    }
+}
+
+impl HostProcess for FakeChild {
+    fn identity(&self) -> (u32, &str) {
+        (self.pid, "fake")
+    }
+
+    fn check(&mut self) -> io::Result<()> {
+        if self.pipe.lock().unwrap().broken {
+            Err(io::ErrorKind::BrokenPipe.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn exchange(&mut self, request: &Value) -> io::Result<Value> {
+        self.check()?;
+        let mut pipe = self.pipe.lock().unwrap();
+        pipe.requests.push((self.pid, request.clone()));
+        let cmd = request["cmd"].as_str().unwrap();
+        if cmd == "caps" {
+            return Ok(json!({"ev": "caps", "caps": {
+                "processAudio": true, "tracks": 6, "gameCapture": true,
+                "separateMic": true, "replay": true, "recording": true
+            }}));
+        }
+
+        let id = request["id"].as_i64().unwrap();
+        if cmd == "status" {
+            let save = self.save.map(|id| {
+                let mut save = pipe
+                    .save_result
+                    .clone()
+                    .unwrap_or_else(|| json!({"state": "pending"}));
+                save["id"] = json!(id);
+                save
+            });
+            return Ok(json!({
+                "ev": cmd, "id": id, "pid": self.pid, "generation": self.generation,
+                "lastRequestId": self.last_mutation, "replay": {
+                    "state": if self.active { "active" } else { "stopped" },
+                    "save": save, "audioFallback": "NoFreeSystemTrack",
+                    "audio": {"mode": "tracks", "tracks": [
+                        {"number": 1, "role": "application", "executable": "first.exe"},
+                        {"number": 6, "role": "microphone"}
+                    ]}
+                }
+            }));
+        }
+
+        assert_eq!(request["generation"], self.generation);
+        assert!(id > self.last_mutation);
+        self.last_mutation = id;
+        match cmd {
+            "replay-start" => {
+                assert!(!self.active);
+                self.generation += 1;
+                self.active = true;
+            }
+            "replay-save" => {
+                assert!(self.active);
+                self.save = Some(id);
+                pipe.save_result = None;
+                if pipe.lose_save_reply {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+            }
+            "replay-stop" => {
+                self.active = false;
+                if pipe.save_result.is_none() {
+                    pipe.save_result =
+                        Some(json!({"state": "failed", "error": {"code": "replay-stopped"}}));
+                }
+                if pipe.fail_stop {
+                    return Ok(
+                        json!({"ev": "error", "id": id, "generation": self.generation, "code": "replay-stop-failed"}),
+                    );
+                }
+            }
+            _ => panic!("Unexpected command {cmd}"),
+        }
+        Ok(
+            json!({"ev": cmd, "id": id, "generation": self.generation + i64::from(pipe.wrong_generation)}),
+        )
+    }
+
+    fn shutdown(&mut self) {}
+}
+
+impl Drop for FakeChild {
+    fn drop(&mut self) {
+        self.pipe.lock().unwrap().dropped.push(self.pid);
+    }
+}
+
+struct Fixture {
+    dir: PathBuf,
+    wire: Arc<Mutex<Pipe>>,
+    backend: ReplayBackend,
+    events: Receiver<Event>,
+}
+
+impl Fixture {
+    fn new(organize: bool) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "shadowless-replay-{}-{id}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let wire = Arc::new(Mutex::new(Pipe::default()));
+        let (outcomes, events) = mpsc::channel();
+        let backend = ReplayBackend::new(
+            FakeSpawner(wire.clone()),
+            json!({"outputDirectory": dir}),
+            organize,
+            Arc::new(move |event| {
+                let _ = outcomes.send(event);
+            }),
+        )
+        .unwrap();
+        Self {
+            dir,
+            wire,
+            backend,
+            events,
+        }
+    }
+
+    fn complete(&self) -> PathBuf {
+        std::fs::create_dir_all(&self.dir).unwrap();
+        let path = self.dir.join("capture.mp4");
+        std::fs::write(&path, b"fixture").unwrap();
+        self.wire.lock().unwrap().save_result = Some(json!({
+            "state": "completed", "gameExecutable": "C:\\Games\\Game.exe", "path": path
+        }));
+        path
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.backend.stop();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn event_matching(events: &Receiver<Event>, matches: impl Fn(&Event) -> bool) -> Event {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if matches(&event) {
+            return event;
+        }
+    }
+}
+
+#[test]
+fn acceptance_and_completion_are_distinct_and_route_once() {
+    let mut fixture = Fixture::new(true);
+    let caps = fixture.backend.capabilities();
+    assert!(caps.game_capture && caps.per_app_audio && caps.separate_mic && caps.replay_in_ram);
+    assert_eq!(caps.dynamic_audio_tracks, Some(6));
+    assert!(!caps.simultaneous_record_and_replay);
+
+    fixture
+        .backend
+        .start(CaptureMode::Replay, &AudioPlan::Mixed)
+        .unwrap();
+    fixture.backend.save_clip().unwrap();
+    assert_eq!(
+        fixture.backend.save_clip(),
+        Err(BackendError::Transient("save-pending".into()))
+    );
+    event_matching(&fixture.events, |event| {
+        matches!(
+            event,
+            Event::AudioDegraded {
+                reason: AudioDegradation::TrackLimit { max: 6 }
+            }
+        )
+    });
+    // Keep the existing capture intact and publish the collision-free path once.
+    let game = fixture.dir.join("Game");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("capture.mp4"), b"existing").unwrap();
+    let source = fixture.complete();
+    let final_path = game.join("capture_2.mp4");
+    let finished = event_matching(&fixture.events, |event| {
+        matches!(event, Event::ClipSaved { .. })
+    });
+    assert!(matches!(finished, Event::ClipSaved { path, .. } if path == final_path));
+    assert!(!source.exists());
+    assert_eq!(std::fs::read(&final_path).unwrap(), b"fixture");
+    assert_eq!(
+        std::fs::read(game.join("capture.mp4")).unwrap(),
+        b"existing"
+    );
+    fixture.backend.stop();
+    assert!(!fixture
+        .events
+        .try_iter()
+        .any(|event| matches!(event, Event::ClipSaved { .. })));
+    let wire = fixture.wire.lock().unwrap();
+    let mutations: Vec<_> = wire
+        .requests
+        .iter()
+        .filter(|(_, request)| request["cmd"].as_str().unwrap().starts_with("replay-"))
+        .map(|(_, request)| request["cmd"].as_str().unwrap())
+        .collect();
+    assert_eq!(mutations, ["replay-start", "replay-save", "replay-stop"]);
+    assert_eq!(wire.dropped, [1]);
+}
+
+#[test]
+fn stop_reports_finalization_errors_and_preserves_a_completed_clip() {
+    let mut fixture = Fixture::new(true);
+    fixture
+        .backend
+        .start(CaptureMode::Replay, &AudioPlan::Mixed)
+        .unwrap();
+    fixture.backend.save_clip().unwrap();
+    // Routing is best effort. A file occupying the destination directory
+    // must leave us with the original usable path.
+    std::fs::create_dir_all(&fixture.dir).unwrap();
+    std::fs::write(fixture.dir.join("Game"), b"obstruction").unwrap();
+    fixture.wire.lock().unwrap().fail_stop = true;
+    let source = fixture.complete();
+    fixture.backend.stop();
+    let mut clips = Vec::new();
+    let mut failed = false;
+    for event in fixture.events.try_iter() {
+        match event {
+            Event::ClipSaved { path, .. } => clips.push(path),
+            Event::Failed(BackendError::Transient(reason)) => {
+                failed |= reason == "replay-stop-failed"
+            }
+            _ => {}
+        }
+    }
+    assert!(failed);
+    assert_eq!(clips, [source]);
+}
+
+#[test]
+fn malformed_mutation_reply_and_save_timeout_are_fenced() {
+    let mut fixture = Fixture::new(false);
+    fixture
+        .backend
+        .start(CaptureMode::Replay, &AudioPlan::Mixed)
+        .unwrap();
+    fixture.backend.save_clip().unwrap();
+    fixture.wire.lock().unwrap().save_result =
+        Some(json!({"state": "unknown-result", "error": {"code": "save-timeout"}}));
+    event_matching(&fixture.events, |event| {
+        matches!(event, Event::Failed(BackendError::UnknownResult { .. }))
+    });
+    assert!(fixture.backend.save_clip().is_err());
+    fixture.backend.stop();
+    fixture.wire.lock().unwrap().wrong_generation = true;
+    assert!(matches!(
+        fixture
+            .backend
+            .start(CaptureMode::Replay, &AudioPlan::Mixed),
+        Err(BackendError::UnknownResult { .. })
+    ));
+    assert_eq!(fixture.wire.lock().unwrap().dropped, [1, 2]);
+}
+
+#[test]
+fn effective_audio_keeps_app_and_microphone_when_only_system_is_dropped() {
+    let replay = json!({
+        "audioFallback": "NoFreeSystemTrack",
+        "audio": {"mode": "tracks", "tracks": [
+            {"number": 2, "role": "application", "executable": "game.exe"},
+            {"number": 6, "role": "microphone"}
+        ]}
+    });
+    let (plan, reason) = effective_audio(&replay).unwrap();
+    let AudioPlan::Tracks(tracks) = plan else {
+        panic!("expected tracks")
+    };
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(
+        tracks[0].role,
+        TrackRole::Application(AppIdentity("game.exe".into()))
+    );
+    assert_eq!(tracks[0].number.get(), 2);
+    assert_eq!(tracks[1].role, TrackRole::Microphone);
+    assert_eq!(tracks[1].number.get(), 6);
+    assert_eq!(reason, Some(AudioDegradation::TrackLimit { max: 6 }));
+    assert_eq!(
+        effective_audio(
+            &json!({"audio": {"mode": "mixed"}, "audioFallback": "UnsupportedWindowsVersion"})
+        )
+        .unwrap(),
+        (AudioPlan::Mixed, Some(AudioDegradation::PerAppUnavailable))
+    );
+}
+
+#[test]
+fn loss_before_reply_or_after_acceptance_recovers_without_resubmitting() {
+    for lost_reply in [true, false] {
+        let wire = Arc::new(Mutex::new(Pipe {
+            lose_save_reply: lost_reply,
+            ..Pipe::default()
+        }));
+        let (outcomes, raw_events) = mpsc::channel();
+        let settings = json!({
+            "outputDirectory": std::env::temp_dir(),
+            "captureSystemAudio": true, "audioRoutingMode": "advanced"
+        });
+        let backend = ReplayBackend::new(
+            FakeSpawner(wire.clone()),
+            settings.clone(),
+            false,
+            Arc::new(move |event| {
+                let _ = outcomes.send(event);
+            }),
+        )
+        .unwrap();
+        let supervisor = Supervisor::new(
+            backend,
+            RecoveryPolicy {
+                max_attempts: 1,
+                initial_delay: Duration::from_millis(10),
+                max_delay: Duration::from_millis(10),
+            },
+        );
+        let events = supervisor.subscribe();
+        supervisor
+            .start(CaptureMode::Replay, AudioPlan::Mixed)
+            .unwrap();
+        event_matching(&events, |event| {
+            *event == Event::StateChanged(State::Replaying)
+        });
+        if lost_reply {
+            assert!(matches!(
+                supervisor.save_clip(),
+                Err(BackendError::UnknownResult { .. })
+            ));
+        } else {
+            supervisor.save_clip().unwrap();
+            wire.lock().unwrap().broken = true;
+            event_matching(&raw_events, |event| {
+                matches!(event, Event::Failed(BackendError::UnknownResult { .. }))
+            });
+        }
+
+        event_matching(&events, |event| {
+            *event == Event::StateChanged(State::Recovering)
+        });
+        event_matching(&events, |event| {
+            *event == Event::StateChanged(State::Replaying)
+        });
+        {
+            let mut wire = wire.lock().unwrap();
+            assert_eq!(wire.dropped, [1]);
+            assert_eq!(wire.launches, 2);
+            let starts: Vec<_> = wire
+                .requests
+                .iter()
+                .filter(|(_, request)| request["cmd"] == "replay-start")
+                .collect();
+            assert_eq!(starts.len(), 2);
+            assert!(starts
+                .iter()
+                .all(|(_, request)| request["settings"] == settings));
+            let saves: Vec<_> = wire
+                .requests
+                .iter()
+                .filter(|(_, request)| request["cmd"] == "replay-save")
+                .collect();
+            assert_eq!(saves.len(), 1);
+            assert_eq!(saves[0].0, 1);
+            wire.broken = true;
+        }
+        event_matching(&events, |event| {
+            *event == Event::StateChanged(State::Failed)
+        });
+        drop(supervisor);
+        assert_eq!(wire.lock().unwrap().dropped, [1, 2]);
+        assert!(!raw_events
+            .try_iter()
+            .any(|event| matches!(event, Event::ClipSaved { .. })));
+    }
+}

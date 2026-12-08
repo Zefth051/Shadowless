@@ -26,7 +26,7 @@ string pipe = "shadowless-qa-" + Guid.NewGuid().ToString("N");
 int failures = 0;
 void Check(string name, bool ok, string detail = "") { Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {name} {detail}"); if (!ok) failures++; }
 
-Process Start(string name, string? obsRuntime = null)
+Process Start(string name, string? obsRuntime = null, bool replayFixture = false)
 {
     ProcessStartInfo startInfo = new ProcessStartInfo("dotnet")
     {
@@ -37,6 +37,14 @@ Process Start(string name, string? obsRuntime = null)
     startInfo.ArgumentList.Add(host);
     startInfo.ArgumentList.Add("--pipe");
     startInfo.ArgumentList.Add(name);
+    if (replayFixture)
+    {
+        startInfo.ArgumentList.Add("--qa-fake-replay");
+        startInfo.ArgumentList.Add("--os-version");
+        startInfo.ArgumentList.Add("10.0.22631");
+        startInfo.ArgumentList.Add("--client-pid");
+        startInfo.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
     if (obsRuntime is not null)
     {
         startInfo.ArgumentList.Add("--obs-runtime");
@@ -135,6 +143,7 @@ foreach (var (ver, wgc, avail) in new[] { ("10.0.17763", false, "UnsupportedWind
     Check("clean shutdown", (await Ask(c3, r3, "{\"cmd\":\"shutdown\"}")).GetProperty("ev").GetString() == "bye" && child.WaitForExit(15000) && child.ExitCode == 0, $"exit {(child.HasExited ? child.ExitCode : -1)}");
 }
 catch (Exception ex) { Check("no unexpected exception", false, ex.GetType().Name + ": " + ex.Message); if (!child.HasExited) child.Kill(); }
+await CheckReplay();
 watchdog.Dispose();
 
 if (!Directory.Exists(runtimeDirectory))
@@ -150,6 +159,106 @@ else
 
 Console.WriteLine(failures == 0 ? "ENGINE HOST QA OK" : $"ENGINE HOST QA FAILED ({failures})");
 return failures == 0 ? 0 : 1;
+
+async Task CheckReplay()
+{
+    string name = pipe + "-replay";
+    string output = Path.Combine(Path.GetTempPath(), name);
+    using Process engine = Start(name, replayFixture: true);
+    try
+    {
+        var (first, firstReader) = await Connect(name);
+        using (first)
+        using (firstReader)
+        {
+            string settings = JsonSerializer.Serialize(new
+            {
+                cmd = "replay-start", id = 1, generation = 0,
+                settings = new
+                {
+                    outputDirectory = output,
+                    audioRoutingMode = "advanced",
+                    captureSystemAudio = true,
+                    captureMicrophone = true,
+                    advancedMicrophoneTrack = 6,
+                    processAudioRoutes = Enumerable.Range(1, 5)
+                        .Select(track => new { executable = $"app{track}.exe", track }),
+                },
+            });
+            JsonElement start = await Ask(first, firstReader, settings);
+            Check("fake replay start correlation", IsReply(start, "replay-start", 1, 1));
+            JsonElement status = await Ask(first, firstReader, """{"cmd":"status","id":2}""");
+            Check("active replay status", IsReply(status, "status", 2, 1)
+                && status.GetProperty("replay").GetProperty("state").GetString() == "active");
+            JsonElement replay = status.GetProperty("replay");
+            JsonElement audio = replay.GetProperty("audio");
+            JsonElement[] tracks = audio.GetProperty("tracks").EnumerateArray().ToArray();
+            Check("track exhaustion drops only System",
+                replay.GetProperty("audioFallback").GetString() == "NoFreeSystemTrack" &&
+                audio.GetProperty("mode").GetString() == "tracks" && tracks.Length == 6 &&
+                tracks.Count(track => track.GetProperty("role").GetString() == "application") == 5 &&
+                tracks.Any(track => track.GetProperty("role").GetString() == "microphone" && track.GetProperty("number").GetInt32() == 6));
+
+            JsonElement accepted = await Ask(first, firstReader, """{"cmd":"replay-save","id":3,"generation":1}""");
+            Check("fake replay save acceptance", IsReply(accepted, "replay-save", 3, 1));
+            JsonElement busy = await Ask(first, firstReader, """{"cmd":"replay-save","id":4,"generation":1}""");
+            Check("pending replay save is fenced", IsReply(busy, "error", 4, 1) && busy.GetProperty("code").GetString() == "save-pending");
+            JsonElement pending = (await Ask(first, firstReader, """{"cmd":"status","id":5}""")).GetProperty("replay").GetProperty("save");
+            Check("pending record has identity and no path",
+                pending.GetProperty("state").GetString() == "pending" &&
+                pending.GetProperty("gameExecutable").GetString() == "fixture.exe" &&
+                pending.GetProperty("path").ValueKind == JsonValueKind.Null);
+        }
+
+        var (second, secondReader) = await Connect(name);
+        using (second)
+        using (secondReader)
+        {
+            JsonElement status = default;
+            JsonElement save = default;
+            for (int id = 6; id <= 10; id++)
+            {
+                status = await Ask(second, secondReader, JsonSerializer.Serialize(new { cmd = "status", id }));
+                save = status.GetProperty("replay").GetProperty("save");
+                if (save.GetProperty("state").GetString() == "completed") break;
+            }
+            Check("completed replay survives disconnect",
+                status.GetProperty("connection").GetInt64() == 2 &&
+                status.GetProperty("replay").GetProperty("state").GetString() == "active" &&
+                save.GetProperty("id").GetInt64() == 3 &&
+                save.GetProperty("state").GetString() == "completed" &&
+                File.Exists(save.GetProperty("path").GetString()));
+            JsonElement stale = await Ask(second, secondReader, """{"cmd":"replay-stop","id":11,"generation":0}""");
+            Check("stale generation cannot stop replay", IsReply(stale, "error", 11, 1)
+                && stale.GetProperty("code").GetString() == "stale-generation");
+            Check("correlated stop", IsReply(await Ask(second, secondReader, """{"cmd":"replay-stop","id":12,"generation":1}"""), "replay-stop", 12, 1));
+            JsonElement stopped = await Ask(second, secondReader, """{"cmd":"status","id":13}""");
+            Check("stopped status", IsReply(stopped, "status", 13, 1)
+                && stopped.GetProperty("replay").GetProperty("state").GetString() == "stopped");
+            await Ask(second, secondReader, """{"cmd":"shutdown"}""");
+        }
+        Check("fake replay host exits cleanly", engine.WaitForExit(15000) && engine.ExitCode == 0);
+    }
+    catch (Exception ex)
+    {
+        Check("fake replay lifecycle completed", false, ex.GetType().Name + ": " + ex.Message);
+    }
+    finally
+    {
+        if (!engine.HasExited)
+        {
+            engine.Kill(entireProcessTree: true);
+            engine.WaitForExit(5000);
+        }
+        if (Directory.Exists(output))
+            Directory.Delete(output, recursive: true);
+    }
+}
+
+static bool IsReply(JsonElement reply, string ev, long id, long generation) =>
+    reply.GetProperty("ev").GetString() == ev &&
+    reply.GetProperty("id").GetInt64() == id &&
+    reply.GetProperty("generation").GetInt64() == generation;
 
 async Task CheckObsLifecycle(string directory)
 {

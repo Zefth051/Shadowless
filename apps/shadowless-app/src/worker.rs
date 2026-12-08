@@ -26,6 +26,7 @@ pub enum Update {
 pub enum Command {
     Action(Action),
     Setting(String, String),
+    Delete(String),
 }
 
 type Publish = dyn Fn(Update) -> bool;
@@ -219,6 +220,13 @@ impl Session {
                         }
                         Command::Action(Action::Stop) => ("stop capture", self.commands.stop()),
                         Command::Action(Action::SaveClip) => ("save clip", self.commands.save()),
+                        Command::Delete(name) => {
+                            let result = self.commands.delete_clip(&name);
+                            if result.is_ok() && !self.publish_library(clips_dir, publish)? {
+                                return Ok(());
+                            }
+                            ("move the clip to the Trash", result)
+                        }
                         Command::Setting(key, value) => {
                             let result = self.commands.set_setting(&key, &value);
                             if result.is_ok() {
