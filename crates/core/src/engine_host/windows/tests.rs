@@ -42,7 +42,9 @@ fn spawner(config: EngineHostConfig, mode: &str) -> WindowsSpawner {
 
 fn run(config: EngineHostConfig, mode: &str) -> EngineHostSupervisor {
     let policy = config.recovery;
-    EngineHostSupervisor::start_with(spawner(config, mode), policy).unwrap()
+    let stable_period = config.stable_period;
+    EngineHostSupervisor::start_with(spawner(config, mode), policy, stable_period, Instant::now)
+        .unwrap()
 }
 
 fn ready(supervisor: &EngineHostSupervisor, previous: u32) -> u32 {

@@ -1,8 +1,9 @@
 use super::protocol::{hello_engine, read_event, VERSION};
-use super::{HostProcess, ProcessSpawner};
+use super::{HostProcess, ProcessSpawner, DEFAULT_STABLE_PERIOD};
 use crate::ipc::windows::{connect_to_child, millis_until, pipe_name, PipeStream, PIPE_PREFIX};
 use crate::win_security::{current_user_sid, owned, wide};
 use contracts::RecoveryPolicy;
+use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{self, BufReader, ErrorKind, Write};
 use std::mem::size_of;
@@ -28,12 +29,16 @@ const KILL_WAIT_MS: u32 = 1000;
 
 #[derive(Debug, Clone)]
 pub struct EngineHostConfig {
-    /// Path to the EngineHost executable, relative to Core's working directory or absolute.
+    /// Path to the EngineHost executable or the dotnet launcher.
     pub executable: PathBuf,
+    assembly: Option<PathBuf>,
     /// Bare local pipe name. Defaults to shadowless-engine-<user SID>.
     pub pipe_name: Option<String>,
+    /// Relaunch budget and backoff until the host reaches the stable period.
     pub recovery: RecoveryPolicy,
-    /// One deadline for connecting and exchanging hello.
+    /// Continuous Ready time required to reset the retry count and delay.
+    pub stable_period: Duration,
+    /// Deadline for connecting and exchanging hello, also used for capability requests.
     pub startup_timeout: Duration,
     /// One deadline for shutdown, acknowledgement, and process exit.
     pub shutdown_timeout: Duration,
@@ -43,15 +48,24 @@ impl EngineHostConfig {
     pub fn new(executable: impl Into<PathBuf>) -> Self {
         Self {
             executable: executable.into(),
+            assembly: None,
             pipe_name: None,
             recovery: RecoveryPolicy {
                 max_attempts: 3,
                 initial_delay: Duration::from_millis(250),
                 max_delay: Duration::from_secs(2),
             },
+            stable_period: DEFAULT_STABLE_PERIOD,
             startup_timeout: Duration::from_secs(5),
             shutdown_timeout: Duration::from_secs(2),
         }
+    }
+
+    /// Launches a framework-dependent EngineHost DLL using the given dotnet executable.
+    pub fn for_dotnet(dotnet: impl Into<PathBuf>, assembly: impl Into<PathBuf>) -> Self {
+        let mut config = Self::new(dotnet);
+        config.assembly = Some(assembly.into());
+        config
     }
 }
 
@@ -93,7 +107,21 @@ impl WindowsSpawner {
         // Pipe path validation excludes slashes, backslashes and embedded NULs.
         let mut command_line = OsString::from("\"");
         command_line.push(&executable);
-        command_line.push(format!("\"{args} --pipe \"{name}\""));
+        command_line.push("\"");
+        if let Some(assembly) = config.assembly {
+            let assembly = path::absolute(assembly)?;
+            let bytes = assembly.as_os_str().as_encoded_bytes();
+            if bytes.contains(&b'"') || bytes.ends_with(b"\\") {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "Invalid EngineHost assembly path",
+                ));
+            }
+            command_line.push(" \"");
+            command_line.push(assembly);
+            command_line.push("\"");
+        }
+        command_line.push(format!("{args} --pipe \"{name}\""));
         Ok(Self {
             application: wide(executable.as_os_str())?,
             command_line: wide(&command_line)?,
@@ -140,6 +168,7 @@ impl ProcessSpawner for WindowsSpawner {
             pipe,
             child,
             engine,
+            request_timeout: self.startup_timeout,
             shutdown_timeout: self.shutdown_timeout,
         })
     }
@@ -149,6 +178,7 @@ pub(super) struct WindowsHost {
     pipe: BufReader<PipeStream>,
     child: JobChild,
     engine: String,
+    request_timeout: Duration,
     shutdown_timeout: Duration,
 }
 
@@ -170,6 +200,20 @@ impl HostProcess for WindowsHost {
             ));
         }
         Ok(())
+    }
+
+    fn capabilities(&mut self) -> io::Result<Value> {
+        let pipe = self.pipe.get_mut();
+        pipe.set_deadline(Instant::now() + self.request_timeout);
+        pipe.write_all(b"{\"cmd\":\"caps\"}\n")?;
+        let mut reply = read_event(&mut self.pipe)?;
+        if reply["ev"] != "caps" || !reply["caps"].is_object() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "Expected EngineHost caps reply",
+            ));
+        }
+        Ok(reply["caps"].take())
     }
 
     fn shutdown(&mut self) {

@@ -7,12 +7,13 @@ pub use windows::EngineHostConfig;
 
 use contracts::{EngineHostState, RecoveryPolicy};
 use std::io;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const DEFAULT_STABLE_PERIOD: Duration = Duration::from_secs(60);
 
 trait ProcessSpawner: Send + 'static {
     type Process: HostProcess;
@@ -25,12 +26,23 @@ trait HostProcess {
     fn identity(&self) -> (u32, &str);
     fn check(&mut self) -> io::Result<()>;
     fn shutdown(&mut self);
+
+    #[cfg(windows)]
+    fn capabilities(&mut self) -> io::Result<serde_json::Value> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+enum Command {
+    Stop,
+    #[cfg(windows)]
+    Capabilities(Sender<io::Result<serde_json::Value>>),
 }
 
 /// Owns a host session and its restart budget. Dropping it stops supervision and the host.
 pub struct EngineHostSupervisor {
     state: Arc<Mutex<EngineHostState>>,
-    stop: Sender<()>,
+    commands: Sender<Command>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -39,25 +51,49 @@ impl EngineHostSupervisor {
     /// Starts supervision in the background. Launch and handshake failures appear in `state()`.
     pub fn start(config: EngineHostConfig) -> io::Result<Self> {
         let recovery = config.recovery;
-        Self::start_with(windows::WindowsSpawner::new(config)?, recovery)
+        let stable_period = config.stable_period;
+        Self::start_with(
+            windows::WindowsSpawner::new(config)?,
+            recovery,
+            stable_period,
+            Instant::now,
+        )
     }
 
-    fn start_with(spawner: impl ProcessSpawner, recovery: RecoveryPolicy) -> io::Result<Self> {
-        let (stop, stopped) = mpsc::channel();
+    fn start_with(
+        spawner: impl ProcessSpawner,
+        recovery: RecoveryPolicy,
+        stable_period: Duration,
+        now: impl Fn() -> Instant + Send + 'static,
+    ) -> io::Result<Self> {
+        let (commands, inbox) = mpsc::channel();
         let state = Arc::new(Mutex::new(EngineHostState::Starting));
         let worker = thread::Builder::new().name("engine-host".into()).spawn({
             let state = state.clone();
-            move || supervise(spawner, recovery, stopped, &state)
+            move || supervise(spawner, recovery, stable_period, now, inbox, &state)
         })?;
         Ok(Self {
             state,
-            stop,
+            commands,
             worker: Some(worker),
         })
     }
 
     pub fn state(&self) -> EngineHostState {
         self.state.lock().unwrap().clone()
+    }
+
+    #[cfg(windows)]
+    /// Queries the connected host over its existing pipe session.
+    pub fn capabilities(&self) -> io::Result<serde_json::Value> {
+        if !matches!(self.state(), EngineHostState::Ready { .. }) {
+            return Err(host_unavailable());
+        }
+        let (reply, result) = mpsc::channel();
+        self.commands
+            .send(Command::Capabilities(reply))
+            .map_err(|_| host_unavailable())?;
+        result.recv().map_err(|_| host_unavailable())?
     }
 
     /// Waits for any in-progress startup and gives an active host a bounded graceful shutdown.
@@ -68,7 +104,7 @@ impl EngineHostSupervisor {
 
 impl Drop for EngineHostSupervisor {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        let _ = self.commands.send(Command::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -78,48 +114,85 @@ impl Drop for EngineHostSupervisor {
 fn supervise(
     mut spawner: impl ProcessSpawner,
     recovery: RecoveryPolicy,
-    stopped: Receiver<()>,
+    stable_period: Duration,
+    now: impl Fn() -> Instant,
+    inbox: Receiver<Command>,
     state: &Mutex<EngineHostState>,
 ) {
-    let mut delay = recovery.initial_delay.min(recovery.max_delay);
-    for launch in 0..=recovery.max_attempts {
-        if stopped.try_recv() != Err(TryRecvError::Empty) {
-            return;
-        }
-        let failure = match spawner.spawn() {
-            Err(err) => err,
+    let initial_delay = recovery.initial_delay.min(recovery.max_delay);
+    let mut delay = initial_delay;
+    let mut attempts = 0;
+    let mut wait = Duration::ZERO;
+    while wait_to_launch(&inbox, wait) {
+        let reason = match spawner.spawn() {
+            Err(err) => err.to_string(),
             Ok(mut child) => {
                 let (pid, engine) = child.identity();
+                let ready_since = now();
                 *state.lock().unwrap() = EngineHostState::Ready {
                     pid,
                     engine: engine.into(),
                 };
-                loop {
-                    if stopped.recv_timeout(POLL_INTERVAL) != Err(RecvTimeoutError::Timeout) {
-                        child.shutdown();
-                        return;
+                let reason = loop {
+                    match inbox.recv_timeout(POLL_INTERVAL) {
+                        Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                            child.shutdown();
+                            return;
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        #[cfg(windows)]
+                        Ok(Command::Capabilities(reply)) => {
+                            let result = child.capabilities();
+                            let failure = result.as_ref().err().map(ToString::to_string);
+                            let _ = reply.send(result);
+                            if let Some(reason) = failure {
+                                break reason;
+                            }
+                        }
                     }
                     if let Err(err) = child.check() {
-                        break err;
+                        break err.to_string();
                     }
+                };
+                if now().duration_since(ready_since) >= stable_period {
+                    attempts = 0;
+                    delay = initial_delay;
                 }
+                reason
             }
         };
 
-        let reason = failure.to_string();
-        if launch == recovery.max_attempts {
+        if attempts == recovery.max_attempts {
             *state.lock().unwrap() = EngineHostState::Failed { reason };
             return;
         }
+        attempts += 1;
         *state.lock().unwrap() = EngineHostState::Restarting {
-            attempt: launch + 1,
+            attempt: attempts,
             reason,
         };
-        if stopped.recv_timeout(delay) != Err(RecvTimeoutError::Timeout) {
-            return;
-        }
+        wait = delay;
         delay = delay.saturating_mul(2).min(recovery.max_delay);
     }
+}
+
+fn wait_to_launch(inbox: &Receiver<Command>, delay: Duration) -> bool {
+    let since = Instant::now();
+    loop {
+        match inbox.recv_timeout(delay.saturating_sub(since.elapsed())) {
+            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Timeout) => return true,
+            #[cfg(windows)]
+            Ok(Command::Capabilities(reply)) => {
+                let _ = reply.send(Err(host_unavailable()));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn host_unavailable() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, "EngineHost is not ready")
 }
 
 #[cfg(test)]

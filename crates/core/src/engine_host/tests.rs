@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::TryRecvError;
 
 pub(super) fn wait_for_state(
     supervisor: &EngineHostSupervisor,
@@ -70,6 +72,7 @@ impl HostProcess for FakeHost {
 fn restart_budget_spans_successful_relaunches() {
     let (started, launches) = mpsc::channel();
     let (stopped, stops) = mpsc::channel();
+    let now = Instant::now();
     let supervisor = EngineHostSupervisor::start_with(
         FakeSpawner {
             started,
@@ -81,6 +84,8 @@ fn restart_budget_spans_successful_relaunches() {
             initial_delay: Duration::from_millis(50),
             max_delay: Duration::from_millis(75),
         },
+        DEFAULT_STABLE_PERIOD,
+        move || now,
     )
     .unwrap();
 
@@ -117,6 +122,53 @@ fn restart_budget_spans_successful_relaunches() {
 }
 
 #[test]
+fn stable_ready_period_replenishes_the_restart_budget() {
+    let (started, launches) = mpsc::channel();
+    let (stopped, _stops) = mpsc::channel();
+    let elapsed = Arc::new(AtomicU64::new(0));
+    let clock = elapsed.clone();
+    let start = Instant::now();
+    let supervisor = EngineHostSupervisor::start_with(
+        FakeSpawner {
+            started,
+            stopped,
+            pid: 0,
+        },
+        RecoveryPolicy {
+            max_attempts: 2,
+            initial_delay: Duration::from_millis(100),
+            max_delay: Duration::from_millis(200),
+        },
+        Duration::from_secs(30),
+        move || start + Duration::from_secs(clock.load(Ordering::Relaxed)),
+    )
+    .unwrap();
+
+    for (pid, (uptime, attempt)) in [(29, 1), (29, 2), (30, 1), (86_400, 1), (29, 2)]
+        .into_iter()
+        .enumerate()
+    {
+        let (host_pid, crash) = launches.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(host_pid as usize, pid + 1);
+        wait_for_state(
+            &supervisor,
+            |state| matches!(state, EngineHostState::Ready { pid, .. } if *pid == host_pid),
+        );
+        elapsed.fetch_add(uptime, Ordering::Relaxed);
+        crash.send(()).unwrap();
+        wait_for_state(
+            &supervisor,
+            |state| matches!(state, EngineHostState::Restarting { attempt: actual, .. } if *actual == attempt),
+        );
+    }
+    let (_, crash) = launches.recv_timeout(Duration::from_secs(2)).unwrap();
+    crash.send(()).unwrap();
+    wait_for_state(&supervisor, |state| {
+        matches!(state, EngineHostState::Failed { .. })
+    });
+}
+
+#[test]
 fn drop_stops_active_host_and_cancels_pending_restart() {
     let policy = RecoveryPolicy {
         max_attempts: 1,
@@ -133,6 +185,8 @@ fn drop_stops_active_host_and_cancels_pending_restart() {
                 pid: 0,
             },
             policy,
+            DEFAULT_STABLE_PERIOD,
+            Instant::now,
         )
         .unwrap();
         let (pid, crash) = launches.recv_timeout(Duration::from_secs(2)).unwrap();
