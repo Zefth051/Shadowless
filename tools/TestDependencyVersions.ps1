@@ -62,11 +62,23 @@ Require $mpvAcquisition '\$version\s*=\s*"git-bcde6b93cc"' `
 Require $mpvAcquisition `
     '273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452' `
     "mpv runtime archive hash is not pinned."
-Require $ffmpegAcquisition '\$version\s*=\s*"n9\.0\.2-49-gc179411bbb"' `
-    "FFmpeg runtime must stay on the SHA-256-pinned 9.0.2 build."
-Require $ffmpegAcquisition `
-    '4ac2a4a732ee66707ab2a4d7fc135d085e1da691f365cdb2f1b48f8f3816d4d8' `
-    "FFmpeg shared runtime archive hash is not pinned."
+$ffmpegLock = Get-Content -LiteralPath (Join-Path $PSScriptRoot "deps/ffmpeg.lock.json") -Raw | ConvertFrom-Json
+Require $ffmpegAcquisition 'deps/ffmpeg\.lock\.json' `
+    "FFmpeg acquisition must read its pin from tools/deps/ffmpeg.lock.json."
+if ($ffmpegLock.version -ne "n9.1-12-g79619c55e3" -or $ffmpegLock.upstream.commit -notmatch '^[0-9a-f]{40}$') {
+    throw "FFmpeg lock must pin the approved 9.1 build to a full upstream commit."
+}
+foreach ($flavor in @($ffmpegLock.archives.shared, $ffmpegLock.archives.static)) {
+    if ($flavor.sha256 -notmatch '^[0-9a-f]{64}$' -or $flavor.name -notlike "*$($ffmpegLock.version)*") {
+        throw "FFmpeg lock archive entry is not pinned by exact version and SHA-256: $($flavor.name)"
+    }
+}
+if ($ffmpegLock.builder.release_tag -match 'latest') { throw "FFmpeg lock must never use 'latest'." }
+if ($ffmpegLock.licence.configure_has_enable_gpl -or $ffmpegLock.licence.configure_has_enable_nonfree) {
+    throw "FFmpeg lock must stay an LGPL build."
+}
+$ffmpegConf = Get-Content -LiteralPath (Join-Path $PSScriptRoot "deps/$([IO.Path]::GetFileName($ffmpegLock.licence.configuration_file))") -Raw
+if ($ffmpegConf -match '--enable-(gpl|nonfree)\b') { throw "Recorded FFmpeg configuration contains GPL/nonfree flags." }
 
 Require $releaseWorkflow 'is-7_1_0/innosetup-7\.1\.0-x64\.exe' `
     "Release workflow must install Inno Setup 7.1.0."

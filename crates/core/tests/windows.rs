@@ -1,0 +1,97 @@
+#![cfg(windows)]
+
+use shadowless_core_proto::{request, serve, MockBackend, RestoreTokenStore};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+fn unique_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "shadowless-core-test-{}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn command(path: &Path, line: &'static str) -> String {
+    let path = path.to_owned();
+    let (result, done) = mpsc::channel();
+    thread::spawn(move || {
+        let deadline = Instant::now() + WAIT;
+        let reply = loop {
+            match request(&path, line) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                reply => break reply,
+            }
+        };
+        let _ = result.send(reply);
+    });
+    done.recv_timeout(WAIT * 2).unwrap().unwrap()
+}
+
+#[test]
+fn commands_roundtrip_and_a_second_core_cannot_bind() {
+    let endpoint = PathBuf::from(format!(r"\\.\pipe\{}", unique_name()));
+    let run = |endpoint: PathBuf| {
+        let (result, done) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = result.send(serve(
+                &endpoint,
+                Box::new(MockBackend::new(std::env::temp_dir())),
+            ));
+        });
+        done
+    };
+    let server = run(endpoint.clone());
+    assert!(command(&endpoint, "caps").contains("tracks=Some(6)"));
+    let second = run(endpoint.clone());
+    assert_eq!(
+        second.recv_timeout(WAIT).unwrap().unwrap_err().kind(),
+        io::ErrorKind::AddrInUse
+    );
+    assert_eq!(command(&endpoint, "quit"), "bye");
+    server.recv_timeout(WAIT).unwrap().unwrap();
+
+    // After shutdown a new Core can claim the same endpoint.
+    let restarted = run(endpoint.clone());
+    assert_eq!(command(&endpoint, "quit"), "bye");
+    restarted.recv_timeout(WAIT).unwrap().unwrap();
+}
+
+#[test]
+fn rotates_tokens_and_recovers_the_backup() {
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TempDir(std::env::temp_dir().join(unique_name()));
+    let directory = root.0.join("tokens");
+    let store = RestoreTokenStore::open(&directory).unwrap();
+    assert_eq!(store.load().unwrap(), None);
+    store.save("previous-token").unwrap();
+    store.save("current-token").unwrap();
+    assert_eq!(
+        RestoreTokenStore::open(&directory)
+            .unwrap()
+            .load()
+            .unwrap()
+            .as_deref(),
+        Some("current-token")
+    );
+    std::fs::write(directory.join("restore_token"), b"").unwrap();
+    assert_eq!(store.load().unwrap().as_deref(), Some("previous-token"));
+}

@@ -40,9 +40,14 @@ jobs:
           cache: true
           cache-dependency-path: src/Shadowless/packages.lock.json
 
-      - name: Use substitute FFmpeg pin if the pinned autobuild was pruned (CI only, runner copy)
+      - name: Cache pinned FFmpeg archive (key = lock file hash; the builder prunes old release tags)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dep-cache
+          key: dep-ffmpeg-${{ hashFiles('tools/deps/ffmpeg.lock.json') }}
+      - name: Point the acquire script at the cache
         shell: pwsh
-        run: ./tools/ci/Use-CiFfmpegPin.ps1
+        run: '"SHADOWLESS_DEP_CACHE=$env:RUNNER_TEMP/dep-cache" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV'
 
       - name: Acquire minimal OBS runtime
         shell: pwsh

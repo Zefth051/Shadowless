@@ -2,7 +2,9 @@ use super::*;
 use crate::{BackendError, Capabilities, MockBackend};
 use contracts::EventSink;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 
 struct RecordingBackend {
     mock: MockBackend,

@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "name": "ffmpeg",
+  "decision": "FFmpeg 9.1 approved as 0.4.0 candidate by the owner 2026-12-07; exact build pinned below. Never 'latest'.",
+  "version": "n9.1-12-g79619c55e3",
+  "upstream": {
+    "repository": "https://github.com/FFmpeg/FFmpeg",
+    "commit": "79619c55e3882426a7e511c5e41186c4ba3b2e12",
+    "source_tarball": "https://github.com/FFmpeg/FFmpeg/archive/79619c55e3882426a7e511c5e41186c4ba3b2e12.tar.gz",
+    "source_tarball_sha256_informational": "f8d84595ab9117ba4f2042218aedc86bd6866ec57b66267d5a52005db5fc96d6",
+    "note": "GitHub regenerates tarballs, so the commit id (content-addressed) is the authoritative source pin; the tarball hash is a convenience check and may legitimately change."
+  },
+  "builder": {
+    "repository": "https://github.com/FFmpeg-Builds/FFmpeg-Builds",
+    "release_tag": "autobuild-2026-12-07-13-42",
+    "tag_commit": "451e14d68f79cb7aa7916ff7f50961fc306ffb1f",
+    "note": "Builder scripts at tag_commit pin every third-party library version used in the build. Release tags of this builder are pruned after a few weeks: downloads can 404; see 'mirror' and docs."
+  },
+  "licence": {
+    "variant": "lgpl",
+    "configure_has_enable_gpl": false,
+    "configure_has_enable_nonfree": false,
+    "configure_has_enable_version3": true,
+    "effective": "LGPL-3.0-or-later (plus the licences of the statically linked third-party libraries named in the configuration)",
+    "configuration_file": "tools/deps/ffmpeg-n9.1-12-g79619c55e3-shared.configuration.txt",
+    "redistribution": "UNRESOLVED: do not host these binaries in a public location until docs/migration/research/LICENSE_DIST.md is complete (corresponding source offer, notices of linked libraries)."
+  },
+  "archives": {
+    "shared": {
+      "name": "ffmpeg-n9.1-12-g79619c55e3-win64-lgpl-shared-9.1.zip",
+      "sha256": "0a815b30835695c08bdcc280ae288378d636f3d42f1421521ce74df3ce9e0a4c",
+      "size": 82801353
+    },
+    "static": {
+      "name": "ffmpeg-n9.1-12-g79619c55e3-win64-lgpl-9.1.zip",
+      "sha256": "4804a168093f1b10f9cd63317a2be51a4ea93cf38bea17b6ce5df3e2901b4522",
+      "size": 178512553
+    }
+  },
+  "mirror": "none (owner decision: no public hosting before redistribution obligations are resolved). Override per machine/CI with SHADOWLESS_FFMPEG_URL (must still match the SHA-256) or pre-seed the cache directory.",
+  "verified": {
+    "date": "2026-12-07",
+    "how": "SHA-256 recomputed locally and equal to the release asset digest; tools/deps/ffmpeg_regression.py passed (trim copy, 3-track keep/select, amix->opus/aac, libopenh264, svtav1, vp9, thumbnail, encoders compiled in) under wine; hardware encoders and Media Foundation encoders NOT run; GitHub Actions Build ran the C# suite against the same archive."
+  }
+}

@@ -4,8 +4,12 @@ use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 
+#[cfg(not(windows))]
 const USAGE: &str = "usage: core <serve|req> <socket> [cmd]\n\
     The socket must be in a private (0700) directory. The overlay connects to <socket>.overlay.";
+#[cfg(windows)]
+const USAGE: &str = r"usage: core <serve|req> <pipe> [cmd]
+    Use a local endpoint such as \\.\pipe\shadowless-<user SID>. The overlay uses the -overlay suffix.";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);

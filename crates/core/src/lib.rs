@@ -4,6 +4,8 @@ mod ipc;
 mod portal;
 mod private_fs;
 mod token_store;
+#[cfg(windows)]
+mod win_security;
 
 pub use contracts::{AudioPlan, BackendError, Capabilities, CaptureBackend, Event, State};
 pub use ipc::{overlay_socket_path, request, serve, serve_with_audio};

@@ -8,24 +8,19 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$version = "n9.0.2-49-gc179411bbb"
-$releaseTag = "autobuild-2026-11-11-12-39"
+# Single source of truth: tools/deps/ffmpeg.lock.json (exact version, builder tag, SHA-256, licence notes).
+$lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot "deps/ffmpeg.lock.json") -Raw | ConvertFrom-Json
+$version = $lock.version
+$releaseTag = $lock.builder.release_tag
 $isStatic = $Flavor -eq "Static"
-$archiveName = if ($isStatic) {
-    "ffmpeg-$version-win64-lgpl-9.0.zip"
-}
-else {
-    "ffmpeg-$version-win64-lgpl-shared-9.0.zip"
-}
-$expectedArchiveSha256 = if ($isStatic) {
-    "9ccd65428fb0e60a0d574b76145df41f402b754edd2d06c2e24fa506fc1c2b02"
-}
-else {
-    "4ac2a4a732ee66707ab2a4d7fc135d085e1da691f365cdb2f1b48f8f3816d4d8"
-}
-$url =
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/" +
-    "$releaseTag/$archiveName"
+$entry = if ($isStatic) { $lock.archives.static } else { $lock.archives.shared }
+$archiveName = $entry.name
+$expectedArchiveSha256 = $entry.sha256
+# Download location: the pinned builder release, unless overridden (internal mirror, local pre-seeded file server). Any source must match the SHA-256.
+$url = if ($env:SHADOWLESS_FFMPEG_URL) { $env:SHADOWLESS_FFMPEG_URL }
+else { "$($lock.builder.repository)/releases/download/$releaseTag/$archiveName" }
+# Cache: a pre-seeded copy of the archive in SHADOWLESS_DEP_CACHE (default: %TEMP%) is used if its SHA-256 matches; nothing is downloaded then.
+$cacheDir = if ($env:SHADOWLESS_DEP_CACHE) { $env:SHADOWLESS_DEP_CACHE } else { $env:TEMP }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $allowedRuntimeRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot "runtime"))
 
@@ -60,7 +55,8 @@ if (-not $Destination.StartsWith(
     throw "FFmpeg runtime destination must stay under $allowedRuntimeRoot"
 }
 
-$archive = Join-Path $env:TEMP $archiveName
+$null = New-Item -ItemType Directory -Force -Path $cacheDir
+$archive = Join-Path $cacheDir $archiveName
 $extract = Join-Path $env:TEMP "Shadowless-FFmpeg-$PID-$([Guid]::NewGuid().ToString('N'))"
 try {
     if (Test-Path -LiteralPath $archive) {
@@ -73,7 +69,13 @@ try {
     }
     if (-not (Test-Path -LiteralPath $archive)) {
         Write-Host "Downloading FFmpeg $version runtime..."
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
+        try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive }
+        catch {
+            if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
+            throw ("FFmpeg $version ($archiveName) is not available at $url ($($_.Exception.Message)). " +
+                "The builder prunes old release tags. Fix: place the exact file (SHA-256 $expectedArchiveSha256) in '$cacheDir' " +
+                "or point SHADOWLESS_FFMPEG_URL at a copy you control. Do not substitute another build without updating tools/deps/ffmpeg.lock.json.")
+        }
     }
     $actualHash = Get-Sha256Hex $archive
     if (-not $actualHash.Equals(

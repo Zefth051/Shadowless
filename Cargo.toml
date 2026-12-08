@@ -1,4 +1,4 @@
-# Rust workspace for the shared Core and engine adapters (std-only today; no third-party crates).
+# Rust workspace for the shared Core and engine adapters.
 # apps/overlay-layer and prototypes/* keep their own manifests/lockfiles (heavy UI dependencies).
 [workspace]
 resolver = "2"

@@ -1,23 +1,27 @@
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(unix)]
 pub(crate) use unix::PortalSession;
 #[cfg(unix)]
 pub use unix::RestoreTokenStore;
+#[cfg(windows)]
+pub use windows::RestoreTokenStore;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use crate::private_fs::private_directory_unavailable;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use std::{io, path::Path};
 
 /// The per-user portal token store requires a platform private directory.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct RestoreTokenStore {
     _private: (),
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl RestoreTokenStore {
     pub fn open(_directory: impl AsRef<Path>) -> io::Result<Self> {
         Err(private_directory_unavailable())
@@ -36,10 +40,10 @@ impl RestoreTokenStore {
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 const MAX_TOKEN_LEN: usize = 256;
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 fn valid(token: &str) -> bool {
     (8..=MAX_TOKEN_LEN).contains(&token.len())
         && token
@@ -65,14 +69,5 @@ mod tests {
         ] {
             assert!(!valid(token), "{token:?}");
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn private_storage_is_unsupported() {
-        let error = super::RestoreTokenStore::open("tokens")
-            .err()
-            .expect("expected an unsupported token store");
-        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     }
 }

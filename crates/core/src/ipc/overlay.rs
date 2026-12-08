@@ -1,13 +1,13 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::Instant;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) const CLIP_SAVED: &str = r#"{"ev":"clip-saved","text":"Clip saved"}"#;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) const TOAST_OFF: &str = r#"{"ev":"toast-off"}"#;
 const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Default)]
 pub(super) struct Overlay {
     pub(super) replay: bool,
@@ -16,7 +16,7 @@ pub(super) struct Overlay {
     pub(super) toast_until: Option<Instant>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Overlay {
     pub(super) fn snapshot(&self) -> [String; 4] {
         [
@@ -33,7 +33,7 @@ impl Overlay {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn flag(event: &str, on: bool) -> String {
     format!(r#"{{"ev":"{event}","on":{on}}}"#)
 }

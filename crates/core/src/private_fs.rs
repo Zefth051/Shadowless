@@ -1,5 +1,6 @@
 #[cfg(unix)]
 use std::fs::{self, DirBuilder, File, Metadata};
+#[cfg(not(windows))]
 use std::io::{self, ErrorKind};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -51,9 +52,12 @@ pub(crate) fn effective_uid() -> u32 {
     unsafe { geteuid() }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "private_fs/windows.rs"]
+pub(crate) mod windows;
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn private_directory_unavailable() -> io::Error {
-    // TODO: Create and verify private directories and files with Windows ACLs.
     io::Error::new(
         ErrorKind::Unsupported,
         "Private file storage is unavailable on this platform",

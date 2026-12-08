@@ -10,6 +10,16 @@ contracts = { package = "shadowless-capture-contracts", path = "../contracts" }
 [target.'cfg(unix)'.dependencies]
 gsr-adapter = { path = "../gsr-adapter" }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
 [profile.release]
 opt-level = "z"
 lto = true

@@ -1,9 +1,13 @@
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
+mod core;
+#[cfg(any(unix, windows, test))]
 mod overlay;
 #[cfg(unix)]
 mod socket;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
 
 use contracts::{AudioPlan, CaptureBackend};
 use std::io;
@@ -11,10 +15,16 @@ use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 pub use unix::{request, serve_with_audio};
+#[cfg(windows)]
+pub use windows::{request, serve_with_audio};
 
 /// The overlay reads immediately on connect, while control clients send a command first.
+/// The overlay endpoint appends `.overlay` on Unix and `-overlay` on Windows.
 pub fn overlay_socket_path(control_socket: &Path) -> PathBuf {
     let mut path = control_socket.as_os_str().to_owned();
+    #[cfg(windows)]
+    path.push("-overlay");
+    #[cfg(not(windows))]
     path.push(".overlay");
     path.into()
 }
@@ -24,7 +34,7 @@ pub fn serve(socket: &Path, backend: Box<dyn CaptureBackend>) -> io::Result<u64>
     serve_with_audio(socket, backend, AudioPlan::Mixed)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn serve_with_audio(
     _socket: &Path,
     _backend: Box<dyn CaptureBackend>,
@@ -33,37 +43,15 @@ pub fn serve_with_audio(
     Err(unsupported())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn request(_socket: &Path, _line: &str) -> io::Result<String> {
     Err(unsupported())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn unsupported() -> io::Error {
-    // TODO: Implement a same-user named-pipe transport on Windows.
     io::Error::new(
         io::ErrorKind::Unsupported,
         "Core IPC transport is unavailable on this platform",
     )
-}
-
-#[cfg(all(windows, test))]
-mod tests {
-    use super::{request, serve};
-    use crate::MockBackend;
-    use std::{io::ErrorKind, path::Path};
-
-    #[test]
-    fn transport_is_unsupported() {
-        let endpoint = Path::new("core.sock");
-        let backend = Box::new(MockBackend::new(std::env::temp_dir()));
-        assert_eq!(
-            serve(endpoint, backend).unwrap_err().kind(),
-            ErrorKind::Unsupported
-        );
-        assert_eq!(
-            request(endpoint, "caps").unwrap_err().kind(),
-            ErrorKind::Unsupported
-        );
-    }
 }
