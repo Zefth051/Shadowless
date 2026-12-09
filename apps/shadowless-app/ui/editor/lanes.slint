@@ -1,0 +1,41 @@
+import { Theme } from "../theme.slint";
+import { AccentCheck } from "../controls.slint";
+import { EditorMarker } from "../types.slint";
+
+// One audio lane of the editor dock. Row = gutter (keep toggle + label) | waveform. The waveform area uses EXACTLY the Timeline's
+// coordinate system (10 px inset, same view-start / span), so zooming and panning the strip moves every waveform with it and
+// the trim shade, playhead and marker hairlines line up with the thumbnails above.
+export component AudioLane inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    in property <image> wave;
+    in property <bool> enabled: true;
+    in property <int> duration-ms;
+    in property <float> view-start-ms;
+    in property <float> span-ms;
+    in property <float> start-ms;
+    in property <float> end-ms;
+    in property <float> playhead-ms;
+    in property <[EditorMarker]> markers;
+    in property <int> selected-marker: -1;
+    in property <length> gutter: 150px;
+    callback toggled(bool);
+    height: 28px;
+    out property <length> lane-w: root.width - root.gutter - 2 * 10px;
+    pure function rel(ms: float) -> length { return root.duration-ms > 0 ? root.lane-w * (ms - root.view-start-ms) / max(1, root.span-ms) : 0px; }
+    AccentCheck {
+        x: 0; width: root.gutter - 6px; height: root.height;
+        text: root.label; checked: root.on; enabled: root.enabled;
+        toggled(v) => { root.toggled(v); }
+    }
+    Rectangle {
+        x: root.gutter + 10px; width: root.lane-w; y: 2px; height: root.height - 4px;
+        clip: true; border-radius: 4px; background: Theme.desktop;
+        opacity: root.on ? 1.0 : 0.35;
+        Image { x: root.rel(0); width: root.duration-ms > 0 ? root.lane-w * root.duration-ms / max(1, root.span-ms) : root.lane-w; height: parent.height; image-fit: fill; source: root.wave; colorize: Theme.accent; }
+        // outside the trim range
+        Rectangle { x: 0; width: max(0px, min(root.lane-w, root.rel(root.start-ms))); background: #000000a0; }
+        Rectangle { x: max(0px, min(root.lane-w, root.rel(root.end-ms))); width: root.lane-w - self.x; background: #000000a0; }
+        for m[i] in root.markers : Rectangle { x: root.rel(m.ms) - 0.5px; width: 1px; background: (m.auto ? Theme.text-secondary : Theme.marker).with-alpha(i == root.selected-marker ? 0.9 : 0.4); }
+    }
+}

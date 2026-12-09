@@ -19,7 +19,7 @@ pub use audio::{
 pub use capture::{ApplyError, CaptureCapabilities, CaptureCatalogEntry, CaptureCatalogPage, CaptureStorage, CaptureState, EffectiveCapture};
 pub use event::CoreEvent;
 pub use markers::MarkerAdded;
-pub use recovery::{InsufficientSpace, RecoveryEntry, RecoveryPage, RecoveryUsage, Retention};
+pub use recovery::{InsufficientSpace, RecoveryEntry, RecoveryPage, RecoveryPreview, RecoveryUsage, Retention};
 
 /// Result of [Client::space].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -781,9 +781,12 @@ fn parse_library_page(reply: &str) -> io::Result<LibraryPage> {
 
 fn check_error(reply: &str) -> io::Result<()> {
     match reply.strip_prefix("err ") {
-        Some(error) => Err(match recovery::space_error(error) {
-            Some(space) => io::Error::new(ErrorKind::StorageFull, space),
-            None => io::Error::other(error.to_owned()),
+        // `err busy <text>`: the worker slot of that kind is taken. A structured code (not the wording) tells callers to
+        // retry later: it surfaces as `ErrorKind::WouldBlock` with the human text as the message.
+        Some(error) => Err(match (error.strip_prefix("busy "), recovery::space_error(error)) {
+            (Some(text), _) => io::Error::new(ErrorKind::WouldBlock, text.to_owned()),
+            (None, Some(space)) => io::Error::new(ErrorKind::StorageFull, space),
+            (None, None) => io::Error::other(error.to_owned()),
         }),
         None => Ok(()),
     }
@@ -811,6 +814,15 @@ fn read_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<bool
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_busy_reply_is_a_would_block_error_with_the_human_text() {
+        let error = check_error("err busy A trim is already running").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        assert_eq!(error.to_string(), "A trim is already running");
+        assert_eq!(check_error("err Unsupported").unwrap_err().kind(), ErrorKind::Other);
+        assert!(check_error("ok").is_ok());
+    }
+
     use super::*;
     use std::io::Cursor;
 

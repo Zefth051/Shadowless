@@ -6,6 +6,14 @@ pub use shadowless_media::recovery::{
     InsufficientSpace, RecoveryEntry, RecoveryPage, RecoveryUsage, Retention,
 };
 
+/// What the history panel shows next to a version.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct RecoveryPreview {
+    pub id: String,
+    pub duration_ms: u64,
+    pub thumb: std::path::PathBuf,
+}
+
 impl Client {
     /// Get a page of versions, newest first. Pass zero to start at the newest.
     pub fn recovery_list(&mut self, offset: usize) -> io::Result<RecoveryPage> {
@@ -23,6 +31,11 @@ impl Client {
             command.push_str(&escape(path));
         }
         expect_ok(self.request(&command)?)
+    }
+
+    /// Duration and cached picture of a stored version (read-only; Core generates the picture on demand).
+    pub fn recovery_preview(&mut self, version_id: &str) -> io::Result<RecoveryPreview> {
+        self.recovery_json(&format!("recovery preview {}", escape(version_id)))
     }
 
     pub fn recovery_delete(&mut self, version_id: &str) -> io::Result<()> {

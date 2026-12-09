@@ -3,6 +3,22 @@ import { Theme } from "../theme.slint";
 import { RecoveryEntry } from "../types.slint";
 import { SubtleButton } from "../controls.slint";
 
+// Destructive action (delete/empty): red text and border so it never reads like Restore or Save a copy.
+component DangerButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: lb.preferred-width + 24px; height: 32px; border-radius: 9px; border-width: 1px;
+    border-color: ta.has-hover || fs.has-focus ? Theme.danger : Theme.danger-border;
+    background: ta.has-hover ? Theme.danger-bg : transparent;
+    opacity: !root.enabled ? 0.4 : ta.pressed ? 0.78 : 1;
+    accessible-role: button; accessible-label: root.text;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    fs := FocusScope { enabled: root.enabled; key-pressed(e) => { if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; } reject } }
+    lb := Text { text: root.text; color: Theme.danger; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
 // Recovery history (shared by gallery and editor): replaced originals kept by Shadowless. `filter-name` != "" shows only that video's versions (editor).
 export component RecoveryPanel inherits Rectangle {
     in property <[RecoveryEntry]> entries;
@@ -28,17 +44,27 @@ export component RecoveryPanel inherits Rectangle {
         if root.entries.length == 0 : Text { text: @tr("Nothing to recover. Replaced originals appear here."); color: Theme.text-secondary; font-size: 12px; }
         ListView {
             for e in root.entries : Rectangle {
-                height: 50px;
+                height: 62px;
                 HorizontalLayout {
-                    spacing: 10px;
-                    VerticalLayout {
-                        horizontal-stretch: 1; alignment: center;
-                        Text { text: e.name; color: Theme.text; font-size: 12.5px; overflow: elide; }
-                        Text { text: e.when + " · " + e.size + " · " + e.expires; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+                    spacing: 12px; padding-top: 5px; padding-bottom: 5px;
+                    // which version is this: a picture of it and how long it is
+                    Rectangle {
+                        width: 84px; border-radius: 4px; clip: true; background: Theme.control;
+                        if e.has-thumb : Image { width: parent.width; height: parent.height; source: e.thumb; image-fit: cover; }
+                        if e.duration != "" : Rectangle {
+                            x: parent.width - self.width - 3px; y: parent.height - self.height - 3px; width: rd.preferred-width + 8px; height: 14px; border-radius: 3px; background: #000000b0;
+                            rd := Text { text: e.duration; color: Theme.text; font-size: 9.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        }
                     }
-                    Rectangle { width: r.natural-width; r := SubtleButton { text: @tr("Restore"); enabled: !root.busy; clicked => { root.restore(e.id); } } }
-                    Rectangle { width: c.natural-width; c := SubtleButton { text: @tr("Save a copy"); enabled: !root.busy; clicked => { root.save-copy(e.id); } } }
-                    Rectangle { width: d.natural-width; d := SubtleButton { text: @tr("Delete"); enabled: !root.busy; clicked => { root.delete-version(e.id); } } }
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                        Text { text: e.name; color: Theme.text; font-size: 12.5px; font-weight: 600; overflow: elide; }
+                        Text { text: e.when + " · " + e.size; color: Theme.text-secondary; font-size: 11px; overflow: elide; }
+                        Text { text: e.expires; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                    }
+                    Rectangle { width: r.natural-width; r := SubtleButton { y: (parent.height - self.height) / 2; text: @tr("Restore"); enabled: !root.busy; clicked => { root.restore(e.id); } } }
+                    Rectangle { width: c.natural-width; c := SubtleButton { y: (parent.height - self.height) / 2; text: @tr("Save a copy"); enabled: !root.busy; clicked => { root.save-copy(e.id); } } }
+                    DangerButton { y: (parent.height - self.height) / 2; text: @tr("Delete"); enabled: !root.busy; clicked => { root.delete-version(e.id); } }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
             }
@@ -50,7 +76,7 @@ export component RecoveryPanel inherits Rectangle {
                 width: 70px; height: 28px; background: Theme.control; border-width: 1px; border-color: Theme.border-control; border-radius: 8px;
                 TextInput { x: 8px; width: parent.width - 16px; vertical-alignment: center; color: Theme.text; font-size: 12px; text <=> root.empty-confirm; }
             }
-            Rectangle { width: eb.natural-width; eb := SubtleButton { text: @tr("Empty"); enabled: !root.busy && root.empty-confirm == "EMPTY" && root.entries.length > 0; clicked => { root.empty-store(root.empty-confirm); root.empty-confirm = ""; } } }
+            DangerButton { text: @tr("Empty"); enabled: !root.busy && root.empty-confirm == "EMPTY" && root.entries.length > 0; clicked => { root.empty-store(root.empty-confirm); root.empty-confirm = ""; } }
         }
     }
 }

@@ -21,6 +21,17 @@ export component MainWindow inherits Window {
     in-out property <bool> editor-fullscreen: false;
     full-screen: root.editor-fullscreen && root.page == "editor";
     callback step-clip(int);
+    callback gallery-visible(int, int);
+    callback recovery-previews-wanted();
+    // Editor layout memory (Rust persists it): -1 auto / 0 closed / 1 open, plus the dragged panel widths.
+    in-out property <int> editor-gallery-pref: -1;
+    in-out property <int> editor-panel-pref: -1;
+    in-out property <length> editor-gallery-width: 220px;
+    in-out property <length> editor-panel-width: 300px;
+    callback editor-layout-changed();
+    callback gallery-cancel();
+    changed page => { if (root.page != "editor") { root.gallery-cancel(); } }
+    callback editor-video-rect(length, length, length, length);
     callback filter-changed(string, int, int);
     in-out property <string> library-filter;
     in-out property <int> library-mode: 0;
@@ -185,6 +196,7 @@ export component MainWindow inherits Window {
         width: root.width;
         height: root.height;
         body-transparent: root.page == "player";
+        chrome: root.page == "editor" ? (root.editor-fullscreen ? 2 : 1) : 0;
         settings-open: root.page == "settings";
         busy: root.committing;
         language: root.language;
@@ -274,11 +286,20 @@ export component MainWindow inherits Window {
 
     if page == "editor" : EditorPage {
         width: parent.width;
-        height: root.height - 132px;   // the page area between the 80 px header and 52 px footer
+        height: root.editor-fullscreen ? root.height : root.height - 78px;   // compact chrome: 52 px header + 26 px footer; none in full screen
         actions-enabled: root.actions-enabled;
         cancel-trim() => { root.cancel-trim(); }
         step-clip(d) => { root.step-clip(d); }
+        video-rect(x, y, w, h) => { root.editor-video-rect(x, y, w, h); }
+        open-editor(n) => { root.open-editor(n); }
+        gallery-visible(a, b) => { root.gallery-visible(a, b); }
+        gallery-cancel() => { root.gallery-cancel(); }
         fullscreen <=> root.editor-fullscreen;
+        gallery-pref <=> root.editor-gallery-pref;
+        panel-pref <=> root.editor-panel-pref;
+        gallery-width <=> root.editor-gallery-width;
+        panel-width <=> root.editor-panel-width;
+        layout-changed() => { root.editor-layout-changed(); }
         clips: root.clips;
         editor-busy: root.editor-busy;
         editor-duration-ms: root.editor-duration-ms;
@@ -321,6 +342,7 @@ export component MainWindow inherits Window {
         request-save() => { root.check-space(root.editor-name); }
         open-recovery() => { root.recovery-open = true; root.recovery-refresh(); }
         recovery-count: root.recovery-entries.length;
+        recovery-entries: root.recovery-entries;
         export-trim(a0, a1, a2, a3) => { root.export-trim(a0, a1, a2, a3); }
         page <=> root.page;
     }
@@ -418,7 +440,9 @@ export component MainWindow inherits Window {
         width: root.width; height: root.height; background: #00000099;
         TouchArea { clicked => { root.recovery-open = false; } }
         RecoveryPanel {
-            width: min(720px, root.width - 48px); height: min(480px, root.height - 48px);
+            width: min(720px, root.width - 48px);
+            // sized to its content: header + rows (or the empty line) + the Empty row, never taller than the window
+            height: min(root.height - 48px, 32px + 34px + max(1, root.recovery-entries.length) * 62px + 56px);
             x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
             entries: root.recovery-entries; usage-text: root.recovery-usage; retention-text: root.recovery-retention;
             close() => { root.recovery-open = false; }

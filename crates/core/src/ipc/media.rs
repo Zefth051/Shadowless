@@ -294,12 +294,12 @@ impl Core {
         let slot = self.media.slot(kind);
         if slot.is_some() {
             return Err(match kind {
-                Kind::Probe => "A probe is already running",
-                Kind::Recovery => "A recovery command is already running",
-                Kind::Trim => "A trim is already running",
-                Kind::Thumb => "A thumbnail is already being generated",
-                Kind::Waveform => "A waveform is already being generated",
-                Kind::Markers => "A marker request is already running",
+                Kind::Probe => "busy A probe is already running",
+                Kind::Recovery => "busy A recovery command is already running",
+                Kind::Trim => "busy A trim is already running",
+                Kind::Thumb => "busy A thumbnail is already being generated",
+                Kind::Waveform => "busy A waveform is already being generated",
+                Kind::Markers => "busy A marker request is already running",
             });
         }
         let cancel = CancellationToken::new();
@@ -424,7 +424,14 @@ fn run(
 ) -> Result<String, String> {
     let result = (|| -> Result<String, Box<dyn std::error::Error>> {
         if let Operation::Recovery(command) = operation {
-            return Ok(command.run(store.ok_or("Recovery store is unavailable")?, cancel)?);
+            let store = store.ok_or("Recovery store is unavailable")?;
+            if let Some(id) = command.preview_id() {
+                let root = std::fs::canonicalize(&dir)?;
+                let service = MediaService::new(&root, tools)?;
+                let cache = thumbnail_cache().ok_or("No cache directory available")?;
+                return Ok(recovery::preview_reply(store, &service, id, &cache, cancel)?);
+            }
+            return Ok(command.run(store, cancel)?);
         }
         let root = std::fs::canonicalize(dir)?;
         let mut service = MediaService::new(&root, tools)?;

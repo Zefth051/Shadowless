@@ -1,6 +1,6 @@
 export struct ShortcutRow { id: string, trigger: string, state: string }
 export struct TrackRow { label: string, index: int, on: bool, wave: image }
-export struct Clip { name: string, size: string, modified: string, selected: bool, mode: string, game: string }
+export struct Clip { name: string, size: string, modified: string, selected: bool, mode: string, game: string, duration: string, thumb: image, has-thumb: bool, base: string }
 export enum Action { start-replay, stop, save-clip, start-recording, pause, resume }
 export struct EditorMarker { ms: int, label: string, auto: bool }
-export struct RecoveryEntry { id: string, name: string, size: string, when: string, expires: string, replaced-by: string }
+export struct RecoveryEntry { id: string, name: string, size: string, when: string, expires: string, replaced-by: string, duration: string, thumb: image, has-thumb: bool }

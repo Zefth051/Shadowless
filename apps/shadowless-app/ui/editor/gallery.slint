@@ -1,0 +1,58 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Clip } from "../types.slint";
+
+// Left clip gallery of the editor (docs/design/EDITOR_REDESIGN_PLAN.md C3): the library's already filtered list, current clip
+// highlighted, click opens it through the same path as the previous/next buttons. Dumb view: it owns no filter or clip state.
+// Pictures and durations arrive lazily for the VISIBLE rows only (`visible-range`), never while the gallery is closed.
+export component EditorGallery inherits Rectangle {
+    in property <[Clip]> items;
+    in property <string> current;
+    in property <bool> busy;
+    in property <bool> active;
+    callback pick(string);
+    callback visible-range(int, int);
+    callback cancel();
+    property <length> row-h: 54px;
+    function report() {
+        if (root.active) {
+            root.visible-range(Math.max(0, Math.floor(-list.content-y / root.row-h)), Math.ceil((-list.content-y + list.height) / root.row-h));
+        }
+    }
+    changed active => { if (root.active) { root.report(); } else { root.cancel(); } }
+    changed items => { root.report(); }
+    background: Theme.panel;
+    VerticalLayout {
+        padding: 10px; padding-right: 6px; spacing: 6px;
+        Text { text: @tr("Clips") + " (" + root.items.length + ")"; color: Theme.text; font-size: 12px; font-weight: 700; height: 18px; }
+        list := ListView {
+            vertical-stretch: 1;
+            changed content-y => { root.report(); }
+            changed height => { root.report(); }
+            for c in root.items : Rectangle {
+                height: root.row-h;
+                border-radius: 8px;
+                background: c.name == root.current ? Theme.accent-subtle : ta.has-hover ? Theme.chip : transparent;
+                border-width: c.name == root.current ? 1px : 0px;
+                border-color: Theme.accent-chip-border;
+                ta := TouchArea { enabled: !root.busy && c.name != root.current; clicked => { root.pick(c.name); } }
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px; padding-top: 7px; padding-bottom: 7px; spacing: 9px;
+                    Rectangle {
+                        width: 64px; border-radius: 4px; clip: true; background: Theme.control;
+                        if c.has-thumb : Image { width: parent.width; height: parent.height; source: c.thumb; image-fit: cover; }
+                        if c.duration != "" : Rectangle {
+                            x: parent.width - self.width - 3px; y: parent.height - self.height - 3px; width: dur.preferred-width + 8px; height: 14px; border-radius: 3px; background: #000000b0;
+                            dur := Text { text: c.duration; color: Theme.text; font-size: 9.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                        Text { text: c.base; color: c.name == root.current ? Theme.text : Theme.text-value; font-size: 12px; font-weight: c.name == root.current ? 700 : 400; overflow: elide; }
+                        Text { text: (c.game != "" ? c.game + " · " : "") + c.mode; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                    }
+                }
+            }
+        }
+    }
+}

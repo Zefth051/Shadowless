@@ -59,6 +59,8 @@ pub(super) enum Command {
     Usage,
     Empty,
     Sweep,
+    /// Read-only: duration + picture of a stored version for the history panel.
+    Preview(String),
 }
 
 impl Command {
@@ -82,6 +84,7 @@ impl Command {
                 Self::Restore(id, copy)
             }
             "delete" => Self::Delete(id(fields.next()?)?),
+            "preview" => Self::Preview(id(fields.next()?)?),
             "usage" => Self::Usage,
             "empty" if fields.next()? == "confirm=EMPTY" => Self::Empty,
             "sweep" => Self::Sweep,
@@ -94,6 +97,13 @@ impl Command {
     pub(super) fn restore_over_original(&self) -> Option<&str> {
         match self {
             Self::Restore(id, None) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn preview_id(&self) -> Option<&str> {
+        match self {
+            Self::Preview(id) => Some(id),
             _ => None,
         }
     }
@@ -154,6 +164,7 @@ impl Command {
                 Ok("ok".into())
             }
             Self::Sweep => json_reply(serde_json::json!(store.sweep()?)),
+            Self::Preview(_) => unreachable!("previews need the media tools and run in ipc::media"),
         }
     }
 }
@@ -166,6 +177,26 @@ fn json_reply(value: serde_json::Value) -> Result<String, MediaError> {
         ));
     }
     Ok(reply)
+}
+
+/// Reply for `recovery preview`: duration and the cached picture of a stored version. Never writes to the store.
+pub(super) fn preview_reply(
+    store: &RecoveryStore,
+    service: &shadowless_media::MediaService,
+    id: &str,
+    cache: &Path,
+    cancel: &CancellationToken,
+) -> Result<String, MediaError> {
+    let (data, name) = store.preview_source(id)?;
+    let (duration, picture) = service.recovery_preview(&data, &name, cache, cancel)?;
+    let thumb = picture
+        .to_str()
+        .ok_or(MediaError::InvalidSource("Invalid cache path"))?;
+    json_reply(serde_json::json!({
+        "id": id,
+        "duration_ms": u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+        "thumb": thumb,
+    }))
 }
 
 pub(super) fn space_reason(error: &MediaError) -> Option<String> {
@@ -194,7 +225,7 @@ impl Core {
             return false;
         }
         let result = Command::parse(fields).ok_or(
-            "usage: recovery list [offset] | restore <version_id> [--as-copy <escaped-path>] | delete <version_id> | usage | empty confirm=EMPTY | sweep",
+            "usage: recovery list [offset] | restore <version_id> [--as-copy <escaped-path>] | delete <version_id> | preview <version_id> | usage | empty confirm=EMPTY | sweep",
         ).and_then(|command| self.start_recovery_worker(id, command));
         if let Err(error) = result {
             self.reply(id, format!("err {error}"));
@@ -269,5 +300,90 @@ mod journal_tests {
         std::fs::remove_file(marker_sidecar_path(&clip)).unwrap();
         Command::Restore(id, None).run(&store, &cancel).unwrap();
         assert_eq!(std::fs::read(&clip).unwrap(), original);
+    }
+
+    fn has_tools() -> bool {
+        ["ffmpeg", "ffprobe"].iter().all(|t| std::process::Command::new(t).arg("-version").output().is_ok_and(|o| o.status.success()))
+    }
+
+    /// A clips dir with one replaced original, so the store holds exactly one version.
+    fn replaced_version() -> (tempfile::TempDir, RecoveryStore, MediaService, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("Recording_x.mp4");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=12", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "4", "-c:v", "libx264", "-c:a", "aac", "-y"])
+            .arg(&clip).status().unwrap().success());
+        let store = RecoveryStore::new(dir.path(), None, Retention::Day).unwrap();
+        let service = MediaService::new(dir.path(), ToolPaths::default()).unwrap().with_recovery(store.clone());
+        let settings = ExportSettings::default();
+        service.export(
+            ExportRequest {
+                trim: TrimRequest { mode: TrimMode::Fast, source: Path::new("Recording_x.mp4"), start: Duration::from_secs(0), end: Duration::from_secs(2), audio: AudioSelection::All },
+                merge_audio: false, settings: &settings, destination: Destination::Overwrite,
+            },
+            &CancellationToken::new(), |_| {},
+        ).unwrap();
+        let id = store.list().unwrap()[0].version_id.clone();
+        (dir, store, service, id)
+    }
+
+    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() { walk(&path, out); } else { out.push((path.display().to_string(), std::fs::read(&path).unwrap_or_default())); }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn preview_returns_duration_and_picture_and_never_changes_the_store() {
+        if !has_tools() { return; }
+        let (dir, store, service, id) = replaced_version();
+        let cache = tempfile::tempdir().unwrap();
+        let before = snapshot(dir.path());
+        let reply = preview_reply(&store, &service, &id, cache.path(), &CancellationToken::new()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(reply.strip_prefix("recovery ").unwrap()).unwrap();
+        assert_eq!(json["id"], id.as_str());
+        let ms = json["duration_ms"].as_u64().unwrap();
+        assert!((3500..=4500).contains(&ms), "the stored original was 4 s long, got {ms}");
+        assert!(std::fs::metadata(json["thumb"].as_str().unwrap()).unwrap().len() > 0);
+        assert_eq!(snapshot(dir.path()), before, "previewing is read-only");
+        assert_eq!(store.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn preview_refuses_unknown_malformed_and_vanished_versions() {
+        if !has_tools() { return; }
+        let (dir, store, service, id) = replaced_version();
+        let cache = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        assert!(Command::parse("preview ../../etc/passwd".split_ascii_whitespace()).is_none());
+        assert!(Command::parse("preview".split_ascii_whitespace()).is_none());
+        assert!(Command::parse(format!("preview {id} extra").split_ascii_whitespace()).is_none());
+        assert!(preview_reply(&store, &service, "0123456789abcdef0123456789abcdef", cache.path(), &cancel).is_err());
+        // data removed after it was listed: refused, index untouched
+        let before = std::fs::read_dir(dir.path()).unwrap().count();
+        let data = store.preview_source(&id).unwrap().0;
+        std::fs::remove_file(&data).unwrap();
+        assert!(preview_reply(&store, &service, &id, cache.path(), &cancel).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_refuses_a_symlinked_data_file() {
+        if !has_tools() { return; }
+        let (dir, store, service, id) = replaced_version();
+        let cache = tempfile::tempdir().unwrap();
+        let data = store.preview_source(&id).unwrap().0;
+        let outside = dir.path().join("outside.mp4");
+        std::fs::rename(&data, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &data).unwrap();
+        assert!(preview_reply(&store, &service, &id, cache.path(), &CancellationToken::new()).is_err());
     }
 }

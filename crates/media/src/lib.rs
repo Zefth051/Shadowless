@@ -343,12 +343,40 @@ impl MediaService {
         cache_dir: &Path,
         cancel: &CancellationToken,
     ) -> Result<PathBuf, MediaError> {
-        use std::hash::{Hash, Hasher};
         cancel.check()?;
         let (path, format) = self.resolve(source)?;
-        let meta = fs::metadata(&path)?;
+        self.thumbnail_of(&path, format, at, width, cache_dir, cancel)
+    }
+
+    /// Duration and a picture (10 % in) of a stored recovery version, for the history panel. `data` is the store's own
+    /// regular `<id>.clip` file (see `RecoveryStore::preview_source`); `name` only supplies the container type. Read-only.
+    pub fn recovery_preview(
+        &self,
+        data: &Path,
+        name: &str,
+        cache_dir: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<(Duration, PathBuf), MediaError> {
+        cancel.check()?;
+        let format = Format::for_path(Path::new(name))?;
+        let duration = self.probe_clip(data, format, cancel)?.duration;
+        let picture = self.thumbnail_of(data, format, duration / 10, 96, cache_dir, cancel)?;
+        Ok((duration, picture))
+    }
+
+    fn thumbnail_of(
+        &self,
+        path: &Path,
+        format: Format,
+        at: Duration,
+        width: u32,
+        cache_dir: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf, MediaError> {
+        use std::hash::{Hash, Hasher};
+        let meta = fs::metadata(path)?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (&path, meta.len(), meta.modified().ok(), at.as_millis(), width).hash(&mut hasher);
+        (path, meta.len(), meta.modified().ok(), at.as_millis(), width).hash(&mut hasher);
         fs::create_dir_all(cache_dir)?;
         let target = cache_dir.join(format!("{:016x}.jpg", hasher.finish()));
         if target.metadata().is_ok_and(|m| m.len() > 0) {
@@ -360,7 +388,7 @@ impl MediaService {
         input_options(&mut command, format);
         command
             .arg("-i")
-            .arg(&path)
+            .arg(path)
             .args(["-frames:v", "1", "-an", "-vf"])
             .arg(format!("scale={}:-2", width.clamp(16, 1280)))
             .args(["-q:v", "5", "-y"])

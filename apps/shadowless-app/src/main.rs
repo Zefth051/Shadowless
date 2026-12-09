@@ -7,6 +7,8 @@ mod launch;
 mod model;
 #[cfg(feature = "mpv")]
 mod player;
+mod ui_state;
+mod video_geometry;
 mod language;
 mod selftest;
 mod staging;
@@ -96,8 +98,8 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
                     w.set_recovery_retention("Kept 24 h".into());
                     w.set_recovery_usage("2 versions · 3.6 GB".into());
                     w.set_recovery_entries(ModelRc::new(VecModel::from(vec![
-                        RecoveryEntry { id: "a".into(), name: "Recording_demo.mp4".into(), size: "1.8 GB".into(), when: "2 h ago".into(), expires: "expires in 22 h".into(), replaced_by: "Recording_demo.mp4".into() },
-                        RecoveryEntry { id: "b".into(), name: "Boss_fight.mp4".into(), size: "1.8 GB".into(), when: "yesterday".into(), expires: "expires in 3 h".into(), replaced_by: "".into() },
+                        RecoveryEntry { id: "a".into(), name: "Recording_demo.mp4".into(), size: "1.8 GB".into(), when: "2 h ago".into(), expires: "expires in 22 h".into(), replaced_by: "Recording_demo.mp4".into(), duration: "".into(), thumb: Default::default(), has_thumb: false },
+                        RecoveryEntry { id: "b".into(), name: "Boss_fight.mp4".into(), size: "1.8 GB".into(), when: "yesterday".into(), expires: "expires in 3 h".into(), replaced_by: "".into(), duration: "".into(), thumb: Default::default(), has_thumb: false },
                     ])));
                     match mode.as_str() {
                         "editor-recovery" => w.set_recovery_open(true),
@@ -202,14 +204,14 @@ fn apply_update(window: &MainWindow, update: Update) {
             });
         }
         Update::Editor(update) => match update {
-            EditorUpdate::Probed { generation, duration_ms, audio, video } => {
+            EditorUpdate::Probed { generation, duration_ms, audio, video, thumbs } => {
                 if !current_editor_request(window, generation) { return; }
                 window.set_editor_detail_span(0.0);
                 window.set_editor_video_info(video.into());
                 window.set_editor_duration_ms(i32::try_from(duration_ms).unwrap_or(i32::MAX));
                 window.set_editor_start_ms(0.0);
                 window.set_editor_end_ms(duration_ms as f32);
-                window.set_editor_thumbs(ModelRc::new(VecModel::from(vec![slint::Image::default(); worker::THUMBS])));
+                window.set_editor_thumbs(ModelRc::new(VecModel::from(vec![slint::Image::default(); thumbs])));
                 window.set_editor_audio_tracks(i32::try_from(audio.len()).unwrap_or(0));
                 window.set_editor_tracks(ModelRc::new(VecModel::from(
                     audio
@@ -229,6 +231,8 @@ fn apply_update(window: &MainWindow, update: Update) {
                     }
                 }
             }
+            EditorUpdate::RecoveryPreview { id, duration_ms, thumb } => recovery_ui::preview_arrived(window, &id, duration_ms, thumb),
+            EditorUpdate::GalleryItem { name, tag, duration_ms, thumb, .. } => gallery_item_arrived(window, &name, &tag, duration_ms, thumb),
             EditorUpdate::DetailStart { clip, generation, from_ms, to_ms, count } => {
                 if !current_editor_request(window, clip) { return; }
                 DETAIL_GENERATION.with(|g| g.set(generation));
@@ -539,7 +543,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             window.set_editor_busy(false);
             window.set_editor_status("".into());
             editor_markers::clear(&window);
-            window.set_editor_markers_visible(name.starts_with("Recording_"));
+            window.set_editor_markers_visible(is_recording(&name));
             window.set_editor_playhead_ms(0.0);
             window.set_page("editor".into());
             window.set_current_name(name.clone());
@@ -550,7 +554,7 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
                 if window.get_connection() != "Connected" { return false; }
                 if window.get_action_pending() { return false; }
                 let Some(actions) = staging::current_actions() else { return false };
-                actions.try_send(Command::Probe { name: name.to_string(), req }).is_ok_and(|()| { window.set_action_pending(true); true })
+                actions.try_send(Command::Probe { name: name.to_string(), req, thumbs: worker::overview_thumbs(window.window().size().to_logical(window.window().scale_factor()).width) }).is_ok_and(|()| { window.set_action_pending(true); true })
             };
             if !try_probe(&window, &name) {
                 let weak = window.as_weak();
@@ -572,7 +576,9 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
         if let Some(window) = weak.upgrade() {
             window.set_library_filter(text);
             window.set_library_mode(mode);
-            window.set_library_game(game);
+            // The picked entry is remembered as a game identity, so a refresh that re-sorts the list keeps the same game selected.
+            let picked = usize::try_from(game).ok().and_then(|i| GAME_CHOICES.with(|c| c.borrow().get(i).cloned())).unwrap_or(None);
+            SELECTED_GAME.with(|g| *g.borrow_mut() = picked);
             apply_clip_filter(&window);
         }
     });
@@ -584,24 +590,80 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
         // Debounced: wheel/drag emits many changes; only the settled view asks Core for pictures.
         let weak = weak.clone();
         let actions = detail_actions.clone();
+        // The viewport belongs to the clip that was open when it was emitted: capture its identity now, recheck at fire time,
+        // so a clip switch inside the debounce window can never pair an old viewport with the new clip's name/generation.
+        let Some(origin) = weak.upgrade() else { return };
+        let (name, req) = (origin.get_editor_name(), CLIP_GENERATION.with(|g| g.get()));
         detail_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(180), move || {
             let Some(window) = weak.upgrade() else { return };
+            if !media_jobs::editor_result_applies(window.get_page().as_str(), CLIP_GENERATION.with(|g| g.get()), req) { return; }
             if zoom <= 1.01 {
                 window.set_editor_detail_span(0.0);
                 return;
             }
-            let name = window.get_editor_name();
             if name.is_empty() || window.get_connection() != "Connected" { return; }
             let tiles = (window.window().size().width as f32 / 100.0).ceil().clamp(6.0, 24.0) as usize;
             // Best effort: when the worker is busy the next settled view asks again; no error toast for pictures.
             let command = Command::DetailThumbs {
-                name: name.to_string(), req: CLIP_GENERATION.with(|g| g.get()), from_ms: start.max(0.0) as u64, to_ms: (start + span).max(0.0) as u64, count: tiles,
+                name: name.to_string(), req, from_ms: start.max(0.0) as u64, to_ms: (start + span).max(0.0) as u64, count: tiles,
             };
             if actions.try_send(command).is_ok() {
                 window.set_action_pending(true);
             }
         });
     });
+    let weak = window.as_weak();
+    let gallery_actions = shared.clone();
+    window.on_gallery_visible(move |first, last| {
+        // Debounced: scrolling emits many ranges, only the settled one asks for pictures.
+        let (weak, actions) = (weak.clone(), gallery_actions.clone());
+        GALLERY_DEBOUNCE.with(|t| t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(120), move || {
+            let Some(window) = weak.upgrade() else { return };
+            if window.get_page() != "editor" || window.get_connection() != "Connected" { return; }
+            let names = gallery_wanted(&window, first, last);
+            if names.is_empty() { return; }
+            // Newest request wins: bumping the shared counter obsoletes any older job without touching the command queue.
+            let generation = worker::GALLERY_LATEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let _ = actions.try_send(Command::GalleryThumbs { names, generation }); // best effort: the next settled range asks again
+        }));
+    });
+    window.on_gallery_cancel(move || {
+        // Leaving the editor / hiding the gallery: whatever the gallery job still has queued is obsolete (no queue involved).
+        GALLERY_DEBOUNCE.with(|t| t.stop());
+        worker::GALLERY_LATEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let recovery_actions = shared.clone();
+    let weak = window.as_weak();
+    let preview_generation = std::cell::Cell::new(0u64);
+    window.on_recovery_previews_wanted(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let ids = recovery_ui::wanted(&window);
+        if ids.is_empty() { return; }
+        preview_generation.set(preview_generation.get() + 1);
+        let _ = recovery_actions.try_send(Command::RecoveryPreviews { ids, generation: preview_generation.get() });
+    });
+    // Remembered editor layout: restore at start, save (debounced) whenever the user changes it.
+    {
+        let layout = ui_state::load();
+        window.set_editor_gallery_pref(layout.gallery);
+        window.set_editor_panel_pref(layout.panel);
+        window.set_editor_gallery_width(layout.gallery_width);
+        window.set_editor_panel_width(layout.panel_width);
+        let weak = window.as_weak();
+        let timer = std::rc::Rc::new(slint::Timer::default());
+        window.on_editor_layout_changed(move || {
+            let weak = weak.clone();
+            timer.start(slint::TimerMode::SingleShot, Duration::from_millis(500), move || {
+                let Some(window) = weak.upgrade() else { return };
+                ui_state::save(&ui_state::Layout {
+                    gallery: window.get_editor_gallery_pref(),
+                    panel: window.get_editor_panel_pref(),
+                    gallery_width: window.get_editor_gallery_width().clamp(ui_state::GALLERY_RANGE.0, ui_state::GALLERY_RANGE.1),
+                    panel_width: window.get_editor_panel_width().clamp(ui_state::PANEL_RANGE.0, ui_state::PANEL_RANGE.1),
+                });
+            });
+        });
+    }
     let weak = window.as_weak();
     window.on_step_clip(move |delta| {
         // Previous/next clip in library order (the order of the list the user came from).
@@ -833,6 +895,11 @@ fn send_command(window: &MainWindow, actions: &SyncSender<Command>, command: Com
 thread_local! {
     static PROBE_RETRY: slint::Timer = slint::Timer::default();
     static CLIP_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Gallery pictures/durations per clip, valid while the clip's size+modified identity is unchanged (Replace/Restore invalidates).
+    static GALLERY_META: std::cell::RefCell<std::collections::HashMap<String, (String, GalleryMeta)>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static GALLERY_DEBOUNCE: std::rc::Rc<slint::Timer> = std::rc::Rc::new(slint::Timer::default());
+    static SELECTED_GAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static GAME_CHOICES: std::cell::RefCell<Vec<Option<String>>> = const { std::cell::RefCell::new(Vec::new()) };
     static DETAIL_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static ALL_CLIPS: std::cell::RefCell<Vec<Clip>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -854,12 +921,13 @@ fn apply_clip_filter(window: &MainWindow) {
     let mut names = vec![localize(window, "All games").to_string()];
     names.extend(games.iter().cloned());
     if has_unknown && !games.is_empty() { names.push(localize(window, "Unknown game").to_string()); }
-    let wanted = usize::try_from(window.get_library_game()).unwrap_or(0);
-    let wanted = if wanted < names.len() { wanted } else { 0 };
-    if wanted != usize::try_from(window.get_library_game()).unwrap_or(0) { window.set_library_game(0); }
+    // The dropdown is positional, the selection is by identity: choices[i] is the game behind entry i (None = All, "" = Unknown).
+    let choices = game_choices(&games, has_unknown && !games.is_empty());
+    let (selected_game, wanted) = resolve_game(SELECTED_GAME.with(|g| g.borrow().clone()), &choices);
+    SELECTED_GAME.with(|g| *g.borrow_mut() = selected_game.clone());
+    GAME_CHOICES.with(|c| *c.borrow_mut() = choices);
+    window.set_library_game(wanted as i32);
     window.set_library_games(ModelRc::new(VecModel::from(names.iter().map(|n| slint::SharedString::from(n.as_str())).collect::<Vec<_>>())));
-    let unknown_index = (has_unknown && !games.is_empty()).then(|| names.len() - 1);
-    let selected_game = (wanted > 0).then(|| if Some(wanted) == unknown_index { String::new() } else { names[wanted].clone() });
     let rows: Vec<Clip> = ALL_CLIPS.with(|all| {
         all.borrow().iter()
             .filter(|c| text.is_empty() || c.name.to_lowercase().contains(&text))
@@ -869,6 +937,135 @@ fn apply_clip_filter(window: &MainWindow) {
     });
     window.set_clips(ModelRc::new(VecModel::from(rows)));
     window.set_selected_count(0);
+}
+
+/// Markers belong to full Recordings; a clip inside a game folder is named `Game/Recording_x.mp4`, so judge the file part.
+fn is_recording(name: &str) -> bool {
+    model::mode_of(name.rsplit('/').next().unwrap_or(name)) == "Recording"
+}
+
+#[cfg(test)]
+mod recording_name_tests {
+    use super::is_recording;
+    #[test]
+    fn a_recording_is_recognised_inside_and_outside_game_folders() {
+        assert!(is_recording("Recording_2026.mp4"));
+        assert!(is_recording("Hades/Recording_2026.mp4"));
+        assert!(!is_recording("Hades/Replay_2026.mp4"));
+        assert!(!is_recording("Recording_folder/Replay_x.mp4")); // only the file part counts
+        assert!(!is_recording("clip.mp4"));
+    }
+}
+
+/// Dropdown entries as game identities: All, each game (sorted by the caller), then Unknown ("") when some clips sit outside any folder.
+fn game_choices(games: &[String], with_unknown: bool) -> Vec<Option<String>> {
+    let mut choices: Vec<Option<String>> = vec![None];
+    choices.extend(games.iter().cloned().map(Some));
+    if with_unknown { choices.push(Some(String::new())); }
+    choices
+}
+
+/// Keep the remembered game selected by identity: its new position, or All when the game is gone.
+fn resolve_game(selected: Option<String>, choices: &[Option<String>]) -> (Option<String>, usize) {
+    match selected.and_then(|g| choices.iter().position(|c| c.as_deref() == Some(g.as_str())).map(|i| (Some(g), i))) {
+        Some(found) => found,
+        None => (None, 0),
+    }
+}
+
+#[cfg(test)]
+mod game_selection_tests {
+    use super::*;
+    fn names(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+
+    #[test]
+    fn selection_follows_the_game_when_a_new_one_sorts_ahead() {
+        let before = game_choices(&names(&["Hades", "Zelda"]), true);
+        let (sel, idx) = resolve_game(Some("Zelda".into()), &before);
+        assert_eq!((sel.as_deref(), idx), (Some("Zelda"), 2));
+        // "Apex" appears and sorts first: the index of Zelda moves, the selection must not.
+        let after = game_choices(&names(&["Apex", "Hades", "Zelda"]), true);
+        let (sel, idx) = resolve_game(sel, &after);
+        assert_eq!((sel.as_deref(), idx), (Some("Zelda"), 3));
+    }
+    #[test]
+    fn unknown_is_an_identity_and_a_vanished_game_falls_back_to_all() {
+        let choices = game_choices(&names(&["Hades"]), true);
+        assert_eq!(resolve_game(Some(String::new()), &choices), (Some(String::new()), 2));
+        assert_eq!(resolve_game(Some("Gone".into()), &choices), (None, 0));
+        // Unknown is only offered next to at least one game.
+        assert_eq!(resolve_game(Some(String::new()), &game_choices(&[], false)), (None, 0));
+    }
+}
+
+#[derive(Clone, Default)]
+struct GalleryMeta {
+    duration: String,
+    thumb: Option<slint::Image>,
+}
+
+fn clip_identity(clip: &Clip) -> String {
+    format!("{}|{}", clip.size, clip.modified)
+}
+
+/// "m:ss", or "h:mm:ss" from one hour.
+pub(crate) fn format_duration(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs >= 3600 { format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60) } else { format!("{}:{:02}", secs / 60, secs % 60) }
+}
+
+fn apply_gallery_cache(row: &mut Clip) {
+    let id = clip_identity(row);
+    GALLERY_META.with(|m| {
+        if let Some((cached, meta)) = m.borrow().get(row.name.as_str()) {
+            if *cached == id {
+                row.duration = meta.duration.as_str().into();
+                if let Some(image) = &meta.thumb { row.thumb = image.clone(); row.has_thumb = true; }
+            }
+        }
+    });
+}
+
+/// A gallery result arrived: remember it by clip identity and update the clip's row (library list and the filtered model).
+fn gallery_item_arrived(window: &MainWindow, name: &str, tag: &str, duration_ms: Option<u64>, thumb: Option<std::path::PathBuf>) {
+    let meta = GalleryMeta { duration: duration_ms.map(format_duration).unwrap_or_default(), thumb: thumb.and_then(|p| slint::Image::load_from_path(&p).ok()) };
+    let identity = ALL_CLIPS.with(|all| all.borrow().iter().find(|c| c.name == name).map(clip_identity));
+    // The clip must still be the file the job was asked about (Replace/Restore under the same name changes its identity).
+    let Some(identity) = identity.filter(|id| id == tag) else { return };
+    GALLERY_META.with(|m| { m.borrow_mut().insert(name.to_owned(), (identity, meta.clone())); });
+    let apply = |c: &mut Clip| {
+        c.duration = meta.duration.as_str().into();
+        if let Some(image) = &meta.thumb { c.thumb = image.clone(); c.has_thumb = true; }
+    };
+    ALL_CLIPS.with(|all| { if let Some(c) = all.borrow_mut().iter_mut().find(|c| c.name == name) { apply(c); } });
+    if let Some(model) = window.get_clips().as_any().downcast_ref::<VecModel<Clip>>() {
+        for i in 0..model.row_count() {
+            if let Some(mut c) = model.row_data(i) {
+                if c.name == name { apply(&mut c); model.set_row_data(i, c); break; }
+            }
+        }
+    }
+}
+
+/// Names in the visible range that still have no cached metadata (at most 12; the newest request wins in the worker).
+fn gallery_wanted(window: &MainWindow, first: i32, last: i32) -> Vec<(String, String)> {
+    let model = window.get_clips();
+    let (first, last) = (usize::try_from(first).unwrap_or(0), usize::try_from(last).unwrap_or(0));
+    (first..=last.saturating_add(1)).filter_map(|i| model.row_data(i)).filter(|c| {
+        GALLERY_META.with(|m| m.borrow().get(c.name.as_str()).is_none_or(|(id, _)| *id != clip_identity(c)))
+    }).map(|c| (c.name.to_string(), clip_identity(&c))).take(12).collect()
+}
+
+#[cfg(test)]
+mod gallery_tests {
+    use super::format_duration;
+    #[test]
+    fn durations_read_like_a_player_clock() {
+        assert_eq!(format_duration(0), "0:00");
+        assert_eq!(format_duration(65_400), "1:05");
+        assert_eq!(format_duration(3_600_000), "1:00:00");
+        assert_eq!(format_duration(5_025_000), "1:23:45");
+    }
 }
 
 fn clip_row(file: ClipFile) -> Clip {
@@ -884,14 +1081,20 @@ fn clip_row(file: ClipFile) -> Clip {
             || "Unknown".into(),
             |date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         );
-    Clip {
+    let mut row = Clip {
         name: name.to_string_lossy().as_ref().into(),
         size: format!("{} B", file.bytes).into(),
         modified: modified.into(),
         selected: false,
         mode: file.mode.into(),
         game: file.game.as_str().into(),
-    }
+        duration: "".into(),
+        thumb: slint::Image::default(),
+        has_thumb: false,
+        base: name.to_string_lossy().rsplit(['/', '\\']).next().unwrap_or_default().into(),
+    };
+    apply_gallery_cache(&mut row);
+    row
 }
 
 #[cfg(test)]

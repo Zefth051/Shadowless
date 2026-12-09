@@ -48,54 +48,89 @@ export component Timeline inherits Rectangle {
         }
     }
     clip: true;
-    height: 92px;
+    height: 78px;
     background: Theme.control;
     border-radius: 10px;
     border-width: 1px;
     border-color: Theme.border-control;
 
-    // thumbnail strip
+    // thumbnail strip: TILES with the picture's own aspect ratio (never stretched), only the visible ones are instantiated.
+    // Each tile shows the zoom-aware detail picture for its time when one exists, otherwise the nearest overview picture.
+    property <image> blank;
+    property <float> aspect: root.thumbs.length > 0 && root.thumbs[0].height > 0 ? root.thumbs[0].width / root.thumbs[0].height : 1.7778;
+    property <length> tile-w: max(24px, 48px * root.aspect);
+    property <length> content-w: root.lane-w * root.zoom;
+    property <length> view-px: root.duration-ms > 0 ? root.view-start-ms / root.duration-ms * root.content-w : 0px;
+    property <int> first-tile: Math.floor(root.view-px / root.tile-w);
+    property <int> tile-count: Math.ceil(root.lane-w / root.tile-w) + 2;
+    pure function tile-ms(g: int) -> float { return (g * root.tile-w + root.tile-w / 2) / max(1px, root.content-w) * root.duration-ms; }
+    pure function tile-source(g: int) -> image {
+        let c = root.tile-ms(g);
+        let di = root.detail-span > 0 ? Math.floor((c - root.detail-from) / root.detail-span * root.detail-thumbs.length) : -1;
+        if (root.zoom > 1.01 && di >= 0 && di < root.detail-thumbs.length && root.detail-thumbs[di].width > 0) { return root.detail-thumbs[di]; }
+        if (root.thumbs.length == 0 || c < 0) { return root.blank; }
+        return root.thumbs[max(0, min(root.thumbs.length - 1, Math.floor(c / max(1, root.duration-ms) * root.thumbs.length)))];
+    }
     Rectangle {
-        x: 10px; y: 26px; width: root.lane-w; height: 48px; clip: true; border-radius: 6px; background: #0b0d0f;
-        Rectangle {
-            x: -root.view-start-ms / max(1, root.duration-ms) * root.lane-w * root.zoom; width: root.lane-w * root.zoom;
-            HorizontalLayout { for t in root.thumbs : Image { source: t; image-fit: cover; } }
-        }
-        // Detail pictures: positioned by the time window they were taken for, so they stay aligned while the view moves.
-        if root.zoom > 1.01 && root.detail-span > 0 && root.detail-thumbs.length > 0 : Rectangle {
-            x: root.px(root.detail-from) - 10px; width: root.lane-w * root.detail-span / max(1, root.span-ms);
-            HorizontalLayout { for t in root.detail-thumbs : Image { source: t; image-fit: cover; } }
+        x: 10px; y: 14px; width: root.lane-w; height: 48px; clip: true; border-radius: 6px; background: #0b0d0f;
+        for k in root.tile-count : Image {
+            property <int> g: root.first-tile + k;
+            x: g * root.tile-w - root.view-px;
+            width: min(root.tile-w, max(0px, root.content-w - g * root.tile-w));
+            height: 48px;
+            image-fit: cover;
+            source: root.tile-source(g);
         }
     }
     // shade outside the selection
-    Rectangle { x: 10px; y: 26px; height: 48px; width: max(0px, min(root.lane-w, root.px(root.start-ms) - 10px)); background: #000000a0; }
-    Rectangle { x: max(10px, min(10px + root.lane-w, root.px(root.end-ms))); y: 26px; height: 48px; width: 10px + root.lane-w - max(10px, min(10px + root.lane-w, root.px(root.end-ms))); background: #000000a0; }
+    Rectangle { x: 10px; y: 14px; height: 48px; width: max(0px, min(root.lane-w, root.px(root.start-ms) - 10px)); background: #000000a0; }
+    Rectangle { x: max(10px, min(10px + root.lane-w, root.px(root.end-ms))); y: 14px; height: 48px; width: 10px + root.lane-w - max(10px, min(10px + root.lane-w, root.px(root.end-ms))); background: #000000a0; }
     // selection border
-    Rectangle { x: root.px(root.start-ms); y: 26px; width: root.px(root.end-ms) - root.px(root.start-ms); height: 48px; border-width: 2px; border-color: Theme.accent; }
+    Rectangle { x: root.px(root.start-ms); y: 14px; width: root.px(root.end-ms) - root.px(root.start-ms); height: 48px; border-width: 2px; border-color: Theme.accent; }
     // markers: diamond on top of the lane + a hairline through it
     for m[i] in root.markers : Rectangle {
-        x: root.px(m.ms) - 0.5px; y: 12px; width: 1px; height: 62px;
-        background: (m.auto ? Theme.text-secondary : Theme.accent-hover).with-alpha(i == root.selected-marker ? 1.0 : 0.55);
+        x: root.px(m.ms) - 0.5px; y: 6px; width: 1px; height: 56px;
+        background: (m.auto ? Theme.text-secondary : Theme.marker).with-alpha(i == root.selected-marker ? 1.0 : 0.6);
         Rectangle {
-            x: -5.5px; y: -2px; width: 11px; height: 11px;
-            background: m.auto ? Theme.text-secondary : Theme.accent-hover;
+            x: -5.5px; y: -1px; width: 11px; height: 11px;
+            background: m.auto ? Theme.text-secondary : Theme.marker;
             border-radius: 2px; transform-rotation: 45deg; transform-scale: i == root.selected-marker ? 1.2 : 0.8;
         }
     }
     // start / end thumbs
     for h in [root.start-ms, root.end-ms] : Rectangle {
-        x: root.px(h) - 5px; y: 22px; width: 10px; height: 56px; border-radius: 4px; background: Theme.accent;
+        x: root.px(h) - 5px; y: 10px; width: 10px; height: 56px; border-radius: 4px; background: Theme.accent;
         Rectangle { width: 2px; height: 20px; background: Theme.on-accent; border-radius: 1px; }
     }
-    // playhead
-    Rectangle { x: root.px(root.playhead-ms) - 1px; y: 16px; width: 2px; height: 68px; background: Theme.text; }
-    Rectangle { x: root.px(root.playhead-ms) - 5px; y: 12px; width: 10px; height: 8px; background: Theme.text; border-radius: 2px; }
-    Text { x: 10px; y: 78px; text: root.format(root.view-start-ms); color: Theme.text-secondary; font-size: 11px; }
-    Text { x: root.width - 10px - self.width; y: 78px; text: root.format(root.view-start-ms + root.span-ms); color: Theme.text-secondary; font-size: 11px; }
-    if root.zoom > 1 : Text { x: (root.width - self.width) / 2; y: 78px; text: "×" + Math.round(root.zoom * 10) / 10; color: Theme.accent-hover; font-size: 11px; }
+    // Adaptive ruler: tick spacing follows the visible span so labels stay ~90 px apart at any zoom (the playhead line is drawn
+    // once by the dock, across the strip and every lane).
+    pure function nice-step(target: float) -> float {
+        return target <= 100 ? 100 : target <= 200 ? 200 : target <= 500 ? 500 : target <= 1000 ? 1000 : target <= 2000 ? 2000 : target <= 5000 ? 5000
+            : target <= 10000 ? 10000 : target <= 15000 ? 15000 : target <= 30000 ? 30000 : target <= 60000 ? 60000 : target <= 120000 ? 120000
+            : target <= 300000 ? 300000 : target <= 600000 ? 600000 : target <= 900000 ? 900000 : target <= 1800000 ? 1800000 : 3600000;
+    }
+    property <float> tick-step: root.nice-step(root.span-ms / max(1, root.lane-w / 1px) * 90);
+    property <int> first-tick: Math.ceil(root.view-start-ms / root.tick-step);
+    property <int> tick-count: min(60, Math.floor(root.span-ms / root.tick-step) + 1);
+    for n in root.tick-count : Rectangle {
+        property <float> t: (root.first-tick + n) * root.tick-step;
+        x: root.px(t) - 0.5px; y: 62px; width: 1px; height: 4px;
+        visible: t <= root.duration-ms;
+        background: Theme.text-muted;
+        Text {
+            x: -self.width / 2; y: 4px; text: root.format-tick(parent.t);
+            color: Theme.text-secondary; font-size: 10.5px;
+            visible: root.px(parent.t) - self.width / 2 >= 2px && root.px(parent.t) + self.width / 2 <= root.width - 2px;
+        }
+    }
 
-    pure function format(ms: float) -> string {
-        return Math.floor(ms / 60000) + ":" + (Math.mod(Math.floor(ms / 1000), 60) < 10 ? "0" : "") + Math.mod(Math.floor(ms / 1000), 60);
+    pure function format-tick(ms: float) -> string {
+        let total = Math.floor(ms / 1000);
+        let s = Math.mod(total, 60);
+        let m = Math.mod(Math.floor(total / 60), 60);
+        let h = Math.floor(total / 3600);
+        let frac = root.tick-step < 1000 ? "." + Math.floor(Math.mod(ms, 1000) / 100) : "";
+        return (root.duration-ms >= 3600000 ? h + ":" + (m < 10 ? "0" : "") + m : "" + (h * 60 + m)) + ":" + (s < 10 ? "0" : "") + s + frac;
     }
 
     TouchArea {
@@ -130,7 +165,7 @@ export component Timeline inherits Rectangle {
     }
     // marker hit areas on top of the drag area: click = jump to the marker
     for m[i] in root.markers : TouchArea {
-        x: root.px(m.ms) - 7px; y: 4px; width: 14px; height: 26px;
+        x: root.px(m.ms) - 7px; y: 0px; width: 14px; height: 20px;
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.marker-clicked(i); root.playhead-ms = m.ms; root.seek(m.ms); }
     }

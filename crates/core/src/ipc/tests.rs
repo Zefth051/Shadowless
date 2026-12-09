@@ -353,7 +353,7 @@ exec ffmpeg "$@"
     assert_eq!(info.streams[2].kind, StreamKind::Audio);
     assert_eq!(info.streams[2].title(), Some("Mic"));
     send(&mut other, &command);
-    assert_eq!(receive(&mut other), "err A trim is already running");
+    assert_eq!(receive(&mut other), "err busy A trim is already running");
     send(&mut other, "cancel-trim");
     assert_eq!(receive(&mut other), "ok");
     assert_eq!(receive(&mut trim), "err Media operation cancelled");

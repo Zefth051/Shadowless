@@ -1,0 +1,23 @@
+import { Theme } from "../theme.slint";
+
+// Thin drag handle between the editor's centre column and a side panel. Emits the incremental horizontal movement
+// (the handle follows the pointer as the panel resizes, so each event is a small delta); double-click restores the default.
+export component Splitter inherits Rectangle {
+    in property <bool> active: true;
+    out property <bool> pressed: ta.pressed;
+    callback drag(length);
+    callback reset();
+    width: root.active ? 7px : 0px;
+    visible: root.active;
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        width: ta.pressed || ta.has-hover ? 2px : 1px;
+        background: ta.pressed ? Theme.accent : ta.has-hover ? Theme.accent-dim : Theme.divider;
+        animate width { duration: 120ms; easing: ease-out; }
+    }
+    ta := TouchArea {
+        mouse-cursor: ew-resize;
+        moved => { if (self.pressed) { root.drag(self.mouse-x - self.pressed-x); } }
+        double-clicked => { root.reset(); }
+    }
+}

@@ -1,0 +1,46 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "../icons.slint";
+
+// Icon button for the Quick Editor's playback actions: tooltip after a short hover delay (instant to hide), accessible label,
+// keyboard focus (Space/Enter activate) with a visible ring. `primary` = the one filled accent control (play/pause).
+export component ToolButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> filled-icon: false;
+    in property <bool> tip-below: false;
+    callback clicked();
+    width: root.primary ? 46px : 30px;
+    height: 30px;
+    border-radius: 7px;
+    border-width: fs.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    background: root.primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent) : ta.has-hover ? Theme.chip : transparent;
+    opacity: !root.enabled ? 0.4 : ta.pressed ? 0.78 : 1;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => { if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; } reject }
+    }
+    Icon {
+        d: root.icon; size: 16px; stroke: 2px;
+        tint: root.primary ? Theme.on-accent : ta.has-hover ? Theme.text : Theme.text-secondary;
+        fill: root.filled-icon ? self.tint : transparent;
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    // tooltip
+    Rectangle {
+        x: (parent.width - self.width) / 2; y: root.tip-below ? parent.height + 6px : -self.height - 6px;
+        width: tt.preferred-width + 14px; height: 22px; border-radius: 6px; z: 20;
+        background: Theme.card; border-width: 1px; border-color: Theme.border-control;
+        opacity: (ta.has-hover || fs.has-focus) && root.tip != "" ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: 120ms; delay: ta.has-hover ? 450ms : 0ms; easing: ease-out; }
+        tt := Text { text: root.tip; color: Theme.text; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}

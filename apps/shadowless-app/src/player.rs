@@ -144,6 +144,13 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
     {
         let mpv = mpv.clone();
         let last_size = Cell::new((0u32, 0u32, false));
+        // Editor video hole reported by the page (window logical px); None until the page reports it or after leaving the editor.
+        let video_rect: Rc<Cell<Option<crate::video_geometry::Rect>>> = Rc::new(Cell::new(None));
+        { let rect = video_rect.clone(); let w = ui.as_weak(); ui.on_editor_video_rect(move |x, y, ww, h| {
+            let next = Some((x, y, ww, h));
+            if rect.get() != next { rect.set(next); if let Some(u) = w.upgrade() { u.window().request_redraw(); } }
+        }); }
+        let last_rect: Cell<Option<crate::video_geometry::Rect>> = Cell::new(None);
         let gl_holder: RefCell<Option<Gl>> = RefCell::new(None);
         let w = ui.as_weak();
         ui.window().set_rendering_notifier(move |state, api| {
@@ -171,13 +178,23 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
                     let glb = gl_holder.borrow();
                     if let (Some(gl), false, true) = (glb.as_ref(), m.ctx.is_null(), on_player) {
                         let size = ui.window().size();
-                        if last_size.get() != (size.width, size.height, on_editor) {
+                        let scale = ui.window().scale_factor();
+                        let hole = if on_editor { video_rect.get() } else { video_rect.set(None); None };
+                        if last_size.get() != (size.width, size.height, on_editor) || last_rect.get() != hole {
                             last_size.set((size.width, size.height, on_editor));
+                            last_rect.set(hole);
+                            let logical = (size.width as f32 / scale, size.height as f32 / scale);
                             m.set_str("video-margin-ratio-left", "0");
+                            m.set_str("video-margin-ratio-right", "0");
                             if on_editor {
-                                // Editor: preview strip right under the 80 px shell header (EditorPage reserves 220 px); controls and tracks scroll below.
-                                m.set_str("video-margin-ratio-top", &format!("{}", 80.0 / size.height as f64));
-                                m.set_str("video-margin-ratio-bottom", &format!("{}", ((size.height as f64 - 80.0 - 220.0) / size.height as f64).max(0.0)));
+                                // Editor: the page reports its transparent video hole; until the first report keep the old strip (80 px header + 220 px).
+                                let fallback = (0.0, 80.0, logical.0, 220.0);
+                                if let Some([l, r, t, b]) = crate::video_geometry::margins(hole.unwrap_or(fallback), logical) {
+                                    m.set_str("video-margin-ratio-left", &format!("{l}"));
+                                    m.set_str("video-margin-ratio-right", &format!("{r}"));
+                                    m.set_str("video-margin-ratio-top", &format!("{t}"));
+                                    m.set_str("video-margin-ratio-bottom", &format!("{b}"));
+                                }
                             } else {
                                 // Shell geometry: 80 px header + 44 px player header on top, 190 px transport + 52 px footer below; no sidebar.
                                 m.set_str("video-margin-ratio-top", &format!("{}", (80.0 + 44.0) / size.height as f64));
@@ -324,7 +341,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
         if std::env::var_os("SHADOWLESS_TRACE_PLAYER").is_some() {
             thread_local! { static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
             let n = N.with(|c| { c.set(c.get() + 1); c.get() });
-            if n % 10 == 0 { unsafe { let m = mpv.borrow(); eprintln!("player-trace page={} file={:?} paused={} time-pos={:.2}", u.get_page(), m.file, m.is_paused(), m.dbl("time-pos")); } }
+            if n % 10 == 0 { unsafe { let m = mpv.borrow(); eprintln!("player-trace page={} file={:?} paused={} time-pos={:.2} osd={}x{} margins l{} r{} t{} b{}", u.get_page(), m.file, m.is_paused(), m.dbl("time-pos"), m.dbl("osd-dimensions/w"), m.dbl("osd-dimensions/h"), m.dbl("osd-dimensions/ml"), m.dbl("osd-dimensions/mr"), m.dbl("osd-dimensions/mt"), m.dbl("osd-dimensions/mb")); } }
         }
         if u.get_page() == "editor" { unsafe { let m = mpv.borrow(); let t = m.dbl("time-pos"); if t.is_finite() && !m.is_paused() { u.set_editor_playhead_ms((t * 1000.0) as f32); } u.set_paused(m.is_paused()); } }
         if u.get_page() == "player" { unsafe {

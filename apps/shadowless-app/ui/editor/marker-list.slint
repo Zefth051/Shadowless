@@ -32,29 +32,77 @@ export component MarkerList inherits VerticalLayout {
                 Text { text: "◆ " + root.embedded + " " + @tr("chapters in the file"); color: Theme.accent-hover; font-size: 11px; vertical-alignment: center; } }
         }
         Rectangle { horizontal-stretch: 1; }
+    }
+    // actions: one primary (add at the playhead) + quiet navigation; per-row actions only appear on hover/selection
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            horizontal-stretch: 1; height: 30px; border-radius: 9px; border-width: 1px;
+            border-color: add.has-hover ? Theme.accent : Theme.accent-chip-border; background: Theme.accent-chip-bg; opacity: root.enabled ? 1 : 0.4;
+            accessible-role: button; accessible-label: @tr("Add at playhead");
+            Text { text: "+  " + @tr("Add at playhead"); color: Theme.accent-hover; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            add := TouchArea { enabled: root.enabled; clicked => { root.add-requested(Math.round(root.playhead-ms)); } }
+        }
         FitButton { text: "‹"; enabled: root.enabled; clicked => { root.navigate(-1); } }
         FitButton { text: "›"; enabled: root.enabled; clicked => { root.navigate(1); } }
-        FitButton { text: @tr("Add at playhead"); enabled: root.enabled; clicked => { root.add-requested(Math.round(root.playhead-ms)); } }
-        FitButton { text: @tr("Export…"); enabled: root.markers.length > 0; clicked => { root.export-requested(); } }
     }
+    if root.markers.length == 0 : Text {
+        text: @tr("No markers yet. Press M to drop one at the playhead."); color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap;
+        horizontal-alignment: center; vertical-alignment: center; height: 56px;
+    }
+    if root.markers.length == 0 : Rectangle { vertical-stretch: 1; }
     ListView {
-        height: min(root.markers.length * 30px, 92px);
-    for m[i] in root.markers : Rectangle {
-        height: 30px;
-        background: i == root.selected ? Theme.accent-subtle : transparent;
-        border-radius: 6px;
-        TouchArea { clicked => { root.selected = i; root.seek(m.ms); } }
-        HorizontalLayout {
-            padding-left: 8px; padding-right: 4px; spacing: 10px;
-            Text { width: 54px; text: root.format(m.ms); color: m.auto ? Theme.text-secondary : Theme.accent-hover; vertical-alignment: center; font-size: 13px; }
-            if root.renaming == i : Rectangle {
-                horizontal-stretch: 1; height: 26px; background: Theme.control; border-width: 1px; border-color: Theme.accent-dim; border-radius: 7px;
-                TextInput { x: 8px; width: parent.width - 16px; vertical-alignment: center; text: m.label; color: Theme.text; font-size: 12.5px; accepted => { root.renaming = -1; root.rename-requested(i, self.text); } }
+        vertical-stretch: root.markers.length == 0 ? 0 : 1; min-height: root.markers.length == 0 ? 0px : 60px;
+        for m[i] in root.markers : row := Rectangle {
+            property <bool> shown: row-ta.has-hover || i == root.selected || ren-ta.has-hover || del-ta.has-hover || fs.has-focus;
+            height: 36px;
+            border-width: fs.has-focus ? 1px : 0px; border-color: Theme.accent;
+            accessible-role: list-item;
+            accessible-label: root.format(m.ms) + " " + m.label;
+            background: i == root.selected ? Theme.accent-subtle : row-ta.has-hover ? Theme.chip : transparent;
+            border-radius: 7px;
+            // keyboard: Tab to a row, Enter/Space jump, F2 or R rename, Delete remove (actions also show while the row has focus)
+            fs := FocusScope {
+                enabled: root.enabled;
+                key-pressed(e) => {
+                    if (e.text == Key.Return || e.text == " ") { root.selected = i; root.seek(m.ms); return accept; }
+                    if (e.text == Key.F2 || e.text == "r" || e.text == "R") { root.renaming = i; return accept; }
+                    if (e.text == Key.Delete || e.text == Key.Backspace) { root.delete-requested(i); return accept; }
+                    reject
+                }
             }
-            if root.renaming != i : Text { text: m.label == "" ? @tr("(no name)") : m.label; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-            FitButton { text: @tr("Rename"); enabled: root.enabled; clicked => { root.renaming = i; } }
-            FitButton { text: "✕"; enabled: root.enabled; clicked => { root.delete-requested(i); } }
+            row-ta := TouchArea { clicked => { fs.focus(); root.selected = i; root.seek(m.ms); } }
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 6px; spacing: 10px;
+                Text { width: 44px; text: root.format(m.ms); color: m.auto ? Theme.text-secondary : Theme.marker; vertical-alignment: center; font-size: 13px; font-weight: 700; }
+                if root.renaming == i : Rectangle {
+                    horizontal-stretch: 1; height: 26px; y: 5px; background: Theme.control; border-width: 1px; border-color: Theme.accent-dim; border-radius: 7px;
+                    TextInput { x: 8px; width: parent.width - 16px; vertical-alignment: center; text: m.label; color: Theme.text; font-size: 13px; accepted => { root.renaming = -1; root.rename-requested(i, self.text); } }
+                }
+                if root.renaming != i : Text { text: m.label == "" ? @tr("(no name)") : m.label; color: m.label == "" ? Theme.text-muted : Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                // quiet actions: shown for the hovered or selected row only (always laid out, so hovering them keeps them shown)
+                HorizontalLayout {
+                    spacing: 2px;
+                    opacity: row.shown && root.renaming != i ? 1 : 0;
+                    animate opacity { duration: 120ms; easing: ease-out; }
+                    Rectangle {
+                        width: 26px; border-radius: 6px; background: ren-ta.has-hover ? Theme.control : transparent;
+                        accessible-role: button; accessible-label: @tr("Rename");
+                        Text { text: "✎"; color: Theme.text-secondary; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                        ren-ta := TouchArea { enabled: root.enabled && row.shown && root.renaming != i; clicked => { root.renaming = i; } }
+                    }
+                    Rectangle {
+                        width: 26px; border-radius: 6px; background: del-ta.has-hover ? Theme.control : transparent;
+                        accessible-role: button; accessible-label: @tr("Delete");
+                        Text { text: "✕"; color: del-ta.has-hover ? Theme.danger : Theme.text-secondary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                        del-ta := TouchArea { enabled: root.enabled && row.shown && root.renaming != i; clicked => { root.delete-requested(i); } }
+                    }
+                }
+            }
         }
     }
+    if root.markers.length > 0 : HorizontalLayout {
+        alignment: end;
+        FitButton { text: @tr("Export…"); clicked => { root.export-requested(); } }
     }
 }

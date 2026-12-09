@@ -19,19 +19,25 @@ export component ShellFrame inherits Rectangle {
     callback done();
     callback close();
     in property <bool> body-transparent;
+    // 0 = original 80/52 chrome, 1 = compact (editor: every pixel counts), 2 = hidden (editor full screen)
+    in property <int> chrome: 0;
+    property <length> header-h: root.chrome == 2 ? 0px : root.chrome == 1 ? 52px : 80px;
+    property <length> footer-h: root.chrome == 2 ? 0px : root.chrome == 1 ? 26px : 52px;
+    property <length> side: root.chrome == 1 ? 16px : 40px;
 
     // header (opaque even over the player: mpv's video margin leaves it free)
     Rectangle {
         y: 0px;
-        height: 80px;
+        height: root.header-h;
+        visible: root.chrome != 2;
         background: Theme.desktop;
         HorizontalLayout {
-            padding-left: 40px;
-            padding-right: 40px;
+            padding-left: root.side;
+            padding-right: root.side;
             spacing: 0px;
             Rectangle { width: 20px; Ring { size: 20px; thickness: 2.4px; dot-size: 5px; y: (parent.height - 20px) / 2; } }
             Rectangle { width: 10px; }
-            Text { text: @tr("Shadowless"); font-size: 20px; font-weight: 800; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: @tr("Shadowless"); font-size: root.chrome == 1 ? 16px : 20px; font-weight: 800; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
             Rectangle { width: ov.natural-width; ov := SubtleButton { y: (parent.height - 32px) / 2; text: @tr("Capture overlays"); clicked => { root.open-overlays(); } } }
             Rectangle { width: 12px; }
             Rectangle {   // LanguageTriggerButton
@@ -78,8 +84,8 @@ export component ShellFrame inherits Rectangle {
 
     // page area: the original scales a 1000x608 panel down (Viewbox, DownOnly) inside 32/16 margins.
     Rectangle {
-        y: 80px;
-        height: parent.height - 132px;
+        y: root.header-h;
+        height: parent.height - root.header-h - root.footer-h;
         clip: true;   // scrolled pages must not run under the header/footer
         background: root.body-transparent ? transparent : Theme.desktop;
         @children
@@ -87,15 +93,17 @@ export component ShellFrame inherits Rectangle {
 
     // footer: 1px divider, About on the right
     Rectangle {
-        y: parent.height - 52px;
-        height: 52px;
+        y: parent.height - root.footer-h;
+        height: root.footer-h;
+        visible: root.chrome != 2;
         background: Theme.desktop;
-        Rectangle { x: 40px; width: parent.width - 80px; height: 1px; background: Theme.divider; }
+        Rectangle { x: root.side; width: parent.width - 2 * root.side; height: 1px; background: Theme.divider; }
         Rectangle {
-            x: parent.width - 40px - self.width;
-            y: 12px;
+            x: parent.width - root.side - self.width;
+            y: root.chrome == 1 ? (parent.height - self.height) / 2 + 1px : 12px;
             width: 12px + 13px + 6px + about-t.preferred-width + 12px;
-            height: 30px;
+            height: root.chrome == 1 ? 22px : 30px;
+            opacity: root.chrome == 1 && !ab.has-hover ? 0.7 : 1;
             border-radius: 8px;
             background: ab.has-hover ? Theme.chip : transparent;
             accessible-role: button;
@@ -109,13 +117,13 @@ export component ShellFrame inherits Rectangle {
 
     lang-pop := LanguagePopup {
         x: parent.width - 448px;
-        y: 74px;
+        y: root.header-h - 6px;
         current: root.language;
         picked(code) => { lang-pop.close(); root.set-language(code); }
     }
     about-pop := AboutPopup {
         x: parent.width - 40px - self.width;
-        y: parent.height - 52px - self.height;
+        y: parent.height - root.footer-h - self.height;
         version-text: root.version-text;
         update-available: root.update-available;
         open-link(url) => { root.open-link(url); }

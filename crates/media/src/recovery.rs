@@ -301,6 +301,27 @@ impl RecoveryStore {
         Ok(entries)
     }
 
+    /// Lookup for a preview: the stored data file and the original name of a restorable version. Unknown, pending, missing
+    /// or non-regular (symlink etc.) data is refused and the preview itself writes nothing; opening the store runs the same
+    /// journal recovery as any other store access (`list`), so a preview can complete an interrupted transaction like a list would.
+    /// Known limit: the file is reopened by path after this check (a local writer racing the store directory could swap it).
+    pub fn preview_source(&self, id: &str) -> Result<(PathBuf, String), MediaError> {
+        if !valid_version_id(id) {
+            return Err(invalid("Invalid recovery version ID").into());
+        }
+        let Some(store) = self.lock(false)? else {
+            return Err(missing_version().into());
+        };
+        let entry = store.index.entries.iter().find(|v| v.entry.version_id == id).ok_or_else(missing_version)?;
+        if store.index.consumes(id) {
+            return Err(invalid("This version belongs to an unfinished operation").into());
+        }
+        let name = entry.entry.original_name.clone();
+        // `data_path` verified a regular, non-link file; its handle-relative path dies with the lock, so hand out the real one.
+        store.data_path(id)?;
+        Ok((self.dir.join(format!("{id}.clip")), name))
+    }
+
     pub fn usage(&self) -> Result<RecoveryUsage, MediaError> {
         let entries = self.list()?;
         Ok(RecoveryUsage {
