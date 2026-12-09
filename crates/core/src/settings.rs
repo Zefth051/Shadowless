@@ -196,7 +196,7 @@ impl Settings {
                 self.codec = Some(value.into());
             }
             "capture_source" => self.capture_source = parse_source(value)?,
-            "capture_gpu" => self.capture_gpu = parse_gpu(&crate::library::unescape(value).ok_or("bad capture_gpu")?)?,
+            "capture_gpu" => self.capture_gpu = parse_gpu(&crate::library::decode_token(value).ok_or("bad capture_gpu")?)?,
             "capture_method" => {
                 self.capture_method = match value {
                     "auto" => None,
