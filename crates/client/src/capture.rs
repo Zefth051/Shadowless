@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub struct CaptureCapabilities {
     pub default_source: Option<String>,
     pub monitor_capture_method: Option<String>,
+    pub windows: Option<WindowsCaptureCapabilities>,
     pub sources: Vec<String>,
     pub codecs: Vec<String>,
     pub containers: Vec<String>,
@@ -23,6 +24,41 @@ pub struct CaptureCapabilities {
     pub size_limit_mb_values: Vec<u32>,
     pub editable_output: bool,
     pub private_output: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsCaptureCapabilities {
+    pub gpus: Vec<WindowsGpu>,
+    pub capture_methods: Vec<String>,
+    pub capture_methods_verified: bool,
+    pub gpu_restart_required: bool,
+    pub capture_method_restart_required: bool,
+    pub render_adapter_id: Option<String>,
+    pub render_adapter_luid: Option<String>,
+    pub active_capture_method: Option<String>,
+    pub encoder_device: Option<String>,
+    pub active_encoder: Option<String>,
+    pub encoders: Option<Vec<EncoderDetails>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsGpu {
+    pub id: String,
+    pub name: String,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub subsystem_id: u32,
+    pub luid: String,
+    pub kind: String,
+    pub owns_displays: Vec<String>,
+    pub selectable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderDetails {
+    pub id: String,
+    pub codec: String,
+    pub family: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +106,8 @@ pub struct CaptureState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveCapture {
     pub capture_source: Option<String>,
+    pub capture_gpu: Option<String>,
+    pub capture_method: Option<String>,
     pub codec: Option<String>,
     pub container: Option<String>,
     pub fps: Option<u32>,
@@ -117,6 +155,7 @@ impl Client {
             Some(CaptureCapabilities {
                 default_source: optional(&value["default_source"], string)?,
                 monitor_capture_method: optional(&value["monitor_capture_method"], string)?,
+                windows: optional(&value["windows"], windows_capture_caps)?,
                 sources: array(&value["sources"], string)?,
                 codecs: array(&value["codecs"], string)?,
                 containers: array(&value["containers"], string)?,
@@ -167,7 +206,7 @@ impl Client {
         let reply = self.request("capture-settings")?;
         let mut fields = settings_reply(&reply, "capture-settings")?;
         for (key, value) in &mut fields {
-            if matches!(key.as_str(), "output_root" | "capture_source") {
+            if matches!(key.as_str(), "output_root" | "capture_source" | "capture_gpu") {
                 *value = decode(|| super::unescape(value))?;
             }
         }
@@ -269,6 +308,64 @@ pub(super) fn optional<T>(value: &Value, parse: impl FnOnce(&Value) -> Option<T>
     }
 }
 
+fn windows_capture_caps(value: &Value) -> Option<WindowsCaptureCapabilities> {
+    Some(WindowsCaptureCapabilities {
+        gpus: array(&value["gpus"], |gpu| {
+            Some(WindowsGpu {
+                id: string(&gpu["id"])?,
+                name: string(&gpu["name"])?,
+                vendor_id: u32_value(&gpu["vendor_id"])?,
+                device_id: u32_value(&gpu["device_id"])?,
+                subsystem_id: u32_value(&gpu["subsystem_id"])?,
+                luid: string(&gpu["luid"])?,
+                kind: string(&gpu["kind"])?,
+                owns_displays: array(&gpu["owns_displays"], string)?,
+                selectable: gpu["selectable"].as_bool()?,
+            })
+        })?,
+        capture_methods: array(&value["capture_methods"], string)?,
+        capture_methods_verified: value["capture_methods_verified"].as_bool()?,
+        gpu_restart_required: value["restart_required"]["gpu"].as_bool()?,
+        capture_method_restart_required: value["restart_required"]["capture_method"].as_bool()?,
+        render_adapter_id: optional(&value["render_adapter_id"], string)?,
+        render_adapter_luid: optional(&value["render_adapter_luid"], string)?,
+        active_capture_method: optional(&value["active_capture_method"], string)?,
+        encoder_device: optional(&value["encoder_device"], string)?,
+        active_encoder: optional(&value["active_encoder"], string)?,
+        encoders: optional(&value["encoders"], |encoders| {
+            array(encoders, |encoder| {
+                Some(EncoderDetails {
+                    id: string(&encoder["id"])?,
+                    codec: string(&encoder["codec"])?,
+                    family: string(&encoder["family"])?,
+                })
+            })
+        })?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn windows_capabilities_are_optional_and_preserve_device_identity() {
+        assert!(optional(&json!({})["windows"], windows_capture_caps).unwrap().is_none());
+        let caps = windows_capture_caps(&json!({
+            "gpus": [{"id": "stable", "name": "GPU", "vendor_id": 32902, "device_id": 1,
+                "subsystem_id": 2, "luid": "0000000000000123", "kind": "integrated",
+                "owns_displays": ["DISPLAY1"], "selectable": true}],
+            "capture_methods": ["auto", "dxgi"], "capture_methods_verified": false,
+            "restart_required": {"gpu": true, "capture_method": true}, "encoders": null,
+        })).unwrap();
+        assert_eq!(caps.gpus[0].id, "stable");
+        assert_eq!(caps.gpus[0].luid, "0000000000000123");
+        assert!(caps.gpu_restart_required && caps.capture_method_restart_required);
+        assert!(caps.encoders.is_none());
+    }
+}
+
 fn catalog_entry(value: &Value) -> Option<CaptureCatalogEntry> {
     use CaptureCatalogEntry::*;
     let id = string(&value["id"])?;
@@ -295,6 +392,8 @@ fn effective(value: &Value) -> io::Result<Option<EffectiveCapture>> {
         optional(value, |value| {
             Some(EffectiveCapture {
                 capture_source: optional(&value["capture_source"], string)?,
+                capture_gpu: optional(&value["capture_gpu"], string)?,
+                capture_method: optional(&value["capture_method"], string)?,
                 codec: optional(&value["codec"], string)?,
                 container: optional(&value["container"], string)?,
                 fps: optional(&value["fps"], u32_value)?,

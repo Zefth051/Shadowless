@@ -43,7 +43,10 @@ internal sealed partial class ObsRuntimeEngine
             EngineAppContext.BaseDirectory = _runtimeDirectory;
             AppDataPaths.ApplyCapturePaths(settings);
             Localization.CultureName = settings.ObsLocale;
-            var engine = new ObsReplayEngine(settings, settings.WindowsGraphicsCaptureReady);
+            var engine = new ObsReplayEngine(settings, settings.WindowsGraphicsCaptureReady)
+            {
+                UseStableCaptureSelection = true,
+            };
             // Fault callbacks can arrive during start, before the session is published.
             var session = new ReplaySession(engine, settings);
             engine.Faulted += reason => Interlocked.CompareExchange(ref session.Fault, reason, null);
@@ -60,7 +63,7 @@ internal sealed partial class ObsRuntimeEngine
             // Failed starts can be retried with a new request. The owner keeps
             // the runtime fixed for the lifetime of its cached P/Invoke handles.
             StopProbeAndUnload();
-            return new("replay-start-failed", ex.Message);
+            return new(ex is CaptureSelectionException selection ? selection.Code : "replay-start-failed", ex.Message);
         }
 
         if (settings.CaptureMicrophone)

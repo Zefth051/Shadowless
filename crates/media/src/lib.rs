@@ -3,11 +3,15 @@
 //! The tools and clips directory are configured by the host. The directory and
 //! its ancestors must be under the user's control while the service is running.
 
+mod audio_export;
+mod audio_layout;
 mod chapters;
 mod markers;
 mod process;
+mod staging;
 pub mod recovery;
 
+pub use audio_layout::{write_audio_layout, AudioLayout, LayoutGroup, LayoutStream};
 pub use chapters::embed_chapters;
 pub use markers::{append_marker, marker_sidecar_path, read_markers, write_markers, Marker, MarkerFormat, MAX_MARKER_LABEL_BYTES};
 
@@ -24,6 +28,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use process::CancellationToken;
+use staging::{Artifact, Staging};
+
+/// Remove managed export stages whose owning process no longer holds their lease.
+/// Call for the clips directory and each clip subdirectory used by the host.
+pub fn sweep_export_staging(directory: &Path) -> io::Result<()> {
+    staging::sweep(directory)
+}
 
 #[derive(Debug, Clone)]
 pub struct ToolPaths {
@@ -51,6 +62,8 @@ pub struct StreamInfo {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub channels: Option<u32>,
+    sample_rate: Option<String>,
+    channel_layout: Option<String>,
     pub avg_frame_rate: Option<String>,
     /// bits per second as FFprobe prints it; absent for some containers.
     pub bit_rate: Option<String>,
@@ -58,6 +71,8 @@ pub struct StreamInfo {
     tags: StreamTags,
     #[serde(default)]
     disposition: Disposition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout_title: Option<String>,
 }
 
 impl StreamInfo {
@@ -66,6 +81,7 @@ impl StreamInfo {
             !name.eq_ignore_ascii_case("SoundHandler") && !name.eq_ignore_ascii_case("AudioHandler")
         });
         [
+            self.layout_title.as_deref(),
             self.tags.title.as_deref(),
             self.tags.name.as_deref(),
             handler,
@@ -94,7 +110,10 @@ struct StreamTags {
     #[serde(alias = "TITLE")]
     title: Option<String>,
     name: Option<String>,
+    #[serde(alias = "HANDLER_NAME")]
     handler_name: Option<String>,
+    #[serde(alias = "LANGUAGE")]
+    language: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -107,6 +126,10 @@ struct Disposition {
 pub struct ClipInfo {
     pub duration: Duration,
     pub streams: Vec<StreamInfo>,
+    #[serde(default)]
+    pub audio_layout: Option<AudioLayout>,
+    #[serde(skip)]
+    start_time: f64,
 }
 
 /// What the output-settings popup needs to label "Current · …" options.
@@ -177,7 +200,22 @@ pub enum AudioCodec {
     Opus,
 }
 
-/// The output-settings popup. `None` everywhere keeps the original streams (copied in Fast mode).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum AudioExportMode {
+    #[default]
+    Streams,
+    Grouped,
+    Individual,
+    SingleMix,
+}
+
+impl AudioExportMode {
+    pub fn destroys_sources(self) -> bool {
+        matches!(self, Self::Grouped | Self::SingleMix)
+    }
+}
+
+/// The output-settings popup. Defaults keep the original streams (copied in Fast mode).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportSettings {
     pub video_codec: Option<VideoCodec>,
@@ -185,6 +223,43 @@ pub struct ExportSettings {
     /// Scale down to at most this height, never up; width follows the aspect ratio.
     pub max_height: Option<u32>,
     pub video_kbps: Option<u32>,
+    /// Export gain in tenths of a dB (0 = unchanged). Applied to every selected audio track on top of its own gain.
+    pub master_gain_tenths_db: i16,
+    /// Per-track gain in tenths of a dB, aligned with the SELECTED audio streams in output order; missing = 0.
+    pub track_gain_tenths_db: Vec<i16>,
+    /// Peak limiter after the gain, on the tracks that were changed only. Other tracks are never filtered.
+    pub limiter: bool,
+    pub audio_mode: AudioExportMode,
+    pub group_gain_tenths_db: Vec<(String, i16)>,
+    pub source_gain_tenths_db: Vec<(String, i16)>,
+    pub muted_groups: Vec<String>,
+    pub muted_sources: Vec<String>,
+    pub confirm_destructive_audio: bool,
+}
+
+pub const GAIN_MIN_TENTHS_DB: i16 = -300;
+pub const GAIN_MAX_TENTHS_DB: i16 = 120;
+
+impl ExportSettings {
+    pub fn destroys_sources(&self) -> bool {
+        self.audio_mode.destroys_sources()
+    }
+
+    /// Total gain (master + track) for the selected track at `position`, in tenths of a dB.
+    pub fn gain_tenths_db(&self, position: usize) -> i16 {
+        self.master_gain_tenths_db.saturating_add(self.track_gain_tenths_db.get(position).copied().unwrap_or(0))
+    }
+
+    fn gain_filter(&self, position: usize) -> Option<String> {
+        let tenths = self.gain_tenths_db(position);
+        (tenths != 0).then(|| {
+            let mut filter = format!("volume={:.1}dB", f64::from(tenths) / 10.0);
+            if self.limiter {
+                filter.push_str(",alimiter=limit=0.97:level=0:latency=1");
+            }
+            filter
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -210,6 +285,7 @@ pub enum MediaError {
     /// The original is open elsewhere (Windows sharing violation) and could not be replaced; nothing changed.
     InUse,
     Cancelled,
+    Invalid(&'static str),
     InvalidSource(&'static str),
     InvalidRange,
     InvalidAudioStream(u32),
@@ -239,7 +315,7 @@ impl fmt::Display for MediaError {
         match self {
             Self::Cancelled => f.write_str("Media operation cancelled"),
             Self::InUse => f.write_str("The original clip is in use and cannot be replaced; it was not changed"),
-            Self::InvalidSource(reason) => f.write_str(reason),
+            Self::Invalid(reason) | Self::InvalidSource(reason) => f.write_str(reason),
             Self::InvalidRange => {
                 f.write_str("Trim range must be within the clip and at least one microsecond long")
             }
@@ -477,7 +553,13 @@ impl MediaService {
         mut progress: impl FnMut(f64),
     ) -> Result<PathBuf, MediaError> {
         let request = full.trim;
+        let settings = full.settings;
         cancel.check()?;
+        if full.destination == Destination::Overwrite && settings.destroys_sources()
+            && !settings.confirm_destructive_audio
+        {
+            return Err(MediaError::Invalid("Confirm destructive audio export before replacing the original"));
+        }
         let start = request.start.as_micros();
         let length = request.end.saturating_sub(request.start).as_micros();
         if length == 0 || request.end.as_micros() > i64::MAX as u128 {
@@ -514,12 +596,43 @@ impl MediaService {
             }
         };
 
-        let settings = full.settings;
         let reencode_video = request.mode == TrimMode::Precise
             || settings.video_codec.is_some()
             || settings.max_height.is_some()
             || settings.video_kbps.is_some();
-        let reencode_audio = request.mode == TrimMode::Precise || settings.audio_codec.is_some() || full.merge_audio;
+        // Accurate input seeking discards decoder preroll. A copied audio stream
+        // would retain it alongside the accurately cut video.
+        let reencode_audio = request.mode == TrimMode::Precise || settings.audio_codec.is_some()
+            || full.merge_audio || (reencode_video && start != 0);
+        let in_range = |g: i16| (GAIN_MIN_TENTHS_DB..=GAIN_MAX_TENTHS_DB).contains(&g);
+        let grouped = if settings.audio_mode == AudioExportMode::Streams {
+            if !in_range(settings.master_gain_tenths_db)
+                || !settings.track_gain_tenths_db.iter().copied().all(in_range)
+                || settings.track_gain_tenths_db.len() > selected.len()
+            {
+                return Err(MediaError::InvalidSource("Audio gain must be between -30 and +12 dB for each selected track"));
+            }
+            None
+        } else {
+            if full.merge_audio || !settings.track_gain_tenths_db.is_empty() {
+                return Err(MediaError::Invalid("Legacy audio merge and track gains require Streams mode"));
+            }
+            if !in_range(settings.master_gain_tenths_db)
+                || !settings.group_gain_tenths_db.iter().chain(&settings.source_gain_tenths_db).all(|(_, gain)| in_range(*gain))
+            {
+                return Err(MediaError::Invalid("Master, group, and source gains must each be between -30 and +12 dB"));
+            }
+            let layout = info.audio_layout.as_ref()
+                .ok_or(MediaError::Invalid("This clip has no recording audio layout"))?;
+            Some(audio_export::AudioExport::plan(layout, &audio, selected, settings, &info.streams)?)
+        };
+        let any_gain = grouped.as_ref().map_or_else(
+            || (0..selected.len()).any(|i| settings.gain_filter(i).is_some()),
+            audio_export::AudioExport::processed,
+        );
+        if format.output == "webm" && grouped.is_none() && any_gain {
+            return Err(MediaError::Incompatible("WebM exports keep the original audio"));
+        }
         if full.merge_audio && selected.len() < 2 {
             return Err(MediaError::InvalidSource("Merging audio needs at least two selected tracks"));
         }
@@ -530,7 +643,48 @@ impl MediaService {
             return Err(MediaError::InvalidSource("Output height must be at least 16 and bitrate positive"));
         }
 
+        let copy_only = !reencode_video && !reencode_audio && !any_gain;
+        let needs_copy_cut = !reencode_video && !copy_only;
+        let default_store;
+        let selected_layout = if grouped.is_none() {
+            info.audio_layout.as_ref().map(|layout| audio_export::select_layout(layout, &audio, selected, full.merge_audio))
+        } else {
+            None
+        };
+        let output_layout = grouped.as_ref().map(|plan| &plan.layout).or(selected_layout.as_ref());
+        let expected_audio = output_layout.map_or(if full.merge_audio { 1 } else { selected.len() }, |layout| layout.streams.len());
+        let replacement = if full.destination == Destination::Overwrite {
+            let store = match &self.recovery {
+                Some(store) => store,
+                None => {
+                    default_store = recovery::RecoveryStore::new(&self.clips_dir, None, Default::default())?;
+                    &default_store
+                }
+            };
+            let source_bytes = fs::metadata(&source)?.len();
+            let mut estimate = recovery::export_estimate(
+                source_bytes, request.end - request.start,
+                settings.video_kbps, reencode_video, (reencode_audio || any_gain).then_some(expected_audio),
+            );
+            if needs_copy_cut {
+                estimate = estimate.saturating_add(source_bytes);
+            }
+            Some(store.begin_replace(&source, estimate)?)
+        } else {
+            None
+        };
         let parent = source.parent().expect("resolved clip has a parent");
+        let staging = Staging::new(parent)?;
+        progress(0.0);
+        // Accurate seeking acts on decoded streams only. First establish the
+        // packet-aligned cut for all streams, then process audio on that timeline.
+        let cut = if needs_copy_cut {
+            let cut = staging.create(Artifact::Origin)?;
+            self.copy_cut(&source, format, video.index, request.start, length, cut.path(), cancel)?;
+            Some(cut)
+        } else {
+            None
+        };
         let end_s = request.end.as_secs_f64();
         let journal = read_markers(&source);
         let rows = if journal.is_empty() {
@@ -544,7 +698,14 @@ impl MediaService {
         let start_s = if rows.is_empty() || reencode_video {
             request.start.as_secs_f64()
         } else {
-            self.copy_origin(&source, format, request.start, cancel).unwrap_or_else(|| request.start.as_secs_f64())
+            let origin = if let Some(cut) = &cut {
+                self.copy_origin(&source, format, video.index, info.start_time, request.start, cut.path(), cancel)
+            } else {
+                let sample = staging.create(Artifact::Origin)?;
+                self.copy_cut(&source, format, video.index, request.start, length.min(300_000), sample.path(), cancel)?;
+                self.copy_origin(&source, format, video.index, info.start_time, request.start, sample.path(), cancel)
+            };
+            origin?
         };
         let rows: Vec<_> = rows.into_iter()
             .filter(|row| row.start >= request.start.as_secs_f64() && row.start <= end_s)
@@ -554,27 +715,9 @@ impl MediaService {
                 title: row.title,
             })
             .collect();
-        let metadata = chapters::metadata_file(parent, &rows, format)?;
-        let default_store;
-        let expected_audio = if full.merge_audio { 1 } else { selected.len() };
-        let replacement = if full.destination == Destination::Overwrite {
-            let store = match &self.recovery {
-                Some(store) => store,
-                None => {
-                    default_store = recovery::RecoveryStore::new(&self.clips_dir, None, Default::default())?;
-                    &default_store
-                }
-            };
-            let estimate = recovery::export_estimate(
-                fs::metadata(&source)?.len(), request.end - request.start,
-                settings.video_kbps, reencode_video, reencode_audio.then_some(expected_audio),
-            );
-            Some(store.begin_replace(&source, estimate)?)
-        } else {
-            None
-        };
+        let metadata = chapters::metadata_file(&rows, format, || staging.create(Artifact::Metadata))?;
         let new_file = if replacement.is_none() {
-            Some(tempfile::Builder::new().prefix(".shadowless-trim-").tempfile_in(parent)?.into_temp_path())
+            Some(staging.create(Artifact::Output)?.into_temp_path())
         } else {
             None
         };
@@ -595,45 +738,54 @@ impl MediaService {
                 "pipe:1",
                 "-abort_on",
                 "empty_output_stream",
-                "-ss",
-            ])
-            .arg(format!("{start}us"));
+            ]);
+        if cut.is_some() {
+            command.arg("-copyts");
+        } else {
+            command.arg("-ss").arg(format!("{start}us"));
+        }
         input_options(&mut command, format);
         // `-t` on the INPUT limits what is read; as an output option ffmpeg would also drop every chapter that starts
         // after it, which loses chapters when a stream copy keeps keyframe preroll (output timeline is longer than `-t`).
-        let copy_only = !reencode_video && !reencode_audio;
         if copy_only {
             command.arg("-t").arg(format!("{length}us"));
         }
-        command.arg("-i").arg(&source);
+        command.arg("-i").arg(cut.as_ref().map_or(source.as_path(), |cut| cut.path()));
         chapters::chapter_input(&mut command, metadata.as_ref());
         chapters::chapter_map(&mut command, metadata.as_ref(), format);
-        if !copy_only {
+        audio_layout::map_layout(&mut command, format, output_layout);
+        if reencode_video {
             command.arg("-t").arg(format!("{length}us"));
         }
         command
             .arg("-map")
-            .arg(format!("0:{}", video.index));
-        if full.merge_audio {
-            // One mixed track; `normalize=0` keeps each source at its own level instead of dividing by the count.
-            let inputs: String = selected.iter().map(|i| format!("[0:{i}]")).collect();
-            command
-                .arg("-filter_complex")
-                .arg(format!("{inputs}amix=inputs={}:normalize=0:duration=longest[mixed]", selected.len()))
-                .args(["-map", "[mixed]"]);
+            .arg(if cut.is_some() { "0:v:0".into() } else { format!("0:{}", video.index) });
+        let audio_ordinal = |index: u32| audio.iter().position(|&input| input == index).expect("validated audio stream");
+        let audio_stream = |index: u32| info.streams.iter().find(|track| track.index == index).expect("validated audio stream");
+        let mut mix_channels = None;
+        if let Some(plan) = &grouped {
+            plan.map(&mut command);
+        } else if full.merge_audio {
+            let inputs = selected.iter().map(|&index| (audio_ordinal(index), audio_stream(index)));
+            mix_channels = Some(audio_export::map_legacy_mix(&mut command, inputs, settings));
         } else {
-            for index in selected {
-                command.arg("-map").arg(format!("0:{index}"));
+            for &index in selected {
+                command.arg("-map").arg(format!("0:a:{}", audio_ordinal(index)));
             }
         }
-        if !reencode_video && !reencode_audio {
+        if !reencode_video && !reencode_audio && !any_gain {
             command.args(["-c", "copy"]);
         } else {
             if reencode_video {
                 let hevc = settings.video_codec == Some(VideoCodec::Hevc);
-                command.args(["-c:v", if hevc { "libx265" } else { "libx264" }, "-preset", "veryfast", "-pix_fmt", "yuv420p"]);
+                if format.output == "webm" {
+                    command.args(["-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-pix_fmt", "yuv420p"]);
+                } else {
+                    command.args(["-c:v", if hevc { "libx265" } else { "libx264" }, "-preset", "veryfast", "-pix_fmt", "yuv420p"]);
+                }
                 match settings.video_kbps {
                     Some(kbps) => command.arg("-b:v").arg(format!("{kbps}k")),
+                    None if format.output == "webm" => command.args(["-crf", "30", "-b:v", "0"]),
                     None => command.args(["-crf", if hevc { "22" } else { "18" }]),
                 };
                 if let Some(height) = settings.max_height {
@@ -645,20 +797,63 @@ impl MediaService {
             } else {
                 command.args(["-c:v", "copy"]);
             }
-            if reencode_audio {
-                let opus = settings.audio_codec == Some(AudioCodec::Opus);
-                command.args(["-c:a", if opus { "libopus" } else { "aac" }, "-b:a", "192k"]);
+            if let Some(plan) = &grouped {
+                plan.codecs(&mut command, reencode_audio, |index| {
+                    let source_codec = info.streams.iter().find(|s| s.index == index).and_then(|s| s.codec.as_deref());
+                    let opus = format.output == "webm" || settings.audio_codec == Some(AudioCodec::Opus)
+                        || (!reencode_audio && source_codec == Some("opus"));
+                    if opus { "libopus" } else { "aac" }
+                });
+            } else if reencode_audio {
+                let opus = format.output == "webm" || settings.audio_codec == Some(AudioCodec::Opus);
+                let codec = if opus { "libopus" } else { "aac" };
+                if let Some(channels) = mix_channels {
+                    audio_export::map_audio_codec(&mut command, 0, codec, channels);
+                } else {
+                    for (position, &index) in selected.iter().enumerate() {
+                        audio_export::map_audio_codec(&mut command, position, codec, audio_stream(index).channels.unwrap_or(2));
+                        if let Some(filter) = settings.gain_filter(position) {
+                            command.arg(format!("-filter:a:{position}")).arg(filter);
+                        }
+                    }
+                }
             } else {
+                // Only the changed tracks are re-encoded (in the codec they already use); the rest stay stream copies.
                 command.args(["-c:a", "copy"]);
+                for (position, filter) in (0..selected.len()).filter_map(|p| settings.gain_filter(p).map(|f| (p, f))) {
+                    let source_codec = info.streams.iter().find(|s| s.index == selected[position]).and_then(|s| s.codec.as_deref());
+                    let opus = settings.audio_codec == Some(AudioCodec::Opus) || (settings.audio_codec.is_none() && source_codec == Some("opus"));
+                    audio_export::map_audio_codec(&mut command, position, if opus { "libopus" } else { "aac" },
+                        audio_stream(selected[position]).channels.unwrap_or(2));
+                    command.arg(format!("-filter:a:{position}")).arg(filter);
+                }
             }
         }
-        command.args(["-avoid_negative_ts", "make_zero"]);
+        if format.input == "matroska" {
+            command.args(["-default_mode", "passthrough"]);
+        }
+        if let Some(plan) = &grouped {
+            for (position, language) in plan.languages().enumerate() {
+                audio_export::map_audio_metadata(&mut command, position, None, language);
+            }
+        } else if full.merge_audio {
+            let language = audio_export::common_language(selected.iter().map(|&index| audio_stream(index)));
+            audio_export::map_audio_metadata(&mut command, 0, Some("Mix"), language);
+        } else {
+            for (position, &index) in selected.iter().enumerate() {
+                let stream = audio_stream(index);
+                let title = if output_layout.is_none() { stream.title() } else { None };
+                audio_export::map_audio_metadata(&mut command, position, title, audio_export::language(stream));
+            }
+        }
+        // The copy cut already has a playback timeline. Keep its video
+        // PTS and chapter positions when the audio encoder adds priming.
+        command.args(["-avoid_negative_ts", if cut.is_some() { "disabled" } else { "make_zero" }]);
         if format.input == "mov" {
             command.args(["-movflags", "+faststart"]);
         }
         command.args(["-f", format.output, "-y"]).arg(temporary);
 
-        progress(0.0);
         let position = Arc::new(AtomicI64::new(0));
         let reported = Arc::clone(&position);
         let mut last = 0.0;
@@ -678,9 +873,16 @@ impl MediaService {
         if fs::metadata(temporary)?.len() == 0 {
             return Err(MediaError::EmptyExport);
         }
+        if replacement.is_some() || output_layout.is_some() {
+            let output = self.probe_clip(temporary, format, cancel)?;
+            if output_layout.is_some() && output.audio_layout.as_ref() != output_layout {
+                return Err(MediaError::InvalidSource("Export audio layout failed verification"));
+            }
+            if replacement.is_some() {
+                recovery::verify_export(&output, expected_audio, request.end - request.start, info.duration, reencode_video)?;
+            }
+        }
         let destination = if let Some(replacement) = replacement {
-            let output = self.probe_clip(replacement.path(), format, cancel)?;
-            recovery::verify_export(&output, expected_audio, request.end - request.start, info.duration, reencode_video)?;
             replacement.publish(cancel)?
         } else {
             publish(new_file.expect("new-file export has a temporary path"), &source, "_trimmed", cancel)?
@@ -704,6 +906,7 @@ impl MediaService {
         }
         let mut resolved = Vec::new();
         let mut layout: Option<(String, Vec<(StreamKind, Option<String>, Option<u32>, Option<u32>, Option<u32>)>)> = None;
+        let mut audio_layout = None;
         let mut total = Duration::ZERO;
         let mut rows = Vec::new();
         let mut chapter_tracks = Vec::new();
@@ -730,10 +933,13 @@ impl MediaService {
             let journal = read_markers(&path);
             let chapter_probe = self.probe_chapters(&path, format, cancel)?;
             if resolved.is_empty() {
+                audio_layout = info.audio_layout;
                 chapter_tracks = chapter_probe.streams.iter()
                     .filter(|track| chapter_probe.is_chapter_track(track, format))
                     .map(|track| track.index)
                     .collect();
+            } else if audio_layout != info.audio_layout {
+                audio_layout = None;
             }
             let offset = total.as_secs_f64();
             let duration = info.duration.as_secs_f64();
@@ -755,7 +961,8 @@ impl MediaService {
         let format = resolved[0].1;
         let first = resolved[0].0.clone();
         let parent = first.parent().expect("resolved clip has a parent");
-        let mut list = tempfile::Builder::new().prefix(".shadowless-merge-").suffix(".txt").tempfile_in(parent)?;
+        let staging = Staging::new(parent)?;
+        let mut list = staging.create(Artifact::Concat)?;
         for (path, _, duration) in &resolved {
             let text = path.to_str().ok_or(MediaError::InvalidSource("Clip path is not UTF-8"))?;
             if text.contains(['\n', '\r']) {
@@ -765,14 +972,15 @@ impl MediaService {
             writeln!(list, "file '{}'", text.replace('\'', "'\\''"))?;
             writeln!(list, "duration {}us", duration.as_micros())?;
         }
-        let metadata = chapters::metadata_file(parent, &rows, format)?;
-        let temporary = tempfile::Builder::new().prefix(".shadowless-merge-").tempfile_in(parent)?.into_temp_path();
+        let metadata = chapters::metadata_file(&rows, format, || staging.create(Artifact::Metadata))?;
+        let temporary = staging.create(Artifact::Output)?.into_temp_path();
         let mut command = Command::new(&self.tools.ffmpeg);
         command
             .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-xerror", "-progress", "pipe:1", "-protocol_whitelist", "file", "-f", "concat", "-safe", "0", "-fflags", "+genpts+igndts", "-i"])
             .arg(list.path());
         chapters::chapter_input(&mut command, metadata.as_ref());
         chapters::chapter_map(&mut command, metadata.as_ref(), format);
+        audio_layout::map_layout(&mut command, format, audio_layout.as_ref());
         command.args(["-map", "0"]);
         for index in chapter_tracks {
             command.args(["-map", &format!("-0:{index}")]);
@@ -809,48 +1017,51 @@ impl MediaService {
         Ok(destination)
     }
 
-    /// Source time that becomes 0 in a stream-copied trim starting at `start`. ffmpeg starts at the video keyframe
-    /// at or before `start` and shifts the timeline by a container-dependent decode delay, so it is MEASURED: a tiny
-    /// stream-copy of the first 0.3 s gives the output pts of that keyframe, the source gives its pts.
-    /// `None` when anything fails (callers fall back to `start`).
-    fn copy_origin(&self, source: &Path, format: Format, start: Duration, cancel: &CancellationToken) -> Option<f64> {
+    /// Establish a packet-aligned interval before any decoding or filtering.
+    fn copy_cut(
+        &self, source: &Path, format: Format, video: u32, start: Duration,
+        length_us: u128, output: &Path, cancel: &CancellationToken,
+    ) -> Result<(), MediaError> {
+        let mut command = Command::new(&self.tools.ffmpeg);
+        command.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y", "-ss"])
+            .arg(format!("{}us", start.as_micros()))
+            .arg("-t").arg(format!("{length_us}us"));
+        input_options(&mut command, format);
+        command.arg("-i").arg(source)
+            .arg("-map").arg(format!("0:{video}"))
+            .args(["-map", "0:a?", "-map_chapters", "-1", "-c", "copy", "-avoid_negative_ts", "make_zero",
+                "-f", format.output]).arg(output);
+        process::run(command, cancel, Duration::from_secs(300), process::read_probe, || {})?;
+        Ok(())
+    }
+
+    /// Match the first copied video packet to its source PTS, including the
+    /// demuxer's start time and the muxer's decode-timestamp shift.
+    fn copy_origin(
+        &self, source: &Path, format: Format, video: u32, source_start: f64,
+        start: Duration, cut: &Path, cancel: &CancellationToken,
+    ) -> Result<f64, MediaError> {
         #[derive(Deserialize)]
         struct Packets { packets: Vec<Packet> }
         #[derive(Deserialize)]
-        struct Packet { pts_time: Option<String>, flags: Option<String> }
-        let first_pts = |path: &Path, interval: Option<String>, pick_last: bool| -> Option<f64> {
+        struct Packet { pts_time: Option<String> }
+
+        let first_pts = |path: &Path, selector: &str, interval: &str| -> Result<f64, MediaError> {
             let mut command = Command::new(&self.tools.ffprobe);
-            command.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "json"]);
-            match interval {
-                Some(i) => { command.args(["-read_intervals", &i]); }
-                None => { command.args(["-read_intervals", "%+#1"]); }
-            }
+            command.args(["-v", "error", "-select_streams", selector, "-show_entries", "packet=pts_time",
+                "-read_intervals", interval, "-of", "json"]);
             input_options(&mut command, format);
             command.arg("-i").arg(path);
-            let output = process::run(command, cancel, Duration::from_secs(15), process::read_probe, || {}).ok()?;
-            let parsed: Packets = serde_json::from_slice(&output).ok()?;
-            let key = pick_last;
-            let mut times = parsed.packets.iter().filter(|p| !key || p.flags.as_deref().is_some_and(|f| f.contains('K')))
-                .filter_map(|p| p.pts_time.as_ref()?.parse::<f64>().ok());
-            if key { times.last() } else { times.next() }
+            let output = process::run(command, cancel, Duration::from_secs(15), process::read_probe, || {})?;
+            let parsed: Packets = serde_json::from_slice(&output).map_err(MediaError::InvalidProbe)?;
+            parsed.packets.first().and_then(|packet| packet.pts_time.as_deref())
+                .and_then(|pts| pts.parse::<f64>().ok()).filter(|pts| pts.is_finite())
+                .ok_or(MediaError::InvalidSource("Cannot locate copied video on the chapter timeline"))
         };
-        // Last video keyframe within 60 s before `start` (typical GOPs are 1-10 s).
-        let from = (start.as_secs_f64() - 60.0).max(0.0);
-        let keyframe = first_pts(source, Some(format!("{from}%{}", start.as_secs_f64())), true)?;
-        if !keyframe.is_finite() || keyframe > start.as_secs_f64() + 0.001 {
-            return None;
-        }
-        let parent = source.parent()?;
-        let probe_file = tempfile::Builder::new().prefix(".shadowless-origin-").suffix(&format!(".{}", format.output)).tempfile_in(parent).ok()?;
-        let mut command = Command::new(&self.tools.ffmpeg);
-        command.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss"]).arg(format!("{}us", start.as_micros()));
-        input_options(&mut command, format);
-        command.arg("-i").arg(source).args(["-t", "0.3", "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero", "-f", format.output]).arg(probe_file.path());
-        // Bounded by -t 0.3 and a timeout; killed on cancel.
-        process::run(command, cancel, Duration::from_secs(20), process::read_probe, || {}).ok()?;
-        let out_pts = first_pts(probe_file.path(), None, false)?;
-        let origin = keyframe - out_pts;
-        (origin.is_finite() && origin >= 0.0 && origin <= start.as_secs_f64() + 0.001).then_some(origin)
+        let target = source_start + start.as_secs_f64();
+        let source_pts = first_pts(source, &video.to_string(), &format!("{target:.6}%+#1"))?;
+        let cut_pts = first_pts(cut, "v:0", "%+#1")?;
+        Ok(source_pts - source_start - cut_pts)
     }
 
     fn probe_clip(
@@ -868,12 +1079,15 @@ impl MediaService {
         #[derive(Deserialize)]
         struct ProbeFormat {
             duration: Option<String>,
+            start_time: Option<String>,
+            #[serde(default)]
+            tags: std::collections::BTreeMap<String, String>,
         }
 
         let mut command = Command::new(&self.tools.ffprobe);
         command.args([
             "-v", "error", "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,width,height,channels,avg_frame_rate,bit_rate:stream_tags=title,name,handler_name:stream_disposition=attached_pic",
+            "format=duration,start_time:format_tags=shadowless_audio_layout:stream=index,codec_type,codec_name,width,height,channels,channel_layout,sample_rate,avg_frame_rate,bit_rate:stream_tags=title,name,handler_name,language:stream_disposition=attached_pic",
             "-of", "json",
         ]);
         input_options(&mut command, format);
@@ -885,7 +1099,7 @@ impl MediaService {
             process::read_probe,
             || {},
         )?;
-        let probe: Probe = serde_json::from_slice(&output).map_err(MediaError::InvalidProbe)?;
+        let mut probe: Probe = serde_json::from_slice(&output).map_err(MediaError::InvalidProbe)?;
         let duration = probe
             .format
             .duration
@@ -894,9 +1108,26 @@ impl MediaService {
             .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
             .filter(|duration| !duration.is_zero())
             .ok_or(MediaError::MissingDuration)?;
+        let audio = || probe.streams.iter().filter(|stream| stream.kind == StreamKind::Audio);
+        let audio_layout = probe.format.tags.iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(audio_layout::TAG))
+            .and_then(|(_, tag)| AudioLayout::from_tag(tag))
+            .filter(|layout| layout.streams.len() == audio().count() && audio().zip(&layout.streams).all(|(track, stream)| {
+                let title = if format.input == "mov" { &track.tags.handler_name } else { &track.tags.title };
+                title.as_deref() == Some(layout.title(stream))
+            }));
+        if let Some(layout) = &audio_layout {
+            let audio = probe.streams.iter_mut().filter(|stream| stream.kind == StreamKind::Audio);
+            for (track, stream) in audio.zip(&layout.streams) {
+                track.layout_title = Some(layout.title(stream).into());
+            }
+        }
         Ok(ClipInfo {
             duration,
             streams: probe.streams,
+            audio_layout,
+            start_time: probe.format.start_time.as_deref()
+                .and_then(|value| value.parse::<f64>().ok()).filter(|time| time.is_finite()).unwrap_or(0.0),
         })
     }
 
@@ -976,6 +1207,8 @@ fn publish(
     suffix: &str,
     cancel: &CancellationToken,
 ) -> Result<PathBuf, MediaError> {
+    cancel.check()?;
+    fs::OpenOptions::new().write(true).open(&temporary)?.sync_all()?;
     let stem = source.file_stem().expect("supported clip has a stem");
     let extension = source.extension().expect("supported clip has an extension");
     for number in 1u64.. {

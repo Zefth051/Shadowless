@@ -1,6 +1,8 @@
 import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../../theme.slint";
 import { SettingsGroup } from "../../controls.slint";
+import { AudioGroups } from "audio-groups.slint";
+import { AudioGroupRow } from "../../types.slint";
 import { SectionHeader, SettingRow, StackedRow, ToggleRow, SegmentStrip, DarkCombo } from "../../settings-controls.slint";
 
 // AUDIO section (SettingsWindow.xaml 1262-1431). Device and application-track choices go through `stage-audio`.
@@ -16,6 +18,13 @@ export component AudioSection inherits VerticalLayout {
     in property <string> app-text;
     in property <string> app-status;
     in property <string> app-hint;
+    in property <[string]> prefs;
+    pure function boost-label(v: string) -> string { return v == "0" ? "0 dB" : v + " dB"; }
+    in property <[AudioGroupRow]> groups;
+    in property <string> groups-summary;
+    in property <string> groups-warning;
+    in property <string> groups-notice;
+    callback group-action(string, string, string);
     callback stage(string, string);
     callback stage-audio(string, string);
     spacing: 8px;
@@ -39,39 +48,33 @@ export component AudioSection inherits VerticalLayout {
                 label: @tr("Boost");
                 hint: @tr("Excessive boost may clip microphone audio");
                 help-body: @tr("Raises microphone gain before encoding. Use it when 100% volume is still quiet. Too much boost also raises noise and can make loud speech distort.");
-                enabled: false;
-                DarkCombo { labels: ["100%"]; values: ["100"]; current: "100"; enabled: false; }
+                enabled: root.enabled && root.mic;
+                DarkCombo { labels: ["0 dB", "5 dB", "10 dB", "15 dB", "20 dB"]; values: ["0", "5", "10", "15", "20"]; current: root.boost-label(root.prefs[6]); picked(v) => { root.stage("mic_boost_db", v); } }
             }
             StackedRow {
-                label: @tr("Audio tracks");
-                help-body: @tr("Mixed audio is easiest to share. Separate mode records system audio, the detected game, and microphone on independent tracks. It captures audio across output devices. Game audio is excluded from the system track; without a detected game, the game track is silent.");
-                enabled: false;
-                SegmentStrip { labels: [@tr("One mixed track"), @tr("Separate tracks")]; values: ["mixed", "separate"]; current: "mixed"; enabled: false; }
-            }
-            StackedRow {
-                label: @tr("Application audio");
-                help-body: @tr("Choose which apps Shadowless records and assign each one to a track. Unchecked apps are excluded. Available track count depends on the selected audio codec.");
+                label: @tr("Audio groups");
+                help-body: @tr("Each group becomes one track in the clip (or one per source when set to separate tracks), named after the group. Pick sources from the detected list; sources that are not running stay assigned and keep a silent track, so track numbers never shift. The recorder limits how many tracks a clip can have.");
                 enabled: root.enabled;
-                LineEdit {
-                    placeholder-text: @tr("e.g. Game+Chat, Music");
-                    text: root.app-text;
-                    accepted(v) => { root.stage-audio("app", v); }
+                AudioGroups {
+                    enabled: root.enabled;
+                    groups: root.groups;
+                    summary: root.groups-summary;
+                    warning: root.groups-warning;
+                    notice: root.groups-notice != "" ? root.groups-notice : root.app-status;
+                    action(a, id, arg) => { root.group-action(a, id, arg); }
                 }
-                if root.app-status != "" : Text { text: root.app-status; font-size: 11px; color: Theme.accent; wrap: word-wrap; }
-                if root.app-hint != "" : Text { text: root.app-hint; font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }
-            }
-            ToggleRow {
-                label: @tr("System + selected apps");
-                help-body: @tr("System records all audio except the selected applications, on the first unused track (1–6).");
-                enabled: root.enabled;
-                checked: root.isolate;
-                toggled(v) => { root.stage("isolate_apps", v ? "on" : "off"); }
             }
             SettingRow {
                 label: @tr("Audio codec");
                 help-body: @tr("AAC saves as MP4 and works with almost every player and editor. Opus is efficient and sounds good at lower bitrates, but uses MKV and may need a modern editor.");
-                enabled: false;
-                DarkCombo { labels: ["AAC", "Opus"]; values: ["aac", "opus"]; current: "opus"; enabled: false; }
+                enabled: root.enabled;
+                DarkCombo { labels: ["AAC", "Opus"]; values: ["aac", "opus"]; current: root.prefs[7] == "opus" ? "Opus" : "AAC"; picked(v) => { root.stage("audio_codec", v); } }
+            }
+            SettingRow {
+                label: @tr("Audio bitrate");
+                help-body: @tr("Per track. Auto lets the recorder choose. A higher value costs about 0.7 MB per minute for every 96 kbps and per track.");
+                enabled: root.enabled;
+                DarkCombo { labels: [@tr("Auto"), "96 kbps", "128 kbps", "192 kbps", "256 kbps"]; values: ["0", "96", "128", "192", "256"]; current: root.prefs[8] == "0" ? @tr("Auto") : root.prefs[8] + " kbps"; picked(v) => { root.stage("audio_bitrate_kbps", v); } }
             }
         }
     }

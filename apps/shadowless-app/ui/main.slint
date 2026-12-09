@@ -2,7 +2,7 @@ import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "
 import { Chip, Card, KeyCapture, Heading, Detail } from "widgets.slint";
 import { Theme } from "theme.slint";
 import { Tr } from "tr.slint";
-import { ShortcutRow, TrackRow, Clip, Action, EditorMarker, RecoveryEntry } from "types.slint";
+import { ShortcutRow, TrackRow, Clip, Action, EditorMarker, RecoveryEntry, AudioGroupRow, EditorAudioRow } from "types.slint";
 import { DashboardPage } from "pages/dashboard.slint";
 import { LibraryPage } from "pages/library.slint";
 import { PlayerPage } from "pages/player.slint";
@@ -59,6 +59,8 @@ export component MainWindow inherits Window {
     callback toggle-pause();
     callback seek(float);
     callback leave-player();
+    /// Close button on the home page: the layer-shell host hides the overlay (no-op in a desktop window).
+    callback hide-overlay();
     in property <bool> player-available;
     in-out property <string> player-error;
     in-out property <[TrackRow]> player-tracks: [];
@@ -98,6 +100,18 @@ export component MainWindow inherits Window {
     in-out property <int> editor-out-height: 0;
     in-out property <string> editor-out-kbps: "";
     in-out property <bool> editor-out-merge: false;
+    in-out property <int> editor-master-gain: 0;
+    in-out property <bool> editor-limiter: false;
+    callback reset-track-gains();
+    in-out property <[EditorAudioRow]> editor-audio-rows;
+    in-out property <string> editor-audio-mode: "streams";
+    in-out property <string> editor-audio-summary;
+    in-out property <string> editor-audio-warn;
+    in-out property <bool> editor-destroy-ack: false;
+    in-out property <bool> editor-audio-open: false;
+    callback audio-row-action(int, string);
+    callback audio-mode-changed(string);
+    callback destroy-ack-changed(bool);
     in-out property <float> editor-playhead-ms: 0;
     in-out property <int> editor-embedded-chapters: -1;
     callback seek-editor(float);
@@ -160,6 +174,26 @@ export component MainWindow inherits Window {
     in-out property <[string]> audio-input-labels: [];
     in-out property <string> audio-output-current;
     in-out property <string> audio-input-current;
+    in-out property <[string]> prefs;
+    in-out property <[string]> display-ids;
+    in-out property <[string]> display-labels;
+    in-out property <string> gpu-text;
+    // Windows only: set from what the recorder host advertises. win-available stays false on Linux.
+    in-out property <bool> win-available: false;
+    in-out property <[string]> win-gpu-ids;
+    in-out property <[string]> win-gpu-labels;
+    in-out property <string> win-gpu-current;
+    in-out property <[string]> win-method-ids;
+    in-out property <[string]> win-method-labels;
+    in-out property <string> win-method-current;
+    in-out property <bool> win-restart: false;
+    in-out property <string> win-note;
+    in-out property <string> win-error;
+    in-out property <[AudioGroupRow]> audio-groups;
+    in-out property <string> audio-groups-summary;
+    in-out property <string> audio-groups-warning;
+    in-out property <string> audio-groups-notice;
+    callback audio-group-action(string, string, string);
     in-out property <string> audio-app-text;
     in-out property <string> audio-app-status;
     in-out property <string> audio-app-hint;
@@ -209,7 +243,7 @@ export component MainWindow inherits Window {
         open-settings() => { root.page = "settings"; }
         cancel-settings() => { root.discard-settings(); root.page = "dashboard"; }
         done() => { root.commit-settings(); }
-        close() => { if (root.page == "player") { root.leave-player(); } if (root.page == "settings") { root.discard-settings(); } root.page = "dashboard"; }
+        close() => { if (root.page == "dashboard") { root.hide-overlay(); } if (root.page == "player") { root.leave-player(); } if (root.page == "settings") { root.discard-settings(); } root.page = "dashboard"; }
 
     if page == "dashboard" : DashboardPage {
         width: parent.width;
@@ -289,6 +323,16 @@ export component MainWindow inherits Window {
         height: root.editor-fullscreen ? root.height : root.height - 78px;   // compact chrome: 52 px header + 26 px footer; none in full screen
         actions-enabled: root.actions-enabled;
         cancel-trim() => { root.cancel-trim(); }
+        reset-track-gains() => { root.reset-track-gains(); }
+        editor-audio-rows: root.editor-audio-rows;
+        editor-audio-mode <=> root.editor-audio-mode;
+        editor-audio-summary: root.editor-audio-summary;
+        editor-audio-warn: root.editor-audio-warn;
+        editor-destroy-ack <=> root.editor-destroy-ack;
+        audio-open <=> root.editor-audio-open;
+        audio-row-action(i, a) => { root.audio-row-action(i, a); }
+        audio-mode-changed(m) => { root.audio-mode-changed(m); }
+        destroy-ack-changed(v) => { root.destroy-ack-changed(v); }
         step-clip(d) => { root.step-clip(d); }
         video-rect(x, y, w, h) => { root.editor-video-rect(x, y, w, h); }
         open-editor(n) => { root.open-editor(n); }
@@ -322,6 +366,8 @@ export component MainWindow inherits Window {
         editor-out-height <=> root.editor-out-height;
         editor-out-kbps <=> root.editor-out-kbps;
         editor-out-merge <=> root.editor-out-merge;
+        editor-master-gain <=> root.editor-master-gain;
+        editor-limiter <=> root.editor-limiter;
         editor-playhead-ms <=> root.editor-playhead-ms;
         editor-embedded-chapters: root.editor-embedded-chapters;
         seek-editor(a0) => { root.seek-editor(a0); }
@@ -359,6 +405,25 @@ export component MainWindow inherits Window {
         actions-enabled: root.actions-enabled;
         pending-count: root.pending-count;
         replay: root.replay;
+        prefs: root.prefs;
+        display-ids: root.display-ids;
+        display-labels: root.display-labels;
+        gpu-text: root.gpu-text;
+        win-available: root.win-available;
+        win-gpu-ids: root.win-gpu-ids;
+        win-gpu-labels: root.win-gpu-labels;
+        win-gpu-current: root.win-gpu-current;
+        win-method-ids: root.win-method-ids;
+        win-method-labels: root.win-method-labels;
+        win-method-current: root.win-method-current;
+        win-restart: root.win-restart;
+        win-note: root.win-note;
+        win-error: root.win-error;
+        audio-groups: root.audio-groups;
+        audio-groups-summary: root.audio-groups-summary;
+        audio-groups-warning: root.audio-groups-warning;
+        audio-groups-notice: root.audio-groups-notice;
+        audio-group-action(a, id, arg) => { root.audio-group-action(a, id, arg); }
         audio-app-hint: root.audio-app-hint;
         audio-app-text: root.audio-app-text;
         audio-app-status: root.audio-app-status;
@@ -479,5 +544,7 @@ export component MainWindow inherits Window {
         open: root.editor-busy;
         status: @tr("Saving clip…");
         progress: root.editor-progress;
+        cancellable: root.page == "editor";
+        cancel() => { root.cancel-trim(); }
     }
 }

@@ -39,6 +39,8 @@ public sealed class EncoderCapabilities
             ? encoders
             : [];
 
+    public IEnumerable<CodecCapability> Encoders => _codecs.Values.SelectMany(encoders => encoders);
+
     public CodecCapability? Preferred(string codec) =>
         Candidates(codec).FirstOrDefault();
 

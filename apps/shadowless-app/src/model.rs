@@ -94,6 +94,8 @@ impl Dashboard {
             }
             CoreEvent::Other(line) => line,
             CoreEvent::Interactive(_)
+            | CoreEvent::AudioCatalogChanged
+            | CoreEvent::AudioSource { .. }
             | CoreEvent::ToastOff
             | CoreEvent::LibraryChanged
             | CoreEvent::TrimProgress(_)

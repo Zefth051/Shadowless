@@ -6,17 +6,34 @@ export component VideoSection inherits VerticalLayout {
     in property <bool> enabled: true;
     in property <string> codec;
     in property <string> fps;
+    in property <[string]> prefs;
+    in property <[string]> display-ids;
+    in property <[string]> display-labels;
+    in property <string> gpu-text;
+    in property <bool> win-available;
+    in property <[string]> win-gpu-ids;
+    in property <[string]> win-gpu-labels;
+    in property <string> win-gpu-current;
+    in property <[string]> win-method-ids;
+    in property <[string]> win-method-labels;
+    in property <string> win-method-current;
+    in property <bool> win-restart;
+    in property <string> win-note;
+    in property <string> win-error;
+    pure function bitrate-label(v: string) -> string { return v == "10000" ? @tr("10 Mbps") : v == "20000" ? @tr("20 Mbps") : v == "35000" ? @tr("35 Mbps") : v == "50000" ? @tr("50 Mbps") : v == "80000" ? @tr("80 Mbps") : @tr("Auto · adaptive load"); }
+    pure function res-label(v: string) -> string { return v == "source" ? @tr("Same as source") : v; }
     callback stage(string, string);
     spacing: 8px;
     SectionHeader { text: @tr("VIDEO"); }
     SettingsGroup {
         VerticalLayout {
-            StackedRow {
+            SettingRow {
                 divider: false;
-                label: @tr("Source");
-                help-body: @tr("Desktop records the selected monitor and automatically switches to direct Game Capture when a fullscreen game appears. Game Capture waits for any fullscreen game and never records the desktop. The replay buffer stays active in both modes.");
-                enabled: false;
-                SegmentStrip { labels: [@tr("Desktop"), @tr("Game")]; values: ["desktop", "game"]; current: "desktop"; enabled: false; }
+                label: @tr("Display");
+                hint: @tr("Records the whole selected monitor. Game-only capture is planned for 0.4.1.");
+                help-body: @tr("Automatic records the primary display. A monitor that is unplugged later falls back to Automatic when recording starts. Applies to the next capture start.");
+                enabled: root.enabled;
+                DarkCombo { menu-width: 320px; labels: root.display-labels; values: root.display-ids; current: root.prefs[9]; picked(v) => { root.stage("capture_source", v); } }
             }
             StackedRow {
                 label: @tr("Codec");
@@ -31,15 +48,21 @@ export component VideoSection inherits VerticalLayout {
             }
             SettingRow {
                 label: @tr("Bitrate");
-                help-body: @tr("How much video data is written each second. Higher values keep fast motion cleaner, but use more RAM and disk space. 50 Mbps is roughly 375 MB per minute. Auto adapts to codec, resolution and FPS.");
-                enabled: false;
-                DarkCombo { labels: [@tr("Auto · adaptive load"), @tr("10 Mbps"), @tr("20 Mbps"), @tr("35 Mbps"), @tr("50 Mbps"), @tr("80 Mbps"), @tr("Custom")]; values: ["auto", "10", "20", "35", "50", "80", "custom"]; current: "auto"; enabled: false; }
+                help-body: @tr("How much video data is written each second. Higher values keep fast motion cleaner, but use more RAM and disk space. 50 Mbps is roughly 375 MB per minute. Auto adapts to codec, resolution and frame rate.");
+                enabled: root.enabled;
+                DarkCombo { labels: [@tr("Auto · adaptive load"), @tr("10 Mbps"), @tr("20 Mbps"), @tr("35 Mbps"), @tr("50 Mbps"), @tr("80 Mbps")]; values: ["0", "10000", "20000", "35000", "50000", "80000"]; current: root.bitrate-label(root.prefs[1]); picked(v) => { root.stage("video_bitrate_kbps", v); } }
             }
             SettingRow {
                 label: @tr("Recording resolution");
                 help-body: @tr("Source keeps the original dimensions. Lower resolution reduces GPU load, RAM use and file size, but also removes detail. It does not change monitor resolution.");
-                enabled: false;
-                DarkCombo { labels: [@tr("Same as source")]; values: ["source"]; current: "source"; enabled: false; }
+                enabled: root.enabled;
+                DarkCombo { labels: [@tr("Same as source"), "3840x2160", "2560x1440", "1920x1080", "1280x720"]; values: ["source", "3840x2160", "2560x1440", "1920x1080", "1280x720"]; current: root.res-label(root.prefs[2]); picked(v) => { root.stage("resolution", v); } }
+            }
+            StackedRow {
+                label: @tr("Container");
+                help-body: @tr("MP4 opens almost everywhere. MKV keeps the file readable if the recording is interrupted and stores track names. Applies to new recordings.");
+                enabled: root.enabled;
+                SegmentStrip { labels: ["MP4", "MKV"]; values: ["mp4", "mkv"]; current: root.prefs[3]; picked(v) => { root.stage("container", v); } }
             }
             StackedRow {
                 label: @tr("Frame rate");
@@ -52,11 +75,30 @@ export component VideoSection inherits VerticalLayout {
                     picked(v) => { root.stage("fps", v); }
                 }
             }
-            SettingRow {
+            // Windows only: the recorder host advertises adapters and methods; nothing is shown on Linux (GSR cannot honor a GPU choice).
+            if root.win-available : SettingRow {
+                label: @tr("Capture GPU");
+                hint: root.win-gpu-current == "Saved GPU not detected" ? root.win-note : root.win-restart ? @tr("Automatic is recommended. Applies when the recorder restarts: stop and start Instant Clip.") : @tr("Automatic is recommended.");
+                help-body: @tr("Automatic lets Shadowless use the GPU that drives the selected display. Choose a specific GPU only to test a capture problem; hybrid laptops do not always benefit from the discrete GPU. A saved GPU that is unplugged or renamed is never replaced silently: you get a message and can choose Automatic.");
+                enabled: root.enabled;
+                DarkCombo { menu-width: 360px; labels: root.win-gpu-labels; values: root.win-gpu-ids; current: root.win-gpu-current; picked(v) => { root.stage("capture_gpu", v); } }
+            }
+            if root.win-available : SettingRow {
+                label: @tr("Capture method");
+                hint: root.win-note != "" && root.win-gpu-current != "Saved GPU not detected" ? root.win-note : @tr("Applies when the recorder restarts.");
+                help-body: @tr("Automatic picks Desktop Duplication or Windows Graphics Capture and may use the other one if the first fails to start. An explicit choice is never changed behind your back; if it cannot record this display you get a message instead.");
+                enabled: root.enabled;
+                DarkCombo { menu-width: 320px; labels: root.win-method-labels; values: root.win-method-ids; current: root.win-method-current; picked(v) => { root.stage("capture_method", v); } }
+            }
+            if root.win-available && root.win-error != "" : SettingRow {
+                label: @tr("Capture problem");
+                hint: root.win-error;
+                help-body: @tr("The recorder reported this when it last tried to start.");
+            }
+            if root.gpu-text != "" : SettingRow {
                 label: @tr("Recording GPU");
-                help-body: @tr("Prefers discrete graphics by default. Choose integrated graphics to use the power-saving GPU. If the preferred GPU type is unavailable, Windows uses an available GPU. Changing this restarts capture.");
-                enabled: false;
-                DarkCombo { labels: [@tr("Discrete (default)"), @tr("Integrated / power saving")]; values: ["discrete", "integrated"]; current: "discrete"; enabled: false; }
+                hint: root.gpu-text;
+                help-body: @tr("The recorder uses the graphics card that drives the selected display and cannot be told to use another one on Linux (GPU Screen Recorder has no GPU option). Hardware encoding stays on; no CPU fallback is used during gameplay.");
             }
         }
     }

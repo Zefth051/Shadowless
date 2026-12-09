@@ -428,7 +428,10 @@ fn gsr_command(
                 let system_all_exists = app_count > 0 && tracks.iter().any(|t| matches!(t.role, TrackRole::System))
                     && !isolate;
                 let suffix = if system_all { " (all audio)" } else if system_all_exists && here(|r| matches!(r, TrackRole::Application(_))) { " (app)" } else { "" };
-                let mut track_arg = format!("name:Track {number}{suffix}");
+                // Group/source titles chosen by the user win over the generated "Track N" ones.
+                let title = config.audio.as_ref().and_then(|audio| audio.track_names.iter()
+                    .find(|(n, _)| n.get() == number).map(|(_, name)| name.clone()));
+                let mut track_arg = format!("name:{}", title.unwrap_or_else(|| format!("Track {number}{suffix}")));
                 for source in sources {
                     track_arg.push('|');
                     track_arg.push_str(&source);

@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { ShortcutRow } from "../types.slint";
+import { ShortcutRow, AudioGroupRow } from "../types.slint";
 import { UnsavedBar } from "../popups.slint";
 import { ReplaySection } from "settings/replay.slint";
 import { VideoSection } from "settings/video.slint";
@@ -20,6 +20,25 @@ export component SettingsPage inherits Rectangle {
     in property <string> error-text;
     in property <string> folder-text;
     in property <string> disk-text;
+    in property <[string]> prefs;
+    in property <[string]> display-ids;
+    in property <[string]> display-labels;
+    in property <string> gpu-text;
+    in property <bool> win-available;
+    in property <[string]> win-gpu-ids;
+    in property <[string]> win-gpu-labels;
+    in property <string> win-gpu-current;
+    in property <[string]> win-method-ids;
+    in property <[string]> win-method-labels;
+    in property <string> win-method-current;
+    in property <bool> win-restart;
+    in property <string> win-note;
+    in property <string> win-error;
+    in property <[AudioGroupRow]> audio-groups;
+    in property <string> audio-groups-summary;
+    in property <string> audio-groups-warning;
+    in property <string> audio-groups-notice;
+    callback audio-group-action(string, string, string);
     in property <string> audio-app-hint;
     in property <string> audio-app-text;
     in property <string> audio-app-status;
@@ -112,6 +131,7 @@ export component SettingsPage inherits Rectangle {
                 spacing: 16px;
                 padding-top: 8px;
                 ReplaySection {
+                    prefs: root.prefs;
                     enabled: root.actions-enabled;
                     replay: root.d-replay;
                     indicator: root.d-indicator;
@@ -123,12 +143,27 @@ export component SettingsPage inherits Rectangle {
                     stage(k, v) => { root.stage(k, v); }
                 }
                 VideoSection {
+                    prefs: root.prefs;
+                    display-ids: root.display-ids;
+                    display-labels: root.display-labels;
+                    gpu-text: root.gpu-text;
+                    win-available: root.win-available;
+                    win-gpu-ids: root.win-gpu-ids;
+                    win-gpu-labels: root.win-gpu-labels;
+                    win-gpu-current: root.win-gpu-current;
+                    win-method-ids: root.win-method-ids;
+                    win-method-labels: root.win-method-labels;
+                    win-method-current: root.win-method-current;
+                    win-restart: root.win-restart;
+                    win-note: root.win-note;
+                    win-error: root.win-error;
                     enabled: root.actions-enabled;
                     codec: root.d-codec;
                     fps: root.d-fps;
                     stage(k, v) => { root.stage(k, v); }
                 }
                 AudioSection {
+                    prefs: root.prefs;
                     enabled: root.actions-enabled;
                     mic: root.d-mic;
                     isolate: root.d-isolate;
@@ -136,6 +171,11 @@ export component SettingsPage inherits Rectangle {
                     input-labels: root.audio-input-labels;
                     output-current: root.d-output;
                     input-current: root.d-input;
+                    groups: root.audio-groups;
+                    groups-summary: root.audio-groups-summary;
+                    groups-warning: root.audio-groups-warning;
+                    groups-notice: root.audio-groups-notice;
+                    group-action(a, id, arg) => { root.audio-group-action(a, id, arg); }
                     app-text: root.audio-app-text;
                     app-status: root.audio-app-status;
                     app-hint: root.audio-app-hint;
@@ -143,6 +183,7 @@ export component SettingsPage inherits Rectangle {
                     stage-audio(k, v) => { root.stage-device(k, v); }
                 }
                 StorageSection {
+                    prefs: root.prefs;
                     enabled: root.actions-enabled;
                     folder: root.folder-text;
                     disk-text: root.disk-text;

@@ -19,12 +19,20 @@ static MEDIA_SLOTS_SHARED: std::sync::OnceLock<Arc<AtomicUsize>> = std::sync::On
 
 pub enum Update {
     Dashboard(Dashboard),
+    /// Core's interactive flag changed (the layer-shell dashboard shows or hides itself).
+    Overlay(bool),
     Connected(Dashboard, SyncSender<Command>),
     ActionFinished(Dashboard),
     Toast(String),
     Clips(Vec<ClipFile>, String),
     Settings(Vec<(String, String)>),
     Audio(AudioDevices),
+    /// Selectable monitors (id, label), the recording GPU line and the encoders the recorder reports.
+    Displays(Vec<(String, String)>, String, Vec<String>),
+    /// What the Windows recorder host advertises for GPU and capture method (`None` on every other backend).
+    WinCaps(Option<shadowless_client::WindowsCaptureCapabilities>),
+    /// The audio groups in force and the recorder's track limit.
+    AudioGroups(shadowless_client::GroupSet, u8),
     /// What the running capture really records for application audio (`None`: Core could not say).
     AudioStatus(Option<AudioStatus>),
     Shortcuts(ShortcutStatus),
@@ -57,7 +65,7 @@ pub struct AudioStatus {
 
 pub enum EditorUpdate {
     /// `audio`: absolute stream index and a display label per audio track.
-    Probed { generation: u64, duration_ms: u64, audio: Vec<(u32, String)>, video: String, thumbs: usize },
+    Probed { generation: u64, duration_ms: u64, audio: Vec<(u32, String)>, video: String, thumbs: usize, layout: Option<shadowless_client::AudioLayout> },
     /// Waveform picture of audio track `pos` (position in the Probed list).
     Wave { generation: u64, pos: usize, path: PathBuf },
     /// Markers/chapters found for the clip (ms, label), from Core `markers` (journal sidecar; embedded chapters when Core reads them).
@@ -81,6 +89,8 @@ pub enum EditorUpdate {
 /// What the UI can ask Core to do.
 pub enum Command {
     Action(Action),
+    /// The layer-shell dashboard was closed locally: tell Core so the next hotkey press opens it again.
+    OverlayClosed,
     Setting(String, String),
     Delete(String),
     /// `req`: the editor-open request id; every result for this clip carries it.
@@ -103,6 +113,8 @@ pub enum Command {
     Merge(Vec<String>),
     CancelTrim,
     RefreshShortcuts,
+    /// Re-detect audio sources (devices and running applications) and re-read the groups; assignments are untouched.
+    RefreshAudio,
 }
 
 /// Overview pictures: at least `THUMBS`, up to `THUMBS_MAX` for wide windows (about one per 85 px of timeline, i.e. one 16:9 tile).
@@ -300,8 +312,34 @@ impl Session {
     }
 
     /// Device discovery is best effort: a recorder without it leaves the pickers on "Default".
+    /// Best effort like audio discovery: a recorder without a catalog leaves "Automatic" only.
+    fn publish_displays(&mut self, publish: &Publish) -> bool {
+        use shadowless_client::CaptureCatalogEntry as E;
+        let (mut monitors, mut gpu, mut encoders, mut offset) = (Vec::new(), String::new(), Vec::new(), 0usize);
+        while let Ok(page) = self.commands.capture_catalog(offset) {
+            for entry in page.entries {
+                match entry {
+                    E::Monitor { id, name, width, height, primary, selectable } if selectable => {
+                        let label = format!("{name} · {width}x{height}{}", if primary == Some(true) { " · primary" } else { "" });
+                        monitors.push((id, label));
+                    }
+                    E::Gpu { name, .. } => gpu = name,
+                    E::Encoder { id } => encoders.push(id),
+                    _ => {}
+                }
+            }
+            match page.next { Some(next) => offset = next, None => break }
+        }
+        let windows = self.commands.capture_capabilities().ok().and_then(|caps| caps.windows);
+        publish(Update::Displays(monitors, gpu, encoders)) && publish(Update::WinCaps(windows))
+    }
+
     fn publish_audio(&mut self, publish: &Publish) -> bool {
+        if !self.publish_displays(publish) { return false; }
+        let max_tracks = self.commands.audio_capabilities().ok().and_then(|c| c.max_tracks).unwrap_or(6);
+        let groups = self.commands.audio_groups();
         publish(Update::Audio(self.commands.audio_devices().unwrap_or_default()))
+            && groups.map_or(true, |set| publish(Update::AudioGroups(set, max_tracks)))
             && self.publish_audio_status(publish)
     }
 
@@ -451,6 +489,20 @@ impl Session {
                         }
                         continue;
                     }
+                    CoreEvent::AudioCatalogChanged => {
+                        // Sources appeared or disappeared: refresh the detected list; assignments stay as they are.
+                        if !self.publish_audio(publish) {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    CoreEvent::AudioSource { .. } => continue,
+                    CoreEvent::Interactive(on) => {
+                        if !publish(Update::Overlay(on)) {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     ev if ev.is_recovery_changed() => {
                         self.publish_recovery(publish);
                         continue;
@@ -526,7 +578,7 @@ impl Session {
                                 // A new clip obsoletes every picture/waveform still being produced for the previous one.
                                 let generation = req;
                                 self.clip_generation.store(req, Ordering::SeqCst);
-                                publish(Update::Editor(EditorUpdate::Probed { generation, duration_ms, audio, video, thumbs }));
+                                publish(Update::Editor(EditorUpdate::Probed { generation, duration_ms, audio, video, thumbs, layout: info.audio_layout.clone() }));
                                 let latest = self.clip_generation.clone();
                                 let outbox = self.outbox.clone();
                                 let slots = self.media_slots.clone();
@@ -698,6 +750,7 @@ impl Session {
                             });
                             ("cancel the trim", Ok(()))
                         }
+                        Command::OverlayClosed => ("close the overlay", self.commands.set_interactive(false)),
                         Command::Setting(key, value) => {
                             let result = self.commands.set_setting(&key, &value);
                             if result.is_ok() {
@@ -709,6 +762,10 @@ impl Session {
                                 self.publish_shortcuts(publish);
                             }
                             ("change setting", result)
+                        }
+                        Command::RefreshAudio => {
+                            self.publish_audio(publish);
+                            ("refresh audio", Ok(()))
                         }
                         Command::RefreshShortcuts => {
                             self.publish_shortcuts(publish);

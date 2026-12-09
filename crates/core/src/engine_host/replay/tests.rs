@@ -526,6 +526,25 @@ fn loss_before_reply_or_after_acceptance_recovers_without_resubmitting() {
 }
 
 #[test]
+fn configured_replay_passes_explicit_gpu_and_capture_method_to_the_host_untouched() {
+    let id = format!("pci:8086:1234:abcd8086:{}", "ab".repeat(32));
+    for (gpu, method) in [(Some(id.clone()), Some("dxgi")), (None, None)] {
+        let mut fixture = Fixture::new(false);
+        let requested = CaptureConfig { gpu: gpu.clone(), capture_method: method.map(str::to_owned), ..Default::default() };
+        let effective = fixture.backend.start_configured(CaptureMode::Replay, &AudioPlan::Mixed, &requested)
+            .unwrap().unwrap();
+        assert_eq!((effective.config.gpu.clone(), effective.config.capture_method.as_deref()), (gpu.clone(), method));
+        assert!(!effective.adjusted.contains(&"capture_gpu"), "an explicit choice is never adjusted away");
+        let wire = fixture.wire.lock().unwrap();
+        let request = wire.requests.iter().find(|(_, value)| value["cmd"] == "replay-start").unwrap();
+        let settings = &request.1["settings"];
+        // Absent choices leave the host keys alone so Automatic (or the launch options) stays in force.
+        assert_eq!(settings.get("gpu").and_then(|v| v.as_str()).map(str::to_owned), gpu);
+        assert_eq!(settings.get("desktopCaptureMethod").and_then(|v| v.as_str()), method);
+    }
+}
+
+#[test]
 fn configured_replay_maps_host_settings_and_reports_status_codec() {
     let mut fixture = Fixture::new(false);
     let caps = fixture.backend.capture_capabilities();

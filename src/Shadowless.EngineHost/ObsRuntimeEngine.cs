@@ -34,10 +34,57 @@ internal sealed partial class ObsRuntimeEngine : IEngine
 
     public string Name => "obs";
 
-    public object Capabilities() => Invoke(() => OsCapabilities.For(_os,
-        processAudioSourcePresent: _session?.Engine.ProcessAudioAvailability == AdvancedProcessAudioAvailability.Available,
-        obs: new { loaded = _module != IntPtr.Zero, version = _version, started = _probeStarted || _session is not null }),
-        StopDeadline);
+    public object Capabilities() => Invoke(ReadCapabilities, StopDeadline);
+
+    private object ReadCapabilities()
+    {
+        EngineAppContext.BaseDirectory = _runtimeDirectory;
+        ObsReplayEngine? engine = _session?.Engine;
+        var caps = OsCapabilities.For(_os,
+            processAudioSourcePresent: engine?.ProcessAudioAvailability == AdvancedProcessAudioAvailability.Available,
+            obs: new { loaded = _module != IntPtr.Zero, version = _version, started = _probeStarted || engine is not null });
+        IReadOnlyList<CaptureAdapter> adapters = GpuPreference.Enumerate();
+        var identities = adapters.ToLookup(adapter => adapter.Identity);
+        caps["gpus"] = adapters.Select(adapter => new
+        {
+            id = adapter.Identity,
+            identity = adapter.Identity,
+            name = adapter.Name,
+            vendorId = adapter.VendorId,
+            deviceId = adapter.DeviceId,
+            subsystemId = adapter.SubsystemId,
+            luid = adapter.Luid.ToString("x16"),
+            kind = adapter.Kind,
+            ownsDisplays = adapter.Displays.Select(display => display.Name).ToArray(),
+            selectable = identities[adapter.Identity].Count() == 1,
+        }).ToArray();
+        caps["captureMethods"] = engine?.AvailableMonitorMethods ?? PackagedMonitorMethods();
+        caps["captureMethodsVerified"] = engine is not null;
+        caps["restartRequired"] = new { gpu = true, captureMethod = true };
+        caps["renderAdapter"] = engine?.RenderAdapter is { } render
+            ? new { id = render.Identity, luid = render.Luid.ToString("x16") } : null;
+        caps["activeCaptureMethod"] = engine?.ActiveMonitorMethod;
+        caps["encoderDevice"] = "obs-managed";
+        caps["activeEncoder"] = engine?.ActiveEncoder;
+        caps["encoders"] = engine?.Capabilities.Encoders.Select(encoder => new
+        {
+            id = encoder.EncoderId,
+            codec = encoder.Codec,
+            family = encoder.Family,
+        }).ToArray();
+        return caps;
+    }
+
+    private IReadOnlyList<string> PackagedMonitorMethods()
+    {
+        // This runtime is pinned to OBS 32.2.2. The loaded source's method
+        // list, WinRT imports and display compatibility are checked at start.
+        if (!File.Exists(Path.Combine(_runtimeDirectory, "obs-plugins", "64bit", "win-capture.dll")))
+            return [];
+        bool wgc = _os.Build >= OsCapabilities.WindowsGraphicsCaptureMinimumBuild &&
+            File.Exists(Path.Combine(_runtimeDirectory, "libobs-winrt.dll"));
+        return wgc ? ["auto", "dxgi", "wgc"] : ["auto", "dxgi"];
+    }
 
     // Preserve the standalone load/startup smoke commands. A replay session
     // exclusively owns libobs until replay-stop or host shutdown.

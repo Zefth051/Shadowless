@@ -16,6 +16,11 @@ pub(super) fn path_identity(path: &Path) -> io::Result<FileIdentity> {
     identity(path, &path.metadata()?)
 }
 
+pub(super) fn sync_existing_file(path: &Path) -> io::Result<()> {
+    // FlushFileBuffers requires a handle with write access on Windows.
+    fs::OpenOptions::new().read(true).write(cfg!(windows)).open(path)?.sync_all()
+}
+
 pub(super) fn stamp(path: &Path, metadata: &Metadata) -> io::Result<Stamp> {
     Ok(Stamp {
         size: metadata.len(),

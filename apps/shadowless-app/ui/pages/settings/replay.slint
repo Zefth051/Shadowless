@@ -11,6 +11,7 @@ export component ReplaySection inherits VerticalLayout {
     in property <int> replay-secs;
     in property <string> size-limit;
     in property <bool> autostart;
+    in property <[string]> prefs;
     in property <bool> presence;
     callback stage(string, string);
     spacing: 8px;
@@ -53,8 +54,8 @@ export component ReplaySection inherits VerticalLayout {
                     picked(v) => { root.stage("size_limit_mb", v); }
                 }
             }
-            ToggleRow { label: @tr("Start with Windows"); enabled: root.enabled; checked: root.autostart; toggled(v) => { root.stage("autostart", v ? "on" : "off"); } }
-            ToggleRow { label: @tr("Start Instant Clip when Shadowless opens"); enabled: false; checked: false; }
+            ToggleRow { label: Platform.os == OperatingSystemType.windows ? @tr("Start with Windows") : @tr("Start with the system"); enabled: root.enabled; checked: root.autostart; toggled(v) => { root.stage("autostart", v ? "on" : "off"); } }
+            ToggleRow { label: @tr("Start Instant Clip when Shadowless opens"); enabled: root.enabled; checked: root.prefs[4] == "on"; toggled(v) => { root.stage("replay_on_launch", v ? "on" : "off"); } }
             ToggleRow { label: @tr("Discord Rich Presence"); hint: @tr("Show the recognized game on Discord only while capturing. No elapsed timer is shared."); enabled: root.enabled; checked: root.presence; toggled(v) => { root.stage("presence", v ? "on" : "off"); } }
         }
     }

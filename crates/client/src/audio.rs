@@ -144,6 +144,15 @@ impl Client {
         }))
     }
 
+    /// The audio groups in force (stored, migrated from older routes, or the defaults).
+    pub fn audio_groups(&mut self) -> io::Result<contracts::GroupSet> {
+        let reply = self.request("audio-groups")?;
+        let text = reply.strip_prefix("audio-groups ").ok_or_else(|| io::Error::new(ErrorKind::InvalidData, reply.clone()))?;
+        contracts::group_wire::parse(text.trim())
+            .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "no audio groups"))
+    }
+
     /// Get explicit preferences in wire syntax, ready to use with the raw IPC.
     pub fn audio_settings(&mut self) -> io::Result<Vec<(String, String)>> {
         settings_reply(&self.request("audio-settings")?, "audio-settings")

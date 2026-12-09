@@ -16,6 +16,11 @@ pub fn set_recorder(binary: &Path) {
     let _ = RECORDER.set(binary.to_path_buf());
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn recorder() -> Option<&'static Path> {
+    RECORDER.get().map(PathBuf::as_path)
+}
+
 pub(crate) fn probe(binary: &Path, flag: &str) -> Option<String> {
     const MAX_PROBE_BYTES: u64 = 128 * 1024;
     let mut child = Command::new(binary).arg(flag).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
@@ -46,6 +51,19 @@ pub(crate) fn probe(binary: &Path, flag: &str) -> Option<String> {
 }
 
 pub fn catalog(binary: &Path, applications: bool) -> Result<Vec<AudioEntry>, BackendError> {
+    discover_catalog(binary, applications).map(|snapshot| snapshot.entries)
+}
+
+pub(crate) struct CatalogSnapshot {
+    pub(crate) entries: Vec<AudioEntry>,
+    #[cfg(target_os = "linux")]
+    pub(crate) applications_known: bool,
+}
+
+pub(crate) fn discover_catalog(
+    binary: &Path,
+    applications: bool,
+) -> Result<CatalogSnapshot, BackendError> {
     let devices = probe(binary, "--list-audio-devices")
         .ok_or_else(|| BackendError::Transient("the recorder could not list audio devices".into()))?;
     let mut entries = Vec::new();
@@ -63,8 +81,10 @@ pub fn catalog(binary: &Path, applications: bool) -> Result<Vec<AudioEntry>, Bac
             is_default: matches!(id, "default_input" | "default_output"),
         });
     }
-    if applications {
-        let apps = probe(binary, "--list-application-audio").unwrap_or_default();
+    let apps = applications.then(|| probe(binary, "--list-application-audio")).flatten();
+    #[cfg(target_os = "linux")]
+    let applications_known = !applications || apps.is_some();
+    if let Some(apps) = apps {
         let mut seen = std::collections::BTreeSet::new();
         for name in apps.lines().map(str::trim).filter(|name| !name.is_empty()) {
             if seen.insert(name.to_ascii_lowercase()) {
@@ -75,7 +95,11 @@ pub fn catalog(binary: &Path, applications: bool) -> Result<Vec<AudioEntry>, Bac
             }
         }
     }
-    Ok(entries)
+    Ok(CatalogSnapshot {
+        entries,
+        #[cfg(target_os = "linux")]
+        applications_known,
+    })
 }
 
 /// `--info` -> what the recorder says about application capture. Only an explicit answer decides: a recorder that

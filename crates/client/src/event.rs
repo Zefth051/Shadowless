@@ -1,6 +1,13 @@
 use std::path::PathBuf;
 use std::str::Chars;
 
+/// Presence of a device in Core's audio catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioSourceState {
+    Missing,
+    Present,
+}
+
 /// An update from Core's control or overlay feed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CoreEvent {
@@ -21,6 +28,9 @@ pub enum CoreEvent {
     /// Reason the active trim failed or was cancelled.
     TrimFailed(String),
     LibraryChanged,
+    AudioCatalogChanged,
+    /// A microphone appeared or disappeared from the device list.
+    AudioSource { device: String, state: AudioSourceState },
     Interactive(bool),
     ToastOff,
     Error(String),
@@ -51,6 +61,9 @@ impl EventDecoder {
 
         let event = match line {
             "event library-changed" => LibraryChanged,
+            "event audio-catalog-changed" => AudioCatalogChanged,
+            "event interactive on" => Interactive(true),
+            "event interactive off" => Interactive(false),
             "event state replaying" | "event state recording" | "event state stopped" => {
                 let replay = line == "event state replaying";
                 let recording = line == "event state recording";
@@ -94,6 +107,7 @@ impl EventDecoder {
                         .and_then(crate::MarkerAdded::decode)
                         .map(MarkerAdded)
                         .or_else(|| trim_event(line))
+                        .or_else(|| audio_source_event(line))
                         .or_else(|| overlay_event(line))
                         .unwrap_or_else(|| Other(line.into()))
                 }
@@ -119,6 +133,19 @@ fn trim_event(line: &str) -> Option<CoreEvent> {
         "failed" => Some(TrimFailed(value.into())),
         _ => None,
     }
+}
+
+fn audio_source_event(line: &str) -> Option<CoreEvent> {
+    let (device, state) = line.strip_prefix("event audio-source device=")?.split_once(" state=")?;
+    if device.is_empty() || device.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return None;
+    }
+    let state = match state {
+        "missing" => AudioSourceState::Missing,
+        "present" => AudioSourceState::Present,
+        _ => return None,
+    };
+    Some(CoreEvent::AudioSource { device: crate::unescape(device)?, state })
 }
 
 const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
@@ -224,7 +251,45 @@ fn hex_quad(chars: &mut Chars<'_>) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CoreEvent::*, EventDecoder};
+    use super::{AudioSourceState, CoreEvent::*, EventDecoder};
+
+    #[test]
+    fn audio_hotplug_events_decode_catalog_and_device_presence() {
+        let mut decoder = EventDecoder::default();
+        let device = "USB Mic é%";
+        for (line, expected) in [
+            ("event audio-catalog-changed", AudioCatalogChanged),
+            ("event audio-source device=USB%20Mic%20%C3%A9%25 state=missing",
+                AudioSource { device: device.into(), state: AudioSourceState::Missing }),
+            ("event audio-source device=USB%20Mic%20%C3%A9%25 state=present",
+                AudioSource { device: device.into(), state: AudioSourceState::Present }),
+        ] {
+            decoder.emit(line, |event| {
+                assert_eq!(event, expected);
+                Ok::<_, ()>(())
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn malformed_audio_hotplug_events_remain_other() {
+        let mut decoder = EventDecoder::default();
+        for line in [
+            "event audio-catalog-changed extra",
+            "event audio-source device= state=missing",
+            "event audio-source device=USB Mic state=present",
+            "event audio-source device=%GG state=present",
+            "event audio-source device=%FF state=present",
+            "event audio-source device=mic",
+            "event audio-source device=mic state=unknown",
+            "event audio-source device=mic state=present extra",
+        ] {
+            decoder.emit(line, |event| {
+                assert_eq!(event, Other(line.into()));
+                Ok::<_, ()>(())
+            }).unwrap();
+        }
+    }
 
     #[test]
     fn marker_events_decode_path_timestamp_label_and_index() {

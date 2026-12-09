@@ -128,6 +128,8 @@ struct Pending {
     parent_id: Option<platform::FileIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retained_copy: Option<platform::Stamp>,
+    #[serde(default)]
+    atomic_replace: bool,
 }
 
 impl Pending {
@@ -373,6 +375,16 @@ impl RecoveryStore {
         as_copy: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<PathBuf, MediaError> {
+        self.restore_at_boundaries(version_id, as_copy, cancel, |_, _| Ok(()))
+    }
+
+    fn restore_at_boundaries(
+        &self,
+        version_id: &str,
+        as_copy: Option<&Path>,
+        cancel: &CancellationToken,
+        checkpoint: impl FnMut(PublicationStep, &mut Replacement<'_>) -> Result<(), MediaError>,
+    ) -> Result<PathBuf, MediaError> {
         cancel.check()?;
         let mut store = self.existing()?;
         store.sweep(false)?;
@@ -415,7 +427,14 @@ impl RecoveryStore {
             .transpose()?;
         let parent = target.parent().unwrap();
         let cross_device = !platform::same_filesystem(parent, &store.dir)?;
-        if cross_device {
+        // A repaired clip can already be linked to its recovery version.
+        // Renaming another link to the same inode over it would be a no-op.
+        let same_file = if let Some(stamp) = stamp.as_ref().filter(|_| !cross_device) {
+            platform::path_identity(&data)? == stamp.identity
+        } else {
+            false
+        };
+        if cross_device || same_file {
             self.check_space(parent, data_info.len())?;
         }
         let backup = current
@@ -425,18 +444,14 @@ impl RecoveryStore {
         store.check_space(parent, 0, cross_device, current.as_ref())?;
         let transaction =
             store.begin(target, backup, Some(version_id.into()), cross_device, stamp)?;
-        if cross_device {
+        if cross_device || same_file {
             let stage = open_new(&transaction.path)?;
             copy_data(&data, &stage, cancel)?;
         } else {
             // Keep the indexed name until publication is durable. This stages a move
             // without duplicating bytes or moving the recovery version prematurely.
             if let Err(error) = fs::hard_link(&data, &transaction.path) {
-                if !matches!(
-                    error.kind(),
-                    ErrorKind::Unsupported | ErrorKind::PermissionDenied
-                ) && !(cfg!(windows) && error.raw_os_error() == Some(1))
-                {
+                if !hard_link_unavailable(&error) {
                     return Err(error.into());
                 }
                 self.check_space(transaction.path.parent().unwrap(), data_info.len())?;
@@ -444,7 +459,7 @@ impl RecoveryStore {
                 copy_data(&data, &stage, cancel)?;
             }
         }
-        transaction.publish(cancel)
+        transaction.publish_at_boundaries(cancel, copy_data, checkpoint)
     }
 
     pub(crate) fn begin_replace(
@@ -545,6 +560,7 @@ impl RecoveryStore {
             }
             fs::TryLockError::Error(error) => error,
         })?;
+        let lock = StoreLock(lock);
         verify_store_directory(&dir, identity)?;
         let path = dir.join(INDEX_NAME);
         let index = if regular_file(&path)?.is_some() {
@@ -675,11 +691,23 @@ impl RecoveryStore {
 
 struct LockedStore<'a> {
     config: &'a RecoveryStore,
-    _lock: File,
+    _lock: StoreLock,
     directory: File,
     dir: PathBuf,
     identity: platform::FileIdentity,
     index: Index,
+}
+
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        // On Unix, a concurrent fork can briefly share this file description
+        // until exec closes its descriptor. Unlock even if that copy is still open.
+        if let Err(error) = self.0.unlock() {
+            eprintln!("Shadowless: recovery store unlock failed: {error}");
+        }
+    }
 }
 
 impl<'a> LockedStore<'a> {
@@ -883,6 +911,7 @@ impl<'a> LockedStore<'a> {
             id: new_id(),
             parent_id: Some(platform::path_identity(target.parent().unwrap())?),
             retained_copy: None,
+            atomic_replace: false,
             target,
             backup,
             consume,
@@ -985,6 +1014,9 @@ impl<'a> LockedStore<'a> {
             if !regular_file(&path)?.is_some_and(|file| file.len() == backup.entry.size) {
                 return Err(invalid("Published clip is missing its recovery version"));
             }
+            if pending.atomic_replace && file_stamp(&path)? != pending.retained_copy {
+                return Err(invalid("Published clip's recovery version has changed"));
+            }
         }
         if pending.cross_device {
             let displaced = pending.displaced();
@@ -1016,7 +1048,12 @@ impl<'a> LockedStore<'a> {
         check_pending_parent(pending)?;
         if let Some(backup) = &pending.backup {
             let data = self.data_path(&backup.entry.version_id)?;
-            if pending.cross_device {
+            if pending.atomic_replace {
+                if self.abort_atomic(pending, &data)? {
+                    self.index.entries.push(backup.clone());
+                    self.config.changed.store(true, Ordering::Relaxed);
+                }
+            } else if pending.cross_device {
                 if self.abort_cross_device(pending, backup, &data)? {
                     self.index.entries.push(backup.clone());
                     self.config.changed.store(true, Ordering::Relaxed);
@@ -1051,6 +1088,41 @@ impl<'a> LockedStore<'a> {
         } else {
             self.index.deferred.retain(|p| p.id != pending.id);
         }
+    }
+
+    fn abort_atomic(&self, pending: &Pending, data: &Path) -> io::Result<bool> {
+        self.unlink_data(&data.with_extension("copy"))?;
+        let Some(backup) = file_stamp(data)? else { return Ok(false) };
+        let target = file_stamp(&pending.target)?;
+        if target.as_ref().zip(pending.original.as_ref())
+            .is_some_and(|(target, original)| target.identity == original.identity)
+        {
+            self.unlink_data(data)?;
+            return Ok(false);
+        }
+        // A writer outside Core changed the path, or filesystem recovery lost
+        // the name. Keep the known durable version available in Recovery.
+        if pending.retained_copy.as_ref() == Some(&backup) {
+            if target.is_none() {
+                let stage = pending.stage();
+                unlink(&stage)?;
+                let linked = !pending.cross_device && match fs::hard_link(data, &stage) {
+                    Ok(()) => true,
+                    Err(error) if hard_link_unavailable(&error) => false,
+                    Err(error) => return Err(error),
+                };
+                if !linked {
+                    copy_data(data, &open_new(&stage)?, &CancellationToken::new())
+                        .map_err(io::Error::other)?;
+                }
+                platform::rename(&stage, &pending.target, false)?;
+                platform::sync_dir(pending.target.parent().unwrap())?;
+                self.config.changed.store(true, Ordering::Relaxed);
+                return Ok(true);
+            }
+            return Ok(true);
+        }
+        Err(invalid("Cannot verify the backup after the original clip changed"))
     }
 
     // Keep a recovery version only when an external writer occupies the target
@@ -1122,6 +1194,16 @@ pub(crate) struct Replacement<'a> {
     committed: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublicationStep {
+    StageDurable,
+    JournalDurable,
+    BackupPrepared,
+    BackupNamed,
+    BackupDurable,
+    Replaced,
+}
+
 impl Replacement<'_> {
     pub(crate) fn path(&self) -> &Path {
         &self.path
@@ -1132,9 +1214,18 @@ impl Replacement<'_> {
     }
 
     fn publish_with_copy(
+        self,
+        cancel: &CancellationToken,
+        copy_original: impl FnOnce(&Path, &File, &CancellationToken) -> Result<(), MediaError>,
+    ) -> Result<PathBuf, MediaError> {
+        self.publish_at_boundaries(cancel, copy_original, |_, _| Ok(()))
+    }
+
+    fn publish_at_boundaries(
         mut self,
         cancel: &CancellationToken,
         copy_original: impl FnOnce(&Path, &File, &CancellationToken) -> Result<(), MediaError>,
+        mut checkpoint: impl FnMut(PublicationStep, &mut Self) -> Result<(), MediaError>,
     ) -> Result<PathBuf, MediaError> {
         cancel.check()?;
         let mut pending = self.store.index.pending.clone().expect("active journal");
@@ -1151,6 +1242,7 @@ impl Replacement<'_> {
         }
         let parent = pending.target.parent().unwrap();
         platform::sync_dir(parent)?;
+        checkpoint(PublicationStep::StageDurable, &mut self)?;
         let original = file_stamp(&pending.target)?;
         if original != pending.original {
             return Err(invalid("The original changed during export or restore").into());
@@ -1163,36 +1255,53 @@ impl Replacement<'_> {
             backup.entry.replaced_at = replaced_at;
         }
         pending.staged = file_stamp(&self.path)?;
+        pending.atomic_replace = true;
         self.store.index.pending = Some(pending.clone());
         self.store.save()?;
+        checkpoint(PublicationStep::JournalDurable, &mut self)?;
         if let Some(backup) = &pending.backup {
             let data = self.store.data_path(&backup.entry.version_id)?;
+            let copy = data.with_extension("copy");
             cancel.check()?;
-            if pending.cross_device {
-                let copy = data.with_extension("copy");
+            let linked = !pending.cross_device && match fs::hard_link(&pending.target, &copy) {
+                Ok(()) => match platform::sync_existing_file(&copy) {
+                    Ok(()) => true,
+                    Err(error) if hard_link_unavailable(&error) => {
+                        self.store.unlink_data(&copy)?;
+                        false
+                    }
+                    Err(error) => return Err(error.into()),
+                },
+                Err(error) if hard_link_unavailable(&error) => false,
+                Err(error) => return Err(replace_error(error)),
+            };
+            if !linked {
+                self.store.config.check_space(&self.store.dir, backup.entry.size)?;
                 copy_original(&pending.target, &open_new(&copy)?, cancel)?;
-                cancel.check()?;
-                check_pending_parent(&pending)?;
-                platform::rename(&pending.target, &pending.displaced(), false)
-                    .map_err(replace_error)?;
-                verify_cross_device_copy(&pending, backup, &copy)?;
-                platform::sync_dir(parent)?;
-                platform::rename(&copy, &data, false)?;
-            } else {
-                platform::rename(&pending.target, &data, false).map_err(replace_error)?;
-                if file_stamp(&data)? != original {
-                    return Err(
-                        invalid("The original changed while being moved into recovery").into(),
-                    );
-                }
             }
+            let stamp = file_stamp(&copy)?.filter(|stamp| stamp.size == backup.entry.size)
+                .ok_or_else(|| invalid("The recovery backup has the wrong size"))?;
+            if (linked && Some(&stamp) != original.as_ref()) || file_stamp(&pending.target)? != original {
+                return Err(invalid("The original changed while preparing its recovery version").into());
+            }
+            checkpoint(PublicationStep::BackupPrepared, &mut self)?;
+            platform::rename(&copy, &data, false)?;
+            checkpoint(PublicationStep::BackupNamed, &mut self)?;
             platform::sync_dir(&self.store.dir)?;
-            platform::sync_dir(parent)?;
+            pending.retained_copy = Some(stamp);
+            self.store.index.pending = Some(pending.clone());
+            self.store.save()?;
+            checkpoint(PublicationStep::BackupDurable, &mut self)?;
         }
         cancel.check()?;
         check_pending_parent(&pending)?;
-        platform::rename(&self.path, &pending.target, false).map_err(replace_error)?;
+        self.store.verify_directory()?;
+        if file_stamp(&pending.target)? != original || file_stamp(&self.path)? != pending.staged {
+            return Err(invalid("A clip changed before publication").into());
+        }
+        platform::rename(&self.path, &pending.target, original.is_some()).map_err(replace_error)?;
         self.committed = true;
+        checkpoint(PublicationStep::Replaced, &mut self)?;
         self.store.config.changed.store(true, Ordering::Relaxed);
         // Publication is the commit point. If housekeeping fails, the durable
         // journal still describes both files and the next access finishes it.
@@ -1201,6 +1310,11 @@ impl Replacement<'_> {
         }
         Ok(pending.target)
     }
+}
+
+fn hard_link_unavailable(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::Unsupported | ErrorKind::PermissionDenied | ErrorKind::CrossesDevices)
+        || cfg!(windows) && matches!(error.raw_os_error(), Some(1 | 50))
 }
 
 impl Drop for Replacement<'_> {
@@ -1444,4 +1558,64 @@ pub(crate) fn verify_export(
         return Err(MediaError::InvalidExport);
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod lock_tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, RecoveryStore, PathBuf) {
+        let clips = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(clips.path(), None, Retention::Manual).unwrap();
+        let original = store.clips.join("clip.mp4");
+        fs::write(&original, b"original").unwrap();
+        (clips, store, original)
+    }
+
+    #[test]
+    fn cancelled_replacement_unlocks_with_an_inherited_descriptor() {
+        let (_clips, store, original) = fixture();
+        let replacement = store.begin_replace(&original, 1024).unwrap();
+        let stage = replacement.path().to_owned();
+        fs::write(&stage, b"partial export").unwrap();
+        // A duplicate shares the flock just like a descriptor inherited by a
+        // child between fork and exec. Keep it open across the next store access.
+        let inherited = replacement.store._lock.0.try_clone().unwrap();
+        assert!(matches!(
+            store.list(),
+            Err(MediaError::Io(error)) if error.kind() == ErrorKind::WouldBlock
+        ));
+
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(matches!(
+            replacement.publish(&cancel),
+            Err(MediaError::Cancelled)
+        ));
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+        assert!(!stage.exists());
+        let index: Index =
+            serde_json::from_reader(File::open(store.dir.join(INDEX_NAME)).unwrap()).unwrap();
+        assert!(index.pending.is_none());
+        assert!(store.list().unwrap().is_empty());
+        drop(inherited);
+    }
+
+    #[test]
+    fn published_replacement_unlocks_with_an_inherited_descriptor() {
+        let (_clips, store, original) = fixture();
+        let replacement = store.begin_replace(&original, 1024).unwrap();
+        fs::write(replacement.path(), b"edited").unwrap();
+        let inherited = replacement.store._lock.0.try_clone().unwrap();
+
+        replacement.publish(&CancellationToken::new()).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), b"edited");
+        let entries = store.list().unwrap();
+        assert_eq!(entries.len(), 1);
+        store
+            .restore(&entries[0].version_id, None, &CancellationToken::new())
+            .unwrap();
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+        drop(inherited);
+    }
 }

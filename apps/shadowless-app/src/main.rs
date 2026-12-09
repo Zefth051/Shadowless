@@ -1,3 +1,7 @@
+#[cfg(feature = "layer")]
+mod layer_host;
+#[cfg(feature = "layer")]
+mod monitors;
 mod editor_markers;
 mod media_jobs;
 mod recovery_ui;
@@ -13,6 +17,11 @@ mod language;
 mod selftest;
 mod staging;
 mod worker;
+mod audio_groups;
+mod editor_audio;
+#[cfg_attr(not(feature = "layer"), allow(dead_code))]
+mod editor_session;
+mod win_capture;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use model::{ClipFile, Dashboard};
@@ -30,6 +39,9 @@ use std::cell::RefCell;
 use worker::{Command, EditorUpdate, Update, Worker};
 
 slint::include_modules!();
+
+#[cfg(feature = "layer")]
+thread_local! { static RESIDENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 fn main() -> ExitCode {
     let options = match launch::Options::parse(env::args_os().skip(1)) {
@@ -61,9 +73,40 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
         Ok((endpoint, child)) => (Ok(endpoint), child),
         Err(err) => (Err(format!("Could not launch Core: {err}")), None),
     };
-    #[cfg(feature = "mpv")]
+    // The desktop (winit) backend is only selected for the windowed mode; the layer host installs its own platform.
+    #[cfg(all(feature = "mpv", feature = "layer"))]
+    if !options.layer { slint::BackendSelector::new().renderer_name("femtovg".into()).select()?; }
+    #[cfg(all(feature = "mpv", not(feature = "layer")))]
     slint::BackendSelector::new().renderer_name("femtovg".into()).select()?;
+    #[cfg(feature = "layer")]
+    let layer_hooks = if options.layer { Some(layer_host::install()?) } else { None };
     let window = MainWindow::new()?;
+    #[cfg(feature = "layer")]
+    if let Some(hooks) = layer_hooks {
+        let weak = window.as_weak();
+        // Escape closes the overlay unless the UI is somewhere Escape means "go back" (editor, full screen).
+        *hooks.escape.borrow_mut() = Some(Box::new(move || weak.upgrade().is_some_and(|w| w.get_page() == "editor")));
+        // Whatever closed the surface, Core must learn it so the next hotkey press opens the dashboard again.
+        let weak_hidden = window.as_weak();
+        *hooks.hidden.borrow_mut() = Some(Box::new(move || {
+            // Hiding only parks an open editing session (trim, zoom, panels, audio gains, export profile stay in the
+            // editor page; Core keeps any export running). Everything that only made sense on screen ends: playback
+            // stops and the player's GL resources are released, gallery requests are made obsolete. Without a session
+            // the next opening starts from the dashboard.
+            if let Some(w) = weak_hidden.upgrade() {
+                let parked = park_session(&w);
+                if !parked { CLIP_GENERATION.with(|g| g.set(g.get() + 1)); }
+                player::OVERLAY_HIDDEN.with(|h| h.set(true));
+                w.invoke_leave_player();
+                player::OVERLAY_HIDDEN.with(|h| h.set(false));
+                w.invoke_gallery_cancel();
+                if parked { w.set_paused(true); } else { w.set_page("dashboard".into()); }
+            }
+            if let Some(actions) = staging::current_actions() { let _ = actions.try_send(worker::Command::OverlayClosed); }
+        }));
+        let weak = window.as_weak();
+        window.on_hide_overlay(move || { if let Some(w) = weak.upgrade() { let _ = w.hide(); } });
+    }
     // The bundle is registered by the first component, so select the language after creating it.
     select_language(&window);
     // Development aid for screenshots in a headless compositor: `SHADOWLESS_DEBUG_PAGE=settings|overlays|player:<clip>|editor:<clip>`.
@@ -114,6 +157,13 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     #[cfg(feature = "mpv")]
     let _player = player::attach(&window, options.clips_dir.clone(), endpoint.as_ref().ok().cloned());
     let _worker = start_worker(&window, endpoint, options.clips_dir)?;
+    #[cfg(feature = "layer")]
+    if options.layer && options.resident {
+        // Resident dashboard: no window until Core's interactive flag turns on; the process outlives each presentation.
+        RESIDENT.with(|r| r.set(true));
+        slint::run_event_loop_until_quit()?;
+        return Ok(());
+    }
     window.run()?;
     Ok(())
 }
@@ -190,6 +240,14 @@ fn apply_update(window: &MainWindow, update: Update) {
             window.set_action_pending(false);
             staging::pump(window);
         }
+        Update::Overlay(on) => {
+            #[cfg(feature = "layer")]
+            if RESIDENT.with(|r| r.get()) {
+                if on { if !resume_session(window) { window.set_page("dashboard".into()); } let _ = window.show(); } else { let _ = window.hide(); }
+            }
+            #[cfg(not(feature = "layer"))]
+            let _ = (window, on);
+        }
         Update::Toast(text) => {
             let generation = window.get_toast_generation().wrapping_add(1);
             window.set_toast_generation(generation);
@@ -204,7 +262,7 @@ fn apply_update(window: &MainWindow, update: Update) {
             });
         }
         Update::Editor(update) => match update {
-            EditorUpdate::Probed { generation, duration_ms, audio, video, thumbs } => {
+            EditorUpdate::Probed { generation, duration_ms, audio, video, thumbs, layout } => {
                 if !current_editor_request(window, generation) { return; }
                 window.set_editor_detail_span(0.0);
                 window.set_editor_video_info(video.into());
@@ -213,12 +271,20 @@ fn apply_update(window: &MainWindow, update: Update) {
                 window.set_editor_end_ms(duration_ms as f32);
                 window.set_editor_thumbs(ModelRc::new(VecModel::from(vec![slint::Image::default(); thumbs])));
                 window.set_editor_audio_tracks(i32::try_from(audio.len()).unwrap_or(0));
+                // Gain belongs to one clip: a new clip starts at 0 dB with no limiter.
+                window.set_editor_master_gain(0);
+                window.set_editor_limiter(false);
                 window.set_editor_tracks(ModelRc::new(VecModel::from(
                     audio
                         .into_iter()
-                        .map(|(index, label)| TrackRow { label: label.into(), index: i32::try_from(index).unwrap_or(0), on: true, wave: slint::Image::default() })
+                        .map(|(index, label)| TrackRow { label: label.into(), index: i32::try_from(index).unwrap_or(0), on: true, wave: slint::Image::default(), gain: 0 })
                         .collect::<Vec<_>>(),
                 )));
+                // Hierarchy only when the clip itself carries a recording-time layout; old clips keep plain streams.
+                EDITOR_AUDIO.with(|e| *e.borrow_mut() = layout.as_ref().map(editor_audio::build).unwrap_or_default());
+                window.set_editor_audio_mode("streams".into());
+                clear_destroy_ack(window);
+                refresh_editor_audio(window);
                 window.set_editor_status("".into());
             }
             EditorUpdate::Thumb { generation, index, path } => {
@@ -285,7 +351,8 @@ fn apply_update(window: &MainWindow, update: Update) {
             EditorUpdate::Failed(reason) => {
                 window.set_editor_busy(false);
                 window.set_editor_progress(0);
-                window.set_editor_status(localize(window, &format!("Trim failed: {reason}")));
+                if reason.to_ascii_lowercase().contains("cancel") { window.set_editor_status(localize(window, "Export cancelled")); }
+                else { window.set_editor_status(localize(window, &format!("Trim failed: {reason}"))); }
             }
         },
         Update::Space(outcome) => {
@@ -320,9 +387,47 @@ fn apply_update(window: &MainWindow, update: Update) {
             )));
         }
         Update::AudioStatus(status) => window.set_audio_app_status(audio_status_text(status.as_ref()).into()),
+        Update::Displays(monitors, gpu, encoders) => {
+            let mut ids = vec![slint::SharedString::from("auto")];
+            let mut labels = vec![slint::SharedString::from("Automatic · primary display")];
+            for (id, label) in monitors { ids.push(format!("monitor:{id}").into()); labels.push(label.into()); }
+            DISPLAYS.with(|d| *d.borrow_mut() = ids.iter().map(ToString::to_string).zip(labels.iter().map(ToString::to_string)).collect());
+            refresh_prefs(window);
+            window.set_display_ids(ModelRc::new(VecModel::from(ids)));
+            window.set_display_labels(ModelRc::new(VecModel::from(labels)));
+            let enc = if encoders.is_empty() { String::new() } else { encoders.join(", ") };
+            window.set_gpu_text(if gpu.is_empty() { String::new() } else if enc.is_empty() { gpu } else { format!("{gpu} · {enc}") }.into());
+        }
+        Update::WinCaps(caps) => {
+            let choices = caps.as_ref().map(win_capture::choices);
+            let model = |list: Option<&Vec<(String, String)>>, ids: bool| {
+                let items: Vec<slint::SharedString> = list.map(|l| l.iter()
+                    .map(|(id, label)| slint::SharedString::from(if ids { id.as_str() } else { label.as_str() })).collect()).unwrap_or_default();
+                ModelRc::new(VecModel::from(items))
+            };
+            window.set_win_gpu_ids(model(choices.as_ref().map(|c| &c.gpu), true));
+            window.set_win_gpu_labels(model(choices.as_ref().map(|c| &c.gpu), false));
+            window.set_win_method_ids(model(choices.as_ref().map(|c| &c.method), true));
+            window.set_win_method_labels(model(choices.as_ref().map(|c| &c.method), false));
+            window.set_win_restart(choices.as_ref().is_some_and(|c| c.restart));
+            WIN.with(|w| *w.borrow_mut() = choices);
+            refresh_win(window);
+        }
         Update::Audio(devices) => {
             AUDIO.with(|a| a.borrow_mut().devices = devices);
+            GROUPS.with(|g| g.borrow_mut().notice.clear());
             refresh_audio(window);
+            refresh_groups(window);
+        }
+        Update::AudioGroups(set, max_tracks) => {
+            GROUPS.with(|g| {
+                let mut g = g.borrow_mut();
+                g.committed = set;
+                g.max_tracks = max_tracks;
+                // Staged edits stay visible until committed or cancelled.
+                if window.get_pending_count() == 0 { g.draft = None; }
+            });
+            refresh_groups(window);
         }
         Update::Settings(pairs) => {
             // Cleared choices are absent from the reply: start from "nothing stored".
@@ -330,6 +435,12 @@ fn apply_update(window: &MainWindow, update: Update) {
                 let mut a = a.borrow_mut();
                 (a.output, a.input, a.app) = Default::default();
             });
+            PREFS.with(|p| {
+                let mut p = p.borrow_mut();
+                p.committed = pairs.iter().filter(|(k, _)| PREF_KEYS.iter().any(|(pk, _)| pk == k) || WIN_KEYS.contains(&k.as_str())).cloned().collect();
+                if window.get_pending_count() == 0 { p.draft.clear(); }
+            });
+            refresh_prefs(window);
             for (key, value) in pairs {
                 match key.as_str() {
                     "isolate_apps" => window.set_setting_isolate(value == "on"),
@@ -396,8 +507,151 @@ struct AudioState {
     app: String,
 }
 
+/// Settings keys the sections read through `prefs` (same order as the Slint indexes) and their display defaults.
+/// Windows-only capture keys; they are read through `refresh_win` instead of the numbered `prefs` list.
+const WIN_KEYS: [&str; 2] = ["capture_gpu", "capture_method"];
+
+const PREF_KEYS: [(&str, &str); 9] = [
+    ("capture_source", "auto"), ("video_bitrate_kbps", "0"), ("resolution", "source"), ("container", "mp4"),
+    ("replay_on_launch", "off"), ("output_root", ""), ("mic_boost_db", "0"), ("audio_codec", "aac"), ("audio_bitrate_kbps", "0"),
+];
+
+#[derive(Default)]
+struct Prefs {
+    committed: Vec<(String, String)>,
+    /// Staged edits (key, value) not yet committed; shown immediately, dropped on Cancel.
+    draft: Vec<(String, String)>,
+}
+
+fn pref_value(p: &Prefs, key: &str, default: &str) -> String {
+    let raw = p.draft.iter().rev().chain(p.committed.iter().rev()).find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    match (key, raw) {
+        (_, None) => default.to_owned(),
+        // Only the two plain sources are offered; anything else (auto, a chosen monitor) shows as Desktop.
+        ("capture_source", Some(v)) => { let v = unescape_setting(v); if v.starts_with("monitor:") { v } else { "auto".into() } }
+        ("output_root" | "capture_gpu", Some(v)) => unescape_setting(v),
+        (_, Some(v)) => v.to_owned(),
+    }
+}
+
+/// Windows capture rows: hidden unless the recorder host advertised them; the shown value is the saved one.
+fn refresh_win(window: &MainWindow) {
+    let (available, gpu_cur, method_cur, note) = WIN.with(|w| match w.borrow().as_ref() {
+        Some(c) => {
+            let saved = |key: &str| PREFS.with(|p| pref_value(&p.borrow(), key, "auto"));
+            let gpu = win_capture::current_gpu(c, &saved("capture_gpu"));
+            let note = if gpu == win_capture::MISSING_GPU { win_capture::MISSING_GPU_NOTE.to_owned() } else { c.note.clone() };
+            (true, gpu, win_capture::current_method(c, &saved("capture_method")), note)
+        }
+        None => (false, String::new(), String::new(), String::new()),
+    });
+    window.set_win_note(note.into());
+    window.set_win_available(available);
+    window.set_win_gpu_current(gpu_cur.into());
+    window.set_win_method_current(method_cur.into());
+}
+
+fn refresh_prefs(window: &MainWindow) {
+    let values: Vec<slint::SharedString> = PREFS.with(|p| {
+        let p = p.borrow();
+        let mut values: Vec<slint::SharedString> = PREF_KEYS.iter().map(|(k, d)| pref_value(&p, k, d).into()).collect();
+        // Index 9: label of the chosen display; a monitor that is no longer present reads as Automatic (Core falls back the same way).
+        let chosen = values[0].to_string();
+        let label = DISPLAYS.with(|d| d.borrow().iter().find(|(id, _)| *id == chosen).map(|(_, l)| l.clone()))
+            .unwrap_or_else(|| "Automatic · primary display".into());
+        values.push(label.into());
+        values
+    });
+    window.set_prefs(ModelRc::new(VecModel::from(values)));
+    refresh_win(window);
+}
+
 thread_local! {
+    static WIN: RefCell<Option<win_capture::Choices>> = const { RefCell::new(None) };
+    static DISPLAYS: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
+    static PREFS: RefCell<Prefs> = RefCell::new(Prefs::default());
     static AUDIO: RefCell<AudioState> = RefCell::new(AudioState::default());
+    static GROUPS: RefCell<GroupsState> = RefCell::new(GroupsState::default());
+}
+
+/// The audio group editor: what Core has (`committed`), what the user changed and staged (`draft`), which cards are open.
+struct GroupsState {
+    committed: shadowless_client::GroupSet,
+    draft: Option<shadowless_client::GroupSet>,
+    max_tracks: u8,
+    expanded: std::collections::HashSet<String>,
+    notice: String,
+}
+impl Default for GroupsState {
+    fn default() -> Self {
+        Self { committed: shadowless_client::GroupSet::defaults(), draft: None, max_tracks: 6, expanded: Default::default(), notice: String::new() }
+    }
+}
+
+fn refresh_groups(window: &MainWindow) {
+    let detected = audio_groups::Detected {
+        apps: AUDIO.with(|a| a.borrow().devices.apps.clone()),
+        mic_on: window.get_setting_mic(),
+    };
+    GROUPS.with(|g| {
+        let g = g.borrow();
+        let set = g.draft.as_ref().unwrap_or(&g.committed);
+        let rows: Vec<AudioGroupRow> = audio_groups::views(set, &detected, &g.expanded).into_iter().map(|v| AudioGroupRow {
+            removable: v.icon == "custom",
+            id: v.id.into(),
+            name: v.name.into(),
+            icon: v.icon.into(),
+            enabled: v.enabled,
+            individual: v.individual,
+            tracks: v.tracks as i32,
+            expanded: v.expanded,
+            members: ModelRc::new(VecModel::from(v.members.into_iter().map(|m| AudioMember {
+                key: m.key.into(), label: m.label.into(), kind: m.kind.into(), active: m.active,
+            }).collect::<Vec<_>>())),
+            add_labels: ModelRc::new(VecModel::from(v.candidates.iter().map(|c| slint::SharedString::from(c.1.as_str())).collect::<Vec<_>>())),
+            add_keys: ModelRc::new(VecModel::from(v.candidates.iter().map(|c| slint::SharedString::from(c.0.as_str())).collect::<Vec<_>>())),
+        }).collect();
+        let (summary, warning) = audio_groups::summary(set, g.max_tracks);
+        window.set_audio_groups(ModelRc::new(VecModel::from(rows)));
+        window.set_audio_groups_summary(localize(window, &summary));
+        window.set_audio_groups_warning(localize(window, &warning));
+        window.set_audio_groups_notice(localize(window, &g.notice));
+    });
+}
+
+/// One click in the group editor. Changes are staged like every other setting (Done commits, Cancel drops them).
+fn audio_group_action(window: &MainWindow, actions: &SyncSender<Command>, action: &str, id: &str, arg: &str) {
+    match action {
+        "expand" => GROUPS.with(|g| {
+            let mut g = g.borrow_mut();
+            if !g.expanded.remove(id) { g.expanded.insert(id.to_owned()); }
+        }),
+        "refresh" => {
+            GROUPS.with(|g| g.borrow_mut().notice = "Looking for sources…".into());
+            let _ = actions.try_send(Command::RefreshAudio);
+        }
+        _ => {
+            let result = GROUPS.with(|g| {
+                let g = g.borrow();
+                audio_groups::apply(g.draft.as_ref().unwrap_or(&g.committed), g.max_tracks, action, id, arg)
+            });
+            match result {
+                Ok(next) => {
+                    let wire = shadowless_client::group_wire::format(&next);
+                    GROUPS.with(|g| { let mut g = g.borrow_mut(); g.draft = Some(next); g.notice.clear(); });
+                    staging::stage(window, staging::Staged::Setting("audio_groups".into(), wire));
+                }
+                Err(reason) => GROUPS.with(|g| g.borrow_mut().notice = reason),
+            }
+        }
+    }
+    refresh_groups(window);
+}
+
+/// Cancel: the staged group changes are gone, show what Core has.
+pub(crate) fn discard_group_draft(window: &MainWindow) {
+    GROUPS.with(|g| { let mut g = g.borrow_mut(); g.draft = None; g.notice.clear(); });
+    refresh_groups(window);
 }
 
 /// `%XX` decoding for values Core prints in `settings` (the app list is comma separated).
@@ -503,6 +757,7 @@ fn apply_dashboard(window: &MainWindow, dashboard: Dashboard) {
     window.set_capture_paused(dashboard.paused);
     window.set_caps_summary(localize_caps(window, &dashboard.caps_summary()));
     window.set_error_text(localize(window, &dashboard.error));
+    window.set_win_error(win_capture::hint(&dashboard.error).unwrap_or_default().into());
     window.set_last_event(localize(
         window,
         dashboard.last_event.as_deref().unwrap_or("Waiting for Core events"),
@@ -761,7 +1016,13 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     let weak = window.as_weak();
     window.on_stage_setting(move |key, value| {
         if let Some(window) = weak.upgrade() {
-            staging::stage(&window, staging::Staged::Setting(key.to_string(), value.to_string()));
+            // The folder path is user text: it travels %XX-escaped like every other free-text setting.
+            let value = if key == "output_root" { escape_setting(value.trim()) } else { value.to_string() };
+            if PREF_KEYS.iter().any(|(k, _)| *k == key.as_str()) || WIN_KEYS.contains(&key.as_str()) {
+                PREFS.with(|p| { let mut p = p.borrow_mut(); p.draft.retain(|(k, _)| k != key.as_str()); p.draft.push((key.to_string(), value.clone())); });
+                refresh_prefs(&window);
+            }
+            staging::stage(&window, staging::Staged::Setting(key.to_string(), value));
         }
     });
     let weak = window.as_weak();
@@ -779,6 +1040,9 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
     let weak = window.as_weak();
     window.on_discard_settings(move || {
         if let Some(window) = weak.upgrade() {
+            discard_group_draft(&window);
+            PREFS.with(|p| p.borrow_mut().draft.clear());
+            refresh_prefs(&window);
             staging::discard(&window);
         }
     });
@@ -796,6 +1060,44 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
             #[cfg(not(windows))]
             let _ = std::process::Command::new("xdg-open").arg(url.as_str()).spawn();
         }
+    });
+    let weak = window.as_weak();
+    window.on_destroy_ack_changed({ let weak = weak.clone(); move |on| {
+        let Some(w) = weak.upgrade() else { return };
+        ACK_SIG.with(|a| *a.borrow_mut() = on.then(|| current_ack_signature(&w)));
+    } });
+    window.on_audio_mode_changed({ let weak = weak.clone(); move |_| if let Some(w) = weak.upgrade() { refresh_editor_audio(&w); } });
+    window.on_audio_row_action({ let weak = weak.clone(); move |index, action| {
+        let Some(w) = weak.upgrade() else { return };
+        EDITOR_AUDIO.with(|e| {
+            let mut e = e.borrow_mut();
+            let Some(row) = e.get_mut(index as usize) else { return };
+            match action.as_str() {
+                "open" => row.open = !row.open,
+                "mute" => row.mute = !row.mute,
+                "gain+" => row.gain = (row.gain + 10).min(120),
+                "gain-" => row.gain = (row.gain - 10).max(-300),
+                _ => {}
+            }
+        });
+        refresh_editor_audio(&w);
+    } });
+    let weak = window.as_weak();
+    window.on_reset_track_gains(move || {
+        if let Some(window) = weak.upgrade() {
+            EDITOR_AUDIO.with(|e| for r in e.borrow_mut().iter_mut() { r.gain = 0; r.mute = false; });
+            refresh_editor_audio(&window);
+            if let Some(model) = window.get_editor_tracks().as_any().downcast_ref::<VecModel<TrackRow>>() {
+                for i in 0..model.row_count() {
+                    if let Some(mut row) = model.row_data(i) { row.gain = 0; model.set_row_data(i, row); }
+                }
+            }
+        }
+    });
+    let weak = window.as_weak();
+    window.on_audio_group_action(move |action, id, arg| {
+        let (Some(window), Some(actions)) = (weak.upgrade(), staging::current_actions()) else { return };
+        audio_group_action(&window, &actions, &action, &id, &arg);
     });
     let refresh_actions = setting_actions.clone();
     window.on_refresh_shortcuts(move || {
@@ -866,21 +1168,84 @@ fn export_command(window: &MainWindow, name: &str, start: f32, end: f32, precise
     }
     // All tracks selected = keep everything (None); otherwise exactly the checked ones.
     let rows: Vec<_> = window.get_editor_tracks().iter().collect();
-    let tracks = if rows.iter().all(|r| r.on) { None } else { Some(rows.iter().filter(|r| r.on).map(|r| r.index as u32).collect::<Vec<_>>()) };
+    let layered_mode = EDITOR_AUDIO.with(|e| !e.borrow().is_empty()) && audio_mode(window) != shadowless_client::AudioExportMode::Streams;
+    let tracks = if layered_mode || rows.iter().all(|r| r.on) { None } else { Some(rows.iter().filter(|r| r.on).map(|r| r.index as u32).collect::<Vec<_>>()) };
+    let mode = audio_mode(window);
+    let layered = EDITOR_AUDIO.with(|e| !e.borrow().is_empty()) && mode != shadowless_client::AudioExportMode::Streams;
+    let acked = destroy_ack_valid(window);
+    if replace && layered && mode.destroys_sources() && !acked {
+        // Grouped/single-mix Replace removes the independent source tracks of the original: ask first (no job started).
+        window.set_editor_audio_open(true);
+        window.set_editor_status("Replace would remove the separate source tracks. Confirm in Audio, or use Save as new video.".into());
+        return None;
+    }
+    let audio_plan = EDITOR_AUDIO.with(|e| editor_audio::plan(&e.borrow(), mode));
     window.set_editor_busy(true);
     window.set_editor_progress(0);
     window.set_editor_status("".into());
     let options = shadowless_client::ExportOptions {
+        audio_mode: if layered { audio_plan.mode } else { Default::default() },
+        group_gain_tenths_db: if layered { audio_plan.group_gain } else { Vec::new() },
+        source_gain_tenths_db: if layered { audio_plan.source_gain } else { Vec::new() },
+        muted_groups: if layered { audio_plan.muted_groups } else { Vec::new() },
+        muted_sources: if layered { audio_plan.muted_sources } else { Vec::new() },
+        confirm_destructive_audio: acked && layered,
         precise,
-        merge_audio: window.get_editor_out_merge() && rows.iter().filter(|r| r.on).count() >= 2,
+        // The As recorded controls (merge, per-track gain, track selection) are staged, not sent, for the other layouts.
+        merge_audio: !layered && window.get_editor_out_merge() && rows.iter().filter(|r| r.on).count() >= 2,
         overwrite: replace,
         video_codec: [None, Some("h264"), Some("hevc")].get(window.get_editor_out_vcodec() as usize).copied().flatten().map(str::to_owned),
         audio_codec: [None, Some("aac"), Some("opus")].get(window.get_editor_out_acodec() as usize).copied().flatten().map(str::to_owned),
         max_height: [None, Some(1080), Some(720), Some(480)].get(window.get_editor_out_height() as usize).copied().flatten(),
         video_kbps: window.get_editor_out_kbps().trim().parse::<u32>().ok().filter(|k| *k > 0),
+        master_gain_tenths_db: window.get_editor_master_gain().clamp(-300, 120) as i16,
+        // One entry per KEPT track, in order, exactly as Core/media expect.
+        track_gain_tenths_db: if layered { Vec::new() } else { rows.iter().filter(|r| r.on).map(|r| r.gain.clamp(-300, 120) as i16).collect() },
+        limiter: window.get_editor_limiter(),
+        ..Default::default()
     };
     let (name, start_ms, end_ms) = (name.to_string(), start.max(0.0) as u64, end.max(0.0) as u64);
     Some(if replace { Command::Replace { name, start_ms, end_ms, tracks, options } } else { Command::Trim { name, start_ms, end_ms, tracks, options } })
+}
+
+fn current_ack_signature(window: &MainWindow) -> String {
+    let plan = EDITOR_AUDIO.with(|e| editor_audio::plan(&e.borrow(), audio_mode(window)));
+    editor_audio::plan_signature(window.get_editor_name().as_str(), CLIP_GENERATION.with(|g| g.get()), &plan)
+}
+
+/// The Replace confirmation holds only for the clip revision and destructive plan it was given for.
+fn destroy_ack_valid(window: &MainWindow) -> bool {
+    window.get_editor_destroy_ack() && ACK_SIG.with(|a| editor_audio::ack_valid(a.borrow().as_deref(), &current_ack_signature(window)))
+}
+
+fn clear_destroy_ack(window: &MainWindow) {
+    window.set_editor_destroy_ack(false);
+    ACK_SIG.with(|a| *a.borrow_mut() = None);
+}
+
+fn audio_mode(window: &MainWindow) -> shadowless_client::AudioExportMode {
+    use shadowless_client::AudioExportMode as M;
+    match window.get_editor_audio_mode().as_str() { "grouped" => M::Grouped, "individual" => M::Individual, "mix" => M::SingleMix, _ => M::Streams }
+}
+
+fn refresh_editor_audio(window: &MainWindow) {
+    let mode = audio_mode(window);
+    if window.get_editor_destroy_ack() && !destroy_ack_valid(window) { clear_destroy_ack(window); }
+    let merge_tracks = if window.get_editor_out_merge() { window.get_editor_tracks().iter().filter(|r| r.on).count() } else { 0 };
+    let (rows, tracks, warn, shared) = EDITOR_AUDIO.with(|e| {
+        let e = e.borrow();
+        let rows: Vec<EditorAudioRow> = e.iter().enumerate().map(|(i, r)| EditorAudioRow {
+            label: r.label.clone().into(), detail: r.detail.clone().into(),
+            kind: if matches!(r.kind, editor_audio::Kind::Group { .. }) { 0 } else { 1 },
+            open: r.open, visible: editor_audio::visible(&e, i), mute: r.mute, gain: r.gain }).collect();
+        let warn = editor_audio::clipping_advisory(&e, mode, window.get_editor_master_gain(), window.get_editor_limiter(), merge_tracks);
+        (rows, editor_audio::output_tracks(&e, mode), warn, editor_audio::has_shared(&e))
+    });
+    let mut summary = format!("Export will contain {tracks} audio track{}.", if tracks == 1 { "" } else { "s" });
+    if shared { summary.push(' '); summary.push_str(editor_audio::SHARED_NOTE); }
+    window.set_editor_audio_summary(summary.into());
+    window.set_editor_audio_warn(warn.unwrap_or("").into());
+    window.set_editor_audio_rows(ModelRc::new(VecModel::from(rows)));
 }
 
 fn send_command(window: &MainWindow, actions: &SyncSender<Command>, command: Command) {
@@ -893,6 +1258,9 @@ fn send_command(window: &MainWindow, actions: &SyncSender<Command>, command: Com
 }
 
 thread_local! {
+    static EDITOR_AUDIO: RefCell<Vec<editor_audio::Row>> = const { RefCell::new(Vec::new()) };
+    /// Signature (clip revision + effective destructive plan) the Replace confirmation was given for.
+    static ACK_SIG: RefCell<Option<String>> = const { RefCell::new(None) };
     static PROBE_RETRY: slint::Timer = slint::Timer::default();
     static CLIP_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Gallery pictures/durations per clip, valid while the clip's size+modified identity is unchanged (Replace/Restore invalidates).
@@ -1006,6 +1374,51 @@ struct GalleryMeta {
 
 fn clip_identity(clip: &Clip) -> String {
     format!("{}|{}", clip.size, clip.modified)
+}
+
+#[cfg(feature = "layer")]
+thread_local! { static PARKED: RefCell<Option<editor_session::Parked>> = const { RefCell::new(None) }; }
+
+/// Remembers the open editing session while the overlay is hidden. False when no clip is being edited.
+#[cfg(feature = "layer")]
+fn park_session(window: &MainWindow) -> bool {
+    let name = window.get_editor_name().to_string();
+    if window.get_page() != "editor" || name.is_empty() { PARKED.with(|p| *p.borrow_mut() = None); return false; }
+    let identity = ALL_CLIPS.with(|all| all.borrow().iter().find(|c| c.name == name).map(clip_identity)).unwrap_or_default();
+    PARKED.with(|p| *p.borrow_mut() = Some(editor_session::Parked { name, identity, playhead_ms: window.get_editor_playhead_ms().max(0.0) as u64 }));
+    true
+}
+
+/// The overlay is about to show again: bring a parked session back (true) or tell the caller to start at the dashboard.
+/// The player is reloaded lazily, paused at the saved playhead; an export running in Core is only displayed, never restarted.
+#[cfg(feature = "layer")]
+fn resume_session(window: &MainWindow) -> bool {
+    let Some(parked) = PARKED.with(|p| p.borrow_mut().take()) else { return false };
+    if window.get_page() != "editor" { return false; }
+    let current = ALL_CLIPS.with(|all| all.borrow().iter().find(|c| c.name == parked.name).map(clip_identity));
+    match editor_session::decide(&parked, current.as_deref()) {
+        editor_session::Resume::Keep { playhead_ms } => {
+            // A destructive confirmation never survives hiding the overlay.
+            clear_destroy_ack(window);
+            player::RESUME_AT.with(|r| r.set(Some(playhead_ms as f64 / 1000.0)));
+            // The released player reported its initial 0 while hidden; the saved position is the truth.
+            window.set_editor_playhead_ms(playhead_ms as f32);
+            window.invoke_open_clip(parked.name.as_str().into());
+            window.set_paused(true);
+            true
+        }
+        editor_session::Resume::Reload => {
+            // The file under this name changed: stale edits and any destructive acknowledgement must not apply to it.
+            clear_destroy_ack(window);
+            window.invoke_open_editor(parked.name.as_str().into());
+            true
+        }
+        editor_session::Resume::Drop => {
+            clear_destroy_ack(window);
+            window.set_editor_name("".into());
+            false
+        }
+    }
 }
 
 /// "m:ss", or "h:mm:ss" from one hour.

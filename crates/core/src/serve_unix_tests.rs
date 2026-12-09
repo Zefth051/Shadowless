@@ -351,3 +351,30 @@ fn capture_preferences_reach_the_gsr_command_without_shell_expansion() {
     assert_eq!(path.parent(), Some(clips));
     assert_eq!(path.extension(), Some(OsStr::new("mkv")));
 }
+
+#[test]
+fn group_names_become_track_titles_and_pc_excludes_grouped_apps() {
+    use contracts::{AudioConfig, GroupSet, SourceId};
+    let mut groups = GroupSet::defaults();
+    groups.groups[0].members = vec![SourceId::App("Game.exe".into())];
+    groups.groups[1].members = vec![SourceId::App("Discord".into()), SourceId::App("Teams".into())];
+    let compiled = groups.compile(6).unwrap();
+    let audio = AudioConfig {
+        plan: AudioPlan::Tracks(compiled.tracks.clone()),
+        explicit_routes: true,
+        isolate_apps: compiled.isolate_apps,
+        track_names: compiled.names.clone(),
+        ..AudioConfig::default()
+    };
+    let config = CaptureConfig { audio: Some(audio), ..CaptureConfig::default() };
+    let devices = AudioDevices { output: None, input: None, isolate: true };
+    let args: Vec<_> = gsr_command(Path::new("/gsr"), Path::new("/clips"), &config, &devices, CaptureMode::Replay,
+        &AudioPlan::Tracks(compiled.tracks)).get_args().map(|a| a.to_str().unwrap().to_owned()).collect();
+    let tracks: Vec<&String> = args.windows(2).filter(|a| a[0] == "-a").map(|a| &a[1]).collect();
+    assert_eq!(tracks, [
+        "name:Game|app:Game.exe",
+        "name:Chat|app:Discord|app:Teams",
+        "name:Microphone|default_input",
+        "name:PC|app-inverse:Game.exe|app-inverse:Discord|app-inverse:Teams",
+    ]);
+}

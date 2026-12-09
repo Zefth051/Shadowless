@@ -1,0 +1,139 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../../theme.slint";
+import { Icon, Icons } from "../../icons.slint";
+import { ToggleSwitch } from "../../controls.slint";
+import { SegmentStrip, DarkCombo } from "../../settings-controls.slint";
+import { AudioGroupRow } from "../../types.slint";
+
+// Audio groups: one collapsible card per group (Game, Chat, Music, Mic, PC and custom ones). Collapsed it shows the
+// icon, name, how many clip tracks the group needs and an on/off switch; expanded it shows the assigned sources
+// (inactive ones stay listed), the combined/individual mode and the detected sources that can still be added.
+// Sources are only ever picked from what the recorder detected: there is no free-text application field.
+export component AudioGroups inherits VerticalLayout {
+    in property <[AudioGroupRow]> groups;
+    in property <string> summary;
+    in property <string> warning;
+    in property <string> notice;
+    in property <bool> enabled: true;
+    // action, group id, argument (see audio_groups.rs)
+    callback action(string, string, string);
+    property <string> new-name;
+    spacing: 8px;
+
+    function icon-path(name: string) -> string {
+        return name == "game" ? Icons.gamepad : name == "chat" ? Icons.headphones : name == "music" ? Icons.music
+            : name == "mic" ? Icons.mic : name == "pc" ? Icons.desktop : Icons.group-fallback;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: root.summary; font-size: 12px; font-weight: 700; color: root.warning != "" ? Theme.error : Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; }
+        Rectangle {
+            width: refresh-label.preferred-width + 24px; height: 28px; border-radius: 8px;
+            background: refresh-ta.has-hover ? Theme.chip : Theme.control; border-width: 1px; border-color: Theme.border-control;
+            accessible-role: button; accessible-label: @tr("Refresh detected sources");
+            accessible-action-default => { root.action("refresh", "", ""); }
+            refresh-label := Text { text: @tr("Refresh"); font-size: 12px; font-weight: 600; color: Theme.text; }
+            refresh-ta := TouchArea { enabled: root.enabled; clicked => { root.action("refresh", "", ""); } }
+        }
+    }
+    if root.warning != "" : Text { text: root.warning; font-size: 11.5px; color: Theme.error; wrap: word-wrap; }
+    if root.notice != "" : Text { text: root.notice; font-size: 11.5px; color: Theme.accent; wrap: word-wrap; }
+
+    for group in root.groups : Rectangle {
+        border-radius: 11px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: group.enabled ? Theme.border : Theme.divider;
+        opacity: group.enabled ? 1.0 : 0.65;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 10px;
+                height: 28px;
+                Rectangle {
+                    width: 28px;
+                    accessible-role: button;
+                    accessible-label: group.expanded ? @tr("Collapse group") : @tr("Expand group");
+                    accessible-expanded: group.expanded;
+                    accessible-action-default => { root.action("expand", group.id, ""); }
+                    Icon { x: 6px; y: 6px; d: group.expanded ? Icons.chevron-down : Icons.chevron-right; size: 16px; tint: Theme.text-secondary; }
+                    TouchArea { clicked => { root.action("expand", group.id, ""); } }
+                }
+                Icon { d: root.icon-path(group.icon); size: 20px; y: 4px; tint: group.enabled ? Theme.accent : Theme.text-muted; }
+                Text { text: group.name; font-size: 13.5px; font-weight: 700; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Text {
+                    text: !group.enabled ? @tr("Off") : group.tracks == 0 ? @tr("Empty") : group.tracks == 1 ? @tr("1 track") : @tr("{} tracks", group.tracks);
+                    font-size: 11.5px; color: Theme.text-secondary; vertical-alignment: center;
+                }
+                ToggleSwitch {
+                    y: 2px;
+                    checked: group.enabled;
+                    label: group.name;
+                    toggled(v) => { root.action(v ? "enable" : "disable", group.id, ""); }
+                }
+            }
+            if group.expanded : VerticalLayout {
+                spacing: 8px;
+                SegmentStrip {
+                    labels: [@tr("One combined track"), @tr("One track per source")];
+                    values: ["combined", "individual"];
+                    current: group.individual ? "individual" : "combined";
+                    picked(v) => { root.action(v, group.id, ""); }
+                }
+                if group.members.length == 0 : Text { text: @tr("No sources assigned. Add one below; this group records nothing until then."); font-size: 11.5px; color: Theme.text-secondary; wrap: word-wrap; }
+                for member in group.members : HorizontalLayout {
+                    spacing: 8px;
+                    height: 26px;
+                    Rectangle { width: 8px; Rectangle { y: 9px; width: 8px; height: 8px; border-radius: 4px; background: member.active ? Theme.accent : Theme.text-muted; } }
+                    Text { text: member.label; font-size: 12.5px; color: member.active ? Theme.text : Theme.text-secondary; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Text { text: member.active ? "" : @tr("not running"); font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                    Rectangle {
+                        width: 26px; height: 26px; border-radius: 7px; background: rm-ta.has-hover ? Theme.chip : transparent;
+                        accessible-role: button; accessible-label: @tr("Remove {}", member.label);
+                        accessible-action-default => { root.action("remove-member", group.id, member.key); }
+                        Icon { x: 6px; y: 6px; d: Icons.close; size: 14px; tint: Theme.text-secondary; }
+                        rm-ta := TouchArea { clicked => { root.action("remove-member", group.id, member.key); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if group.add-labels.length > 0 : DarkCombo {
+                        labels: group.add-labels;
+                        values: group.add-keys;
+                        current: @tr("Add a detected source…");
+                        menu-width: 280px;
+                        picked(key) => { root.action("add-member", group.id, key); }
+                    }
+                    if group.add-labels.length == 0 : Text { text: @tr("No other detected sources. Start the app, then Refresh."); font-size: 11.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    if group.removable : Rectangle {
+                        width: rg-label.preferred-width + 20px; height: 28px; border-radius: 8px;
+                        background: rg-ta.has-hover ? Theme.danger-bg : transparent; border-width: 1px; border-color: Theme.danger-border;
+                        accessible-role: button; accessible-label: @tr("Delete group");
+                        accessible-action-default => { root.action("remove-group", group.id, ""); }
+                        rg-label := Text { text: @tr("Delete group"); font-size: 11.5px; font-weight: 600; color: Theme.danger; }
+                        rg-ta := TouchArea { clicked => { root.action("remove-group", group.id, ""); } }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            placeholder-text: @tr("New group name");
+            text <=> root.new-name;
+            accepted(v) => { if (v != "") { root.action("add-group", "", v); root.new-name = ""; } }
+        }
+        Rectangle {
+            width: 32px; height: 32px; border-radius: 9px; background: add-ta.has-hover ? Theme.chip : Theme.control; border-width: 1px; border-color: Theme.border-control;
+            accessible-role: button; accessible-label: @tr("Add group");
+            accessible-action-default => { if (root.new-name != "") { root.action("add-group", "", root.new-name); root.new-name = ""; } }
+            Icon { x: 8px; y: 8px; d: Icons.plus; size: 16px; tint: Theme.text; }
+            add-ta := TouchArea { clicked => { if (root.new-name != "") { root.action("add-group", "", root.new-name); root.new-name = ""; } } }
+        }
+    }
+}

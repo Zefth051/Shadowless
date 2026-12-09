@@ -17,12 +17,12 @@ public static class OsCapabilities
     public const int ProcessLoopbackMinimumBuild = 20348;
     public const int WindowsGraphicsCaptureMinimumBuild = 18362;
 
-    public static object For(Version os, bool processAudioSourcePresent, object? obs = null)
+    public static Dictionary<string, object?> For(Version os, bool processAudioSourcePresent, object? obs = null)
     {
         bool wgc = os.Major > 10 || (os.Major == 10 && os.Build >= WindowsGraphicsCaptureMinimumBuild);
         bool loopbackOs = os.Major > 10 || (os.Major == 10 && os.Build >= ProcessLoopbackMinimumBuild);
         string availability = !loopbackOs ? "UnsupportedWindowsVersion" : processAudioSourcePresent ? "Available" : "SourceUnavailable";
-        Dictionary<string, object> caps = new Dictionary<string, object>
+        Dictionary<string, object?> caps = new()
         {
             ["os"] = os.ToString(),
             ["windowsGraphicsCapture"] = wgc,
@@ -58,6 +58,7 @@ public static partial class Program
 
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["--qa-gpu"]) return RunGpuQa() ? 0 : 1;
         if (args is ["--qa-protocol"]) return await RunProtocolQaAsync();
 
         string pipeName = "shadowless-engine-" + WindowsIdentity.GetCurrent().User!.Value;

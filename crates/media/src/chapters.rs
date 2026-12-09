@@ -40,6 +40,7 @@ pub(crate) struct Track {
     codec_name: Option<String>,
     codec_type: String,
     codec_tag_string: String,
+    duration: Option<String>,
     #[serde(default)]
     tags: BTreeMap<String, String>,
     #[serde(default)]
@@ -120,6 +121,17 @@ impl ChapterProbe {
             .filter(move |track| !self.is_chapter_track(track, format))
     }
 
+    pub(crate) fn map_mp4_track_titles(&self, command: &mut Command, format: Format) {
+        if format.input == "mov" {
+            for (index, track) in self.media_tracks(format).enumerate() {
+                // MOV can read its track title back as "name", but FFmpeg's muxer takes "title".
+                if let Some(name) = track.tags.get("name") {
+                    command.args([&format!("-metadata:s:{index}"), &format!("title={name}")]);
+                }
+            }
+        }
+    }
+
     fn preserves_media(&self, after: &Self, format: Format) -> bool {
         let before = self.media_tracks(format);
         let after_tracks = after.media_tracks(format);
@@ -131,6 +143,45 @@ impl ChapterProbe {
                     && keeps_tags(&a.tags, &b.tags)
             })
             && keeps_tags(&self.format.tags, &after.format.tags)
+    }
+
+    pub(crate) fn audio_count(&self) -> usize {
+        self.streams.iter().filter(|track| track.codec_type == "audio").count()
+    }
+
+    pub(crate) fn audio_layout_matches(&self, format: Format, layout: &crate::AudioLayout) -> bool {
+        let tag = layout.to_tag();
+        self.format.tags.iter().any(|(key, value)| key.eq_ignore_ascii_case(crate::audio_layout::TAG) && value == &tag)
+            && self.streams.iter().filter(|track| track.codec_type == "audio")
+                .zip(&layout.streams).all(|(track, stream)| {
+                    let title = layout.title(stream);
+                    let has = |key| track.tags.iter().any(|(k, value)| k.eq_ignore_ascii_case(key) && value == title);
+                    has("handler_name") && (format.input == "mov" || has("title"))
+                })
+    }
+
+    pub(crate) fn preserves_layout_remux(&self, after: &Self, format: Format) -> Result<bool, MediaError> {
+        let before_tracks = self.media_tracks(format);
+        let after_tracks = after.media_tracks(format);
+        let same_time = |a: Option<&str>, b: Option<&str>| match (number(a), number(b)) {
+            (Some(a), Some(b)) => (a - b).abs() <= TIME_TOLERANCE,
+            (None, None) => true,
+            _ => false,
+        };
+        Ok((self.duration()? - after.duration()?).abs() <= TIME_TOLERANCE
+            && same_time(self.format.start_time.as_deref(), after.format.start_time.as_deref())
+            && chapters_match(&after.chapters(), &self.chapters())
+            && chapters_match(
+                &after.raw_chapters().collect::<Vec<_>>(),
+                &self.raw_chapters().collect::<Vec<_>>(),
+            )
+            && before_tracks.clone().count() == after_tracks.clone().count()
+            && before_tracks.zip(after_tracks).all(|(a, b)| {
+                a.codec_type == b.codec_type
+                    && a.codec_name == b.codec_name
+                    && a.disposition == b.disposition
+                    && same_time(a.duration.as_deref(), b.duration.as_deref())
+            }))
     }
 }
 
@@ -194,7 +245,7 @@ impl MediaService {
         let mut command = Command::new(&self.tools.ffprobe);
         command.args([
             "-v", "error", "-show_chapters", "-show_streams", "-show_format", "-show_entries",
-            "format=duration,start_time:stream=index,id,codec_name,codec_type,codec_tag_string:format_tags:stream_tags:stream_disposition:chapter=start_time,end_time:chapter_tags=title",
+            "format=duration,start_time:stream=index,id,codec_name,codec_type,codec_tag_string,duration:format_tags:stream_tags:stream_disposition:chapter=start_time,end_time:chapter_tags=title",
             "-of", "json",
         ]);
         input_options(&mut command, format);
@@ -283,7 +334,7 @@ impl MediaService {
                 )
                 .into());
             }
-            let metadata = metadata_file(parent, &rows, format)?.expect("nonempty chapters");
+            let metadata = metadata_file(&rows, format, || tempfile::NamedTempFile::new_in(parent))?.expect("nonempty chapters");
             let mut command = Command::new(&self.tools.ffmpeg);
             command.args([
                 "-nostdin",
@@ -319,6 +370,7 @@ impl MediaService {
             {
                 command.args(["-map", &format!("-0:{}", track.index)]);
             }
+            before.map_mp4_track_titles(&mut command, format);
             chapter_map(&mut command, Some(&metadata), format);
             command
                 .args(["-f", format.output, "-y"])
@@ -472,14 +524,14 @@ pub(crate) struct ChapterMetadata {
 }
 
 pub(crate) fn metadata_file(
-    parent: &Path,
     rows: &[Chapter],
     format: Format,
+    create: impl FnOnce() -> io::Result<tempfile::NamedTempFile>,
 ) -> io::Result<Option<ChapterMetadata>> {
     if rows.is_empty() {
         return Ok(None);
     }
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = create()?;
     writeln!(file, ";FFMETADATA1")?;
     let mut last = 0.0;
     let mut padding = Vec::new();
@@ -539,7 +591,7 @@ pub(crate) fn chapter_map(
     }
 }
 
-fn run_to_file(command: Command, cancel: &CancellationToken) -> Result<(), MediaError> {
+pub(crate) fn run_to_file(command: Command, cancel: &CancellationToken) -> Result<(), MediaError> {
     process::run(
         command,
         cancel,

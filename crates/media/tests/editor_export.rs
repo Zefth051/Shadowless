@@ -22,7 +22,7 @@ fn clip(tools: &ToolPaths, path: &Path) {
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
             "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=3",
             "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-            "-metadata:s:a:0", "title=Game", "-metadata:s:a:1", "title=Mic", "-y"])
+            "-metadata:s:a:0", "title=Game", "-metadata:s:a:1", "title=Mic", "-metadata:s:a:0", "handler_name=Game", "-metadata:s:a:1", "handler_name=Mic", "-y"])
         .arg(path)
         .status()
         .unwrap();
@@ -57,7 +57,7 @@ fn probe_reports_video_info() {
 #[test]
 fn export_settings_change_codec_and_height_and_keep_the_original() {
     let Some((dir, service, _)) = setup() else { return };
-    let settings = ExportSettings { video_codec: Some(VideoCodec::Hevc), audio_codec: Some(AudioCodec::Opus), max_height: Some(48), video_kbps: Some(200) };
+    let settings = ExportSettings { video_codec: Some(VideoCodec::Hevc), audio_codec: Some(AudioCodec::Opus), max_height: Some(48), video_kbps: Some(200), ..ExportSettings::default() };
     let out = service.export(request(Path::new("a.mp4"), &settings, false, Destination::NewFile, TrimMode::Fast), &CancellationToken::new(), |_| {}).unwrap();
     assert_ne!(out, dir.path().join("a.mp4"));
     let info = service.probe(out.strip_prefix(dir.path()).unwrap(), &CancellationToken::new()).unwrap();
@@ -226,4 +226,345 @@ fn waveform_is_generated_once_cached_and_validates_the_track() {
     assert_eq!((&first, fs::metadata(&again).unwrap().modified().unwrap()), (&again, stamp), "second call reuses the cache");
     // A video stream index is not an audio track.
     assert!(matches!(service.waveform(Path::new("a.mp4"), 0, 400, 48, &cache, &cancel), Err(MediaError::InvalidAudioStream(0))));
+}
+
+/// (mean_volume, max_volume) in dB of audio stream `n`, measured by ffmpeg's volumedetect.
+fn level(tools: &ToolPaths, path: &Path, n: usize) -> (f64, f64) {
+    let out = Command::new(&tools.ffmpeg)
+        .args(["-nostdin", "-hide_banner", "-i"]).arg(path)
+        .args(["-map", &format!("0:a:{n}"), "-af", "volumedetect", "-f", "null", "-"])
+        .output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    let find = |key: &str| text.split(key).nth(1).and_then(|r| r.split(" dB").next()).and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("{key} in {text}"));
+    (find("mean_volume:"), find("max_volume:"))
+}
+
+/// md5 of the packets of one stream selector (`v:0`, `a:1`), copied without decoding.
+fn packets_md5(tools: &ToolPaths, path: &Path, selector: &str) -> String {
+    let out = Command::new(&tools.ffmpeg)
+        .args(["-nostdin", "-v", "error", "-i"]).arg(path)
+        .args(["-map", &format!("0:{selector}"), "-c", "copy", "-f", "md5", "-"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn export_to(service: &MediaService, dir: &Path, settings: &ExportSettings, merge: bool) -> std::path::PathBuf {
+    let out = service.export(request(Path::new("a.mp4"), settings, merge, Destination::NewFile, TrimMode::Fast), &CancellationToken::new(), |_| {}).unwrap();
+    assert!(out.starts_with(dir));
+    out
+}
+
+fn titles(service: &MediaService, dir: &Path, out: &Path) -> Vec<Option<String>> {
+    let info = service.probe(out.strip_prefix(dir).unwrap(), &CancellationToken::new()).unwrap();
+    info.streams.iter().filter(|s| s.kind == StreamKind::Audio).map(|s| s.title().map(str::to_owned)).collect()
+}
+
+#[test]
+fn gain_changes_only_the_chosen_track_and_leaves_video_and_other_tracks_bit_identical() {
+    let Some((dir, service, tools)) = setup() else { return };
+    let baseline = export_to(&service, dir.path(), &ExportSettings::default(), false);
+    let source_levels = (level(&tools, &baseline, 0), level(&tools, &baseline, 1));
+    let settings = ExportSettings { track_gain_tenths_db: vec![60, 0], ..ExportSettings::default() };
+    let gained = export_to(&service, dir.path(), &settings, false);
+    let (g0, g1) = (level(&tools, &gained, 0), level(&tools, &gained, 1));
+    assert!((g0.0 - source_levels.0.0 - 6.0).abs() < 0.6, "track 1 mean +6 dB: {g0:?} vs {:?}", source_levels.0);
+    assert!((g1.0 - source_levels.1.0).abs() < 0.3, "track 2 unchanged: {g1:?} vs {:?}", source_levels.1);
+    assert_eq!(packets_md5(&tools, &gained, "v:0"), packets_md5(&tools, &baseline, "v:0"), "video stays a stream copy");
+    assert_eq!(packets_md5(&tools, &gained, "a:1"), packets_md5(&tools, &baseline, "a:1"), "unchanged audio stays a stream copy");
+    assert_eq!(titles(&service, dir.path(), &gained), [Some("Game".into()), Some("Mic".into())], "track names survive");
+}
+
+#[test]
+fn master_and_track_gain_add_once() {
+    let Some((dir, service, tools)) = setup() else { return };
+    let baseline = export_to(&service, dir.path(), &ExportSettings::default(), false);
+    let reference = (level(&tools, &baseline, 0).0, level(&tools, &baseline, 1).0);
+    let settings = ExportSettings { master_gain_tenths_db: -60, track_gain_tenths_db: vec![60, 0], ..ExportSettings::default() };
+    let out = export_to(&service, dir.path(), &settings, false);
+    assert!((level(&tools, &out, 0).0 - reference.0).abs() < 0.6, "-6 master +6 track = unchanged");
+    assert!((level(&tools, &out, 1).0 - reference.1 + 6.0).abs() < 0.6, "-6 master only");
+}
+
+#[test]
+fn gain_with_precise_cut_and_the_limiter_caps_peaks_without_touching_the_other_track() {
+    let Some((dir, service, tools)) = setup() else { return };
+    let settings = ExportSettings { master_gain_tenths_db: 0, track_gain_tenths_db: vec![120, 0], limiter: true, ..ExportSettings::default() };
+    let out = service.export(request(Path::new("a.mp4"), &settings, false, Destination::NewFile, TrimMode::Precise), &CancellationToken::new(), |_| {}).unwrap();
+    let loud = level(&tools, &out, 0);
+    assert!(loud.1 <= -0.1, "limiter keeps the peak below full scale: {loud:?}");
+    assert_eq!(titles(&service, dir.path(), &out), [Some("Game".into()), Some("Mic".into())]);
+}
+
+#[test]
+fn merged_export_applies_each_track_gain_before_mixing() {
+    let Some((dir, service, tools)) = setup() else { return };
+    let plain = export_to(&service, dir.path(), &ExportSettings::default(), true);
+    let settings = ExportSettings { track_gain_tenths_db: vec![-300, 0], ..ExportSettings::default() };
+    let muted_first = export_to(&service, dir.path(), &settings, true);
+    assert!(level(&tools, &muted_first, 0).0 < level(&tools, &plain, 0).0 - 1.0, "attenuating one input lowers the mix");
+}
+
+#[test]
+fn out_of_range_or_extra_gain_entries_are_rejected_and_webm_keeps_audio() {
+    let Some((dir, service, _)) = setup() else { return };
+    for settings in [
+        ExportSettings { master_gain_tenths_db: 121, ..ExportSettings::default() },
+        ExportSettings { track_gain_tenths_db: vec![-301], ..ExportSettings::default() },
+        ExportSettings { track_gain_tenths_db: vec![0, 0, 0], ..ExportSettings::default() },
+    ] {
+        let err = service.export(request(Path::new("a.mp4"), &settings, false, Destination::NewFile, TrimMode::Fast), &CancellationToken::new(), |_| {}).unwrap_err();
+        assert!(matches!(err, MediaError::InvalidSource(_)), "{err:?}");
+    }
+    assert!(!dir.path().read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("_trimmed")), "nothing published");
+}
+
+fn split_layout() -> shadowless_media::AudioLayout {
+    use shadowless_media::{AudioLayout, LayoutGroup, LayoutStream};
+
+    AudioLayout {
+        version: 1,
+        groups: vec![LayoutGroup { id: "game".into(), name: "Game, β;+%".into(), individual: true }],
+        streams: ["app:Game;+%", "mic"].into_iter().enumerate().map(|(index, source)| LayoutStream {
+            audio_index: index as u32, group_id: "game".into(), sources: vec![source.into()],
+        }).collect(),
+    }
+}
+
+fn assert_audio_tags(tools: &ToolPaths, path: &Path, expected: &shadowless_media::AudioLayout, titles: &[&str]) {
+    let output = Command::new(&tools.ffprobe)
+        .args(["-v", "error", "-select_streams", "a", "-show_format", "-show_streams", "-of", "json"])
+        .arg(path).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tag = |object: &serde_json::Value, name: &str| {
+        object["tags"].as_object().unwrap().iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| value.as_str()).map(str::to_owned)
+    };
+    assert_eq!(tag(&json["format"], "shadowless_audio_layout").as_deref(), Some(expected.to_tag().as_str()));
+    let streams = json["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), titles.len());
+    for (stream, name) in streams.iter().zip(titles) {
+        assert_eq!(tag(stream, "handler_name").as_deref(), Some(*name));
+        if path.extension().unwrap() == "mkv" {
+            assert_eq!(tag(stream, "title").as_deref(), Some(*name));
+        }
+    }
+}
+
+#[test]
+fn layout_tag_round_trips_and_rejects_truncation() {
+    let original = split_layout();
+    let tag = original.to_tag();
+    assert!(tag.contains("G:game,Game%2C%20%CE%B2%3B%2B%25,i"));
+    assert!(tag.contains("S:0,game,app:Game%3B%2B%25"));
+    assert_eq!(shadowless_media::AudioLayout::from_tag(&tag), Some(original.clone()));
+    assert_eq!(shadowless_media::AudioLayout::from_tag(&tag.replacen("v1;", "v2;", 1)), None);
+    let truncated = format!("{tag};S:2,game,app:incomplete%2");
+    assert_eq!(shadowless_media::AudioLayout::from_tag(&truncated), None);
+    let mut mixed = original;
+    mixed.groups[0].individual = false;
+    let microphone = mixed.streams.pop().unwrap();
+    mixed.streams[0].sources.extend(microphone.sources);
+    let tag = mixed.to_tag();
+    assert_eq!(shadowless_media::AudioLayout::from_tag(&tag), Some(mixed));
+    let prefix = tag.split_once("+mic").unwrap().0;
+    assert_eq!(shadowless_media::AudioLayout::from_tag(prefix), None);
+    assert_eq!(shadowless_media::AudioLayout::from_tag(&tag.replace("+mic", "")), None);
+}
+
+#[test]
+fn a_tag_that_does_not_describe_the_audio_streams_uses_plain_tracks() {
+    let Some((dir, service, tools)) = setup() else { return };
+    let layout = split_layout();
+    for (i, tag) in [layout.to_tag(), layout.to_tag().split_once(";E:").unwrap().0.to_owned()].into_iter().enumerate() {
+        let output = dir.path().join(format!("import-{i}.mp4"));
+        let status = Command::new(&tools.ffmpeg)
+            .args(["-nostdin", "-v", "error", "-i"]).arg(dir.path().join("a.mp4"))
+            .args(["-map", "0", "-c", "copy", "-movflags", "use_metadata_tags", "-metadata"])
+            .arg(format!("shadowless_audio_layout={tag}"))
+            .arg(&output).status().unwrap();
+        assert!(status.success());
+        let info = service.probe(&output, &Default::default()).unwrap();
+        assert!(info.audio_layout.is_none());
+        assert_eq!(info.streams.iter().filter(|s| s.kind == StreamKind::Audio)
+            .map(|track| track.title().unwrap()).collect::<Vec<_>>(), ["Game", "Mic"]);
+    }
+}
+
+#[test]
+fn tagged_layout_remux_trim_replace_and_restore_work_in_mp4_and_mkv() {
+    let Some(tools) = tools() else { return };
+    for ext in ["mp4", "mkv"] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join(format!("a.{ext}"));
+        clip(&tools, &source);
+        let store = RecoveryStore::new(dir.path(), None, Retention::Day).unwrap();
+        let service = MediaService::new(dir.path(), tools.clone()).unwrap().with_recovery(store.clone());
+        let cancel = CancellationToken::new();
+        let mut rows = vec![
+            shadowless_media::Marker { t: 0.1, label: "Opening".into() },
+            shadowless_media::Marker { t: 1.3, label: "Marker".into() },
+        ];
+        service.embed_chapters(&source, &rows, &cancel).unwrap_or_else(|err| panic!("{ext}: {err}"));
+        let original = fs::read(&source).unwrap();
+        let layout = split_layout();
+        let mut wrong_count = layout.clone();
+        wrong_count.streams.pop();
+        service.write_audio_layout(&source, &wrong_count, &cancel).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), original);
+        service.write_audio_layout(&source, &layout, &cancel).unwrap();
+        assert_eq!(service.chapters(&source, &cancel).unwrap(), rows);
+        assert_audio_tags(&tools, &source, &layout, &["Game;+%", "Microphone"]);
+        rows[0].label = "Updated chapter".into();
+        service.embed_chapters(&source, &rows, &cancel).unwrap();
+        assert_audio_tags(&tools, &source, &layout, &["Game;+%", "Microphone"]);
+        let info = service.probe(&source, &cancel).unwrap();
+        assert_eq!(info.audio_layout.as_ref(), Some(&layout));
+        let mic = info.streams.iter().filter(|stream| stream.kind == StreamKind::Audio).nth(1).unwrap().index;
+        let stream_settings = ExportSettings::default();
+        let mut trim = request(&source, &stream_settings, false, Destination::NewFile, TrimMode::Fast).trim;
+        trim.audio = AudioSelection::Keep(std::slice::from_ref(&mic));
+        let trimmed = service.trim(trim, &cancel, |_| {}).unwrap();
+        let mut trimmed_layout = layout.clone();
+        trimmed_layout.streams.remove(0);
+        trimmed_layout.streams[0].audio_index = 0;
+        assert_audio_tags(&tools, &trimmed, &trimmed_layout, &["Microphone"]);
+        assert_eq!(service.chapters(&trimmed, &cancel).unwrap()[0].label, "Marker");
+
+        let settings = ExportSettings { audio_mode: shadowless_media::AudioExportMode::Grouped, ..Default::default() };
+        let req = |settings| request(&source, settings, false, Destination::Overwrite, TrimMode::Fast);
+        let tagged = fs::read(&source).unwrap();
+        assert!(service.export(req(&settings), &cancel, |_| {}).unwrap_err().to_string().contains("Confirm"));
+        assert_eq!(fs::read(&source).unwrap(), tagged);
+        assert!(store.list().unwrap().is_empty());
+        let confirmed = ExportSettings { confirm_destructive_audio: true, ..settings.clone() };
+        service.export(req(&confirmed), &cancel, |_| {}).unwrap();
+        let output_layout = service.probe(&source, &cancel).unwrap().audio_layout.unwrap();
+        assert_eq!(output_layout.streams.len(), 1);
+        assert_eq!(output_layout.streams[0].sources, ["app:Game;+%", "mic"]);
+        assert!(!output_layout.groups[0].individual);
+        assert_audio_tags(&tools, &source, &output_layout, &[&layout.groups[0].name]);
+        assert_eq!(service.chapters(&source, &cancel).unwrap()[0].label, "Marker");
+        let backup = store.list().unwrap().remove(0);
+        store.restore(&backup.version_id, None, &cancel).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), tagged);
+        assert_audio_tags(&tools, &source, &layout, &["Game;+%", "Microphone"]);
+        assert_eq!(service.chapters(&source, &cancel).unwrap(), rows);
+    }
+}
+
+#[test]
+fn layout_modes_apply_gains_once_and_copy_untouched_packets() {
+    use shadowless_media::AudioExportMode;
+
+    let Some((dir, service, tools)) = setup() else { return };
+    let src = Path::new("a.mp4");
+    let cancel = CancellationToken::new();
+    for audio_mode in [AudioExportMode::Grouped, AudioExportMode::Individual, AudioExportMode::SingleMix] {
+        let settings = ExportSettings { audio_mode, ..Default::default() };
+        let err = service.export(request(src, &settings, false, Destination::NewFile, TrimMode::Fast), &cancel, |_| {}).unwrap_err();
+        assert!(matches!(err, MediaError::Invalid(_)));
+    }
+    service.write_audio_layout(src, &split_layout(), &cancel).unwrap();
+    let export = |settings: &ExportSettings| export_to(&service, dir.path(), settings, false);
+    let baseline = export(&ExportSettings::default());
+    let individual = export(&ExportSettings {
+        audio_mode: AudioExportMode::Individual,
+        master_gain_tenths_db: -10,
+        group_gain_tenths_db: vec![("game".into(), 30)],
+        source_gain_tenths_db: vec![("app:Game;+%".into(), 40), ("mic".into(), -20)],
+        limiter: true,
+        ..Default::default()
+    });
+    assert!((level(&tools, &individual, 0).0 - level(&tools, &baseline, 0).0 - 6.0).abs() < 0.6);
+    assert_eq!(packets_md5(&tools, &individual, "a:1"), packets_md5(&tools, &baseline, "a:1"));
+    assert_eq!(packets_md5(&tools, &individual, "v:0"), packets_md5(&tools, &baseline, "v:0"));
+    let grouped = export(&ExportSettings { audio_mode: AudioExportMode::Grouped, ..Default::default() });
+    let group_level = level(&tools, &grouped, 0).0;
+    assert!((group_level - level(&tools, &baseline, 0).0 - 3.0).abs() < 0.6, "two distinct equal-level tones add 3 dB RMS");
+    let gained_group = export(&ExportSettings {
+        audio_mode: AudioExportMode::Grouped,
+        master_gain_tenths_db: -10,
+        group_gain_tenths_db: vec![("game".into(), 30)],
+        source_gain_tenths_db: vec![("app:Game;+%".into(), 40), ("mic".into(), 40)],
+        ..Default::default()
+    });
+    assert!((level(&tools, &gained_group, 0).0 - group_level - 6.0).abs() < 0.6);
+    let mixed = export(&ExportSettings { audio_mode: AudioExportMode::SingleMix, ..Default::default() });
+    assert!((level(&tools, &mixed, 0).0 - group_level).abs() < 0.3);
+    assert_eq!(packets_md5(&tools, &mixed, "v:0"), packets_md5(&tools, &grouped, "v:0"));
+    let mix_layout = service.probe(&mixed, &cancel).unwrap().audio_layout.unwrap();
+    assert_audio_tags(&tools, &mixed, &mix_layout, &["Mix"]);
+    assert_eq!(mix_layout.streams[0].sources, ["app:Game;+%", "mic"]);
+    let one = export(&ExportSettings {
+        audio_mode: AudioExportMode::Grouped,
+        muted_sources: vec!["app:Game;+%".into()],
+        ..Default::default()
+    });
+    assert_eq!(packets_md5(&tools, &one, "a:0"), packets_md5(&tools, &baseline, "a:1"));
+    let empty = export(&ExportSettings {
+        audio_mode: AudioExportMode::SingleMix,
+        muted_groups: vec!["game".into()],
+        ..Default::default()
+    });
+    let info = service.probe(&empty, &cancel).unwrap();
+    assert!(info.audio_layout.unwrap().streams.is_empty());
+    assert!(!info.streams.iter().any(|stream| stream.kind == StreamKind::Audio));
+
+    // Re-exporting a grouped file as Individual carries the physical mix forward.
+    let settings = ExportSettings { audio_mode: AudioExportMode::Individual, ..Default::default() };
+    let mut req = request(&grouped, &settings, false, Destination::NewFile, TrimMode::Fast);
+    req.trim.start = Duration::ZERO;
+    req.trim.end = Duration::from_secs(1);
+    let reexport = service.export(req, &cancel, |_| {}).unwrap();
+    let layout = service.probe(&reexport, &cancel).unwrap().audio_layout.unwrap();
+    assert_eq!(layout.streams[0].sources, ["app:Game;+%", "mic"]);
+    assert!(!layout.groups[0].individual);
+    let partial = ExportSettings {
+        audio_mode: AudioExportMode::Individual,
+        muted_sources: vec!["mic".into()],
+        ..Default::default()
+    };
+    assert!(matches!(service.export(ExportRequest { settings: &partial, ..req }, &cancel, |_| {}), Err(MediaError::Invalid(_))));
+    let whole = ExportSettings { muted_sources: layout.streams[0].sources.clone(), ..partial };
+    req.settings = &whole;
+    let silent = service.export(req, &cancel, |_| {}).unwrap();
+    assert!(service.probe(&silent, &cancel).unwrap().audio_layout.unwrap().streams.is_empty());
+
+    let mut two_groups = split_layout();
+    two_groups.groups.push(shadowless_media::LayoutGroup {
+        id: "mic".into(), name: "Mic".into(), individual: false,
+    });
+    two_groups.streams[1].group_id = "mic".into();
+    service.write_audio_layout(src, &two_groups, &cancel).unwrap();
+    let cross_group_mix = export(&ExportSettings {
+        audio_mode: AudioExportMode::SingleMix,
+        group_gain_tenths_db: vec![("game".into(), -40), ("mic".into(), 20)],
+        master_gain_tenths_db: -20,
+        ..Default::default()
+    });
+    assert!((level(&tools, &cross_group_mix, 0).0 - group_level + 2.04).abs() < 0.6);
+}
+
+#[test]
+fn merging_preserves_only_identical_audio_layouts() {
+    let Some((dir, service, tools)) = setup() else { return };
+    let a = Path::new("a.mp4");
+    let b = Path::new("b.mp4");
+    let cancel = CancellationToken::new();
+    clip(&tools, &dir.path().join(b));
+    let layout = split_layout();
+    service.write_audio_layout(a, &layout, &cancel).unwrap();
+    service.write_audio_layout(b, &layout, &cancel).unwrap();
+    let same = service.merge(&[a, b], &cancel, |_| {}).unwrap();
+    assert_audio_tags(&tools, &same, &layout, &["Game;+%", "Microphone"]);
+    let mut changed = layout;
+    changed.groups[0].id = "different".into();
+    for stream in &mut changed.streams {
+        stream.group_id = "different".into();
+    }
+    service.write_audio_layout(b, &changed, &cancel).unwrap();
+    let different = service.merge(&[a, b], &cancel, |_| {}).unwrap();
+    assert_eq!(service.probe(&different, &cancel).unwrap().audio_layout, None);
 }

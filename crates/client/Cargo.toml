@@ -8,6 +8,7 @@ publish = false
 serde = "1"
 serde_json = "1"
 shadowless-media = { path = "../media" }
+contracts = { package = "shadowless-capture-contracts", path = "../contracts" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -20,4 +21,3 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 shadowless-core-proto = { path = "../core" }
-contracts = { package = "shadowless-capture-contracts", path = "../contracts" }

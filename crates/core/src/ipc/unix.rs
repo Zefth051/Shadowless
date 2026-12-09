@@ -5,6 +5,8 @@ use std::io::{self, ErrorKind};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -42,6 +44,7 @@ pub fn serve_full(
     game_catalog: Option<std::path::PathBuf>,
     shortcut_app: Option<&str>,
 ) -> io::Result<u64> {
+    let signals = ShutdownSignals::install()?;
     let _directory = socket::lock_directory(socket)?;
     let control = socket::Socket::bind(socket)?;
     let overlay = socket::Socket::bind(&overlay_socket_path(socket))?;
@@ -89,7 +92,7 @@ pub fn serve_full(
             }
         })?;
     }
-    core.run()
+    signals.run(core)
 }
 
 /// Send a single control command.
@@ -105,4 +108,71 @@ fn attach(stream: UnixStream, feed: Feed, inbox: Inbox) -> io::Result<()> {
         let _ = writer.shutdown(Shutdown::Both);
     })
     .map(drop)
+}
+
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+static SIGNALS: Mutex<Option<SignalRegistration>> = Mutex::new(None);
+
+struct SignalRegistration {
+    servers: usize,
+    previous: [libc::sigaction; 2],
+}
+
+pub(super) struct ShutdownSignals;
+
+impl ShutdownSignals {
+    const SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+
+    pub(super) fn install() -> io::Result<Self> {
+        let mut state = SIGNALS.lock().unwrap();
+        if let Some(state) = state.as_mut() {
+            state.servers += 1;
+            return Ok(Self);
+        }
+        SHUTDOWN.store(false, Ordering::Relaxed);
+        // SAFETY: sigaction is a C struct initialized before it is passed to libc.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = on_shutdown as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        // SAFETY: action.sa_mask points to valid storage.
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        let mut previous: [libc::sigaction; 2] = unsafe { std::mem::zeroed() };
+        for (index, signal) in Self::SIGNALS.into_iter().enumerate() {
+            // SAFETY: action and the slot for the previous handler are valid.
+            if unsafe { libc::sigaction(signal, &action, &mut previous[index]) } == -1 {
+                let error = io::Error::last_os_error();
+                Self::restore(&previous[..index]);
+                return Err(error);
+            }
+        }
+        *state = Some(SignalRegistration { servers: 1, previous });
+        Ok(Self)
+    }
+
+    pub(super) fn run(&self, core: Core) -> io::Result<u64> {
+        core.run_until_shutdown(Some(&SHUTDOWN))
+    }
+
+    fn restore(previous: &[libc::sigaction]) {
+        for (signal, action) in Self::SIGNALS.into_iter().zip(previous) {
+            // SAFETY: action was initialized by sigaction for this signal.
+            unsafe { libc::sigaction(signal, action, std::ptr::null_mut()) };
+        }
+    }
+}
+
+impl Drop for ShutdownSignals {
+    fn drop(&mut self) {
+        let mut state = SIGNALS.lock().unwrap();
+        let registration = state.as_mut().expect("shutdown signals installed");
+        registration.servers -= 1;
+        if registration.servers == 0 {
+            Self::restore(&registration.previous);
+            *state = None;
+        }
+    }
+}
+
+extern "C" fn on_shutdown(_: libc::c_int) {
+    SHUTDOWN.store(true, Ordering::Relaxed);
 }

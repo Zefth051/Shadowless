@@ -66,17 +66,21 @@ export component SavingOverlay inherits Rectangle {
     in property <bool> open;
     in property <string> status: @tr("Saving clip…");
     in property <int> progress: -1;      // 0..100, -1 = indeterminate
+    // The overlay is modal (it swallows every click), so a cancellable job must offer Cancel inside the card.
+    in property <bool> cancellable: false;
+    callback cancel();
     visible: open || self.opacity > 0.01;
     opacity: open ? 1.0 : 0.0;
     animate opacity { duration: 140ms; }
     background: #b30b0d0f;
     TouchArea { }
     Rectangle {
-        width: 240px; height: 120px;
+        width: 240px; height: root.cancellable ? 160px : 120px;
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
         background: Theme.card; border-width: 1px; border-color: Theme.border; border-radius: 12px;
         Rectangle { y: 22px; height: 40px; Ring { x: (parent.width - 40px) / 2; size: 40px; thickness: 3px; dot: false; spin: root.open; } }
         Text { y: 74px; width: parent.width; text: root.progress >= 0 ? root.status + " " + root.progress + "%" : root.status; font-size: 12.5px; color: Theme.text; horizontal-alignment: center; }
+        if root.cancellable : SubtleButton { y: 108px; x: (parent.width - self.width) / 2; text: @tr("Cancel"); clicked => { root.cancel(); } }
     }
 }
 

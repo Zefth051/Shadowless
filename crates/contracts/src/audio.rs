@@ -1,3 +1,4 @@
+use std::num::NonZeroU8;
 use crate::{AudioDegradation, AudioPlan, AudioTrack, Capabilities, Range, TrackRole};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -110,6 +111,8 @@ pub struct AudioConfig {
     pub levels: AudioLevels,
     pub codec: Option<String>,
     pub bitrate_kbps: Option<u32>,
+    /// Output track number -> title stored in the clip. Empty keeps the backend's own titles.
+    pub track_names: Vec<(NonZeroU8, String)>,
 }
 
 impl Default for AudioConfig {
@@ -125,6 +128,7 @@ impl Default for AudioConfig {
             levels: AudioLevels::default(),
             codec: None,
             bitrate_kbps: None,
+            track_names: Vec::new(),
         }
     }
 }
@@ -152,7 +156,7 @@ impl AudioConfig {
             "audio_codec" => codec,
             "audio_bitrate_kbps" => bitrate_kbps,
         );
-        if self.explicit_routes != previous.explicit_routes && !keys.contains(&"audio_routes") {
+        if (self.explicit_routes != previous.explicit_routes || self.track_names != previous.track_names) && !keys.contains(&"audio_routes") {
             keys.push("audio_routes");
         }
         keys

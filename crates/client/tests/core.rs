@@ -165,6 +165,8 @@ fn requests_and_both_event_feeds() {
     }
     client.set_interactive(true).unwrap();
     assert_eq!(event(&overlay), Interactive(true));
+    // The control feed carries the same flag (the layer-shell dashboard follows it).
+    assert_eq!(event(&control), Interactive(true));
     client.save().unwrap();
     assert_eq!(
         event(&control),
@@ -421,4 +423,72 @@ fn markers_and_export_round_trip_with_escaped_paths() {
         "game folder/file.mp4.markers-export.csv"
     );
     peer.join().unwrap();
+}
+
+fn windows_mock_caps() -> contracts::WindowsCaptureCapabilities {
+    let gpu = |id: &str, name: &str, selectable| contracts::WindowsGpu {
+        id: id.into(), name: name.into(), vendor_id: 0x8086, device_id: 0x1234, subsystem_id: 1, luid: "1".into(),
+        kind: "integrated".into(), owns_displays: vec!["\\\\.\\DISPLAY1".into()], selectable,
+    };
+    contracts::WindowsCaptureCapabilities {
+        gpus: vec![gpu(GPU_A, "Intel Graphics", true), gpu(GPU_TWIN, "Twin Board", false)],
+        capture_methods: vec!["auto".into(), "dxgi".into()],
+        restart_required: contracts::CaptureRestartRequired { gpu: true, capture_method: true },
+        ..Default::default()
+    }
+}
+
+const GPU_A: &str = "pci:8086:1234:00000001:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const GPU_TWIN: &str = "pci:8086:1234:00000001:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[test]
+fn windows_gpu_and_method_round_trip_validate_persist_and_reach_the_effective_config() {
+    let Some(runtime) = Runtime::new() else { return; };
+    let endpoint = runtime.endpoint();
+    let backend = MockBackend::new(runtime.0.clone()).with_windows_capabilities(windows_mock_caps());
+    let done = serve(&endpoint, backend, Duration::ZERO);
+    let mut client = Client::reconnect(&endpoint).unwrap();
+
+    let windows = client.capture_capabilities().unwrap().windows.expect("windows capabilities are exposed");
+    assert_eq!(windows.gpus.len(), 2);
+    assert_eq!(windows.capture_methods, ["auto", "dxgi"]);
+    assert!(windows.gpu_restart_required && windows.capture_method_restart_required);
+
+    let code = |error: std::io::Error| error.get_ref().unwrap().downcast_ref::<shadowless_client::ApplyError>().unwrap().code.clone();
+    // Not advertised, ambiguous (twin boards are not selectable), advertised-elsewhere method, malformed identity.
+    let unknown = format!("pci:8086:9999:00000001:{}", "c".repeat(64));
+    assert_eq!(code(client.apply_capture(&[("capture_gpu", &unknown)]).unwrap_err()), "unsupported");
+    assert_eq!(code(client.apply_capture(&[("capture_gpu", GPU_TWIN)]).unwrap_err()), "unsupported");
+    assert_eq!(code(client.apply_capture(&[("capture_method", "wgc")]).unwrap_err()), "unsupported");
+    assert!(client.apply_capture(&[("capture_gpu", "0")]).is_err());
+    assert!(client.apply_capture(&[("capture_method", "gdi")]).is_err());
+    assert!(client.capture_settings().unwrap().is_empty(), "rejected values are never stored");
+
+    client.apply_capture(&[("capture_gpu", GPU_A), ("capture_method", "dxgi")]).unwrap();
+    let saved = client.capture_settings().unwrap();
+    assert!(saved.contains(&("capture_gpu".into(), GPU_A.into())) && saved.contains(&("capture_method".into(), "dxgi".into())));
+
+    client.start().unwrap();
+    let effective = client.effective_capture().unwrap().unwrap();
+    assert_eq!((effective.capture_gpu.as_deref(), effective.capture_method.as_deref()), (Some(GPU_A), Some("dxgi")));
+    client.stop().unwrap();
+
+    // Back to Automatic: the keys disappear from the saved preferences.
+    client.apply_capture(&[("capture_gpu", "auto"), ("capture_method", "auto")]).unwrap();
+    assert!(!client.capture_settings().unwrap().iter().any(|(k, _)| k == "capture_gpu" || k == "capture_method"));
+    assert_eq!(client.request("quit").unwrap(), "bye");
+    done.recv_timeout(WAIT).unwrap().unwrap();
+}
+
+#[test]
+fn a_backend_without_windows_capabilities_rejects_gpu_selection() {
+    let Some(runtime) = Runtime::new() else { return; };
+    let endpoint = runtime.endpoint();
+    let done = serve(&endpoint, MockBackend::new(runtime.0.clone()), Duration::ZERO);
+    let mut client = Client::reconnect(&endpoint).unwrap();
+    assert!(client.capture_capabilities().unwrap().windows.is_none());
+    let error = client.apply_capture(&[("capture_gpu", GPU_A)]).unwrap_err();
+    assert_eq!(error.get_ref().unwrap().downcast_ref::<shadowless_client::ApplyError>().unwrap().code, "unsupported");
+    assert_eq!(client.request("quit").unwrap(), "bye");
+    done.recv_timeout(WAIT).unwrap().unwrap();
 }

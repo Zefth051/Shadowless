@@ -18,6 +18,10 @@ pub struct Settings {
     /// Frames per second, 24..=240.
     pub fps: Option<u32>,
     pub capture_source: Option<String>,
+    /// Windows render GPU identity (`pci:vvvv:dddd:ssssssss:<sha256>`); absent = Automatic.
+    pub capture_gpu: Option<String>,
+    /// Windows display capture method `dxgi` | `wgc`; absent = Automatic.
+    pub capture_method: Option<String>,
     pub container: Option<String>,
     pub video_bitrate_kbps: Option<u32>,
     pub resolution: Option<Resolution>,
@@ -87,8 +91,20 @@ fn look_value(key: &str, value: &str) -> Result<String, String> {
     }
 }
 
-pub(crate) const CAPTURE_KEYS: [&str; 10] = [
-    "capture_source", "codec", "container", "fps", "video_bitrate_kbps", "resolution",
+/// `auto` or a stable adapter identity as built by the Windows engine host. Strict shape: a stored value that does not
+/// match can never select a device by accident.
+pub(crate) fn parse_gpu(value: &str) -> Result<Option<String>, String> {
+    if value == "auto" { return Ok(None); }
+    let ok = value.strip_prefix("pci:").is_some_and(|rest| {
+        let parts: Vec<&str> = rest.split(':').collect();
+        let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        parts.len() == 4 && hex(parts[0], 4) && hex(parts[1], 4) && hex(parts[2], 8) && hex(parts[3], 64)
+    });
+    if ok { Ok(Some(value.to_owned())) } else { Err("capture_gpu must be auto or an advertised adapter identity".into()) }
+}
+
+pub(crate) const CAPTURE_KEYS: [&str; 12] = [
+    "capture_gpu", "capture_method", "capture_source", "codec", "container", "fps", "video_bitrate_kbps", "resolution",
     "replay_secs", "replay_on_launch", "output_root", "size_limit_mb",
 ];
 
@@ -180,6 +196,14 @@ impl Settings {
                 self.codec = Some(value.into());
             }
             "capture_source" => self.capture_source = parse_source(value)?,
+            "capture_gpu" => self.capture_gpu = parse_gpu(&crate::library::unescape(value).ok_or("bad capture_gpu")?)?,
+            "capture_method" => {
+                self.capture_method = match value {
+                    "auto" => None,
+                    "dxgi" | "wgc" => Some(value.to_owned()),
+                    _ => return Err("capture_method must be auto, dxgi or wgc".into()),
+                };
+            }
             "container" if matches!(value, "mp4" | "mkv") => self.container = Some(value.into()),
             "container" => return Err("container must be mp4 or mkv".into()),
             "video_bitrate_kbps" => {
@@ -222,6 +246,8 @@ impl Settings {
             replay_secs: self.replay_secs,
             size_limit_mb: self.look.get("size_limit_mb").and_then(|v| v.parse().ok()),
             source: self.capture_source.clone(),
+            gpu: self.capture_gpu.clone(),
+            capture_method: self.capture_method.clone(),
             container: self.container.clone(),
             video_bitrate_kbps: self.video_bitrate_kbps,
             resolution: self.resolution,
@@ -242,6 +268,12 @@ impl Settings {
         let mut fields = Vec::new();
         if let Some(source) = &self.capture_source {
             fields.push(format!("capture_source={}", escape(source)));
+        }
+        if let Some(gpu) = &self.capture_gpu {
+            fields.push(format!("capture_gpu={}", escape(gpu)));
+        }
+        if let Some(method) = &self.capture_method {
+            fields.push(format!("capture_method={method}"));
         }
         if let Some(container) = &self.container {
             fields.push(format!("container={container}"));
@@ -509,6 +541,28 @@ fn parse_flag(value: &str) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_gpu_and_method_validate_strictly_persist_and_reset_to_auto() {
+        let id = format!("pci:8086:1234:abcd8086:{}", "0123456789abcdef".repeat(4));
+        let mut s = super::Settings::default();
+        s.set("capture_gpu", &super::escape(&id)).unwrap();
+        s.set("capture_method", "wgc").unwrap();
+        // A saved file restores both exactly (identity text survives the escaping), and the capture line carries them.
+        let again = super::Settings::parse(&s.fields());
+        assert_eq!((again.capture_gpu.as_deref(), again.capture_method.as_deref()), (Some(id.as_str()), Some("wgc")));
+        let requested = again.requested_capture();
+        assert_eq!((requested.gpu.as_deref(), requested.capture_method.as_deref()), (Some(id.as_str()), Some("wgc")));
+        assert!(again.capture_line().contains("capture_gpu=") && again.capture_line().contains("capture_method=wgc"));
+        // Anything that is not a full identity is rejected, never matched loosely: indexes, vendor ids, truncated or upper-case hashes.
+        for bad in ["0", "1", "nvidia", "pci:8086:1234", &id[..id.len() - 1], &id.to_uppercase(), &format!("{id}0"), "pci:8086:1234:abcd8086:xyz"] {
+            assert!(s.clone().set("capture_gpu", &super::escape(bad)).is_err(), "{bad}");
+        }
+        assert!(s.clone().set("capture_method", "gdi").is_err());
+        s.set("capture_gpu", "auto").unwrap();
+        s.set("capture_method", "auto").unwrap();
+        assert!(s.capture_gpu.is_none() && s.capture_method.is_none() && !s.fields().contains("capture_gpu"));
+    }
+
     #[test]
     fn look_settings_validate_and_round_trip() {
         let mut s = super::Settings::default();

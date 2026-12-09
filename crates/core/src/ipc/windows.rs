@@ -7,7 +7,8 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
@@ -97,6 +98,10 @@ fn serve_inner(
     outcomes: Option<mpsc::Receiver<contracts::Event>>,
     clips: Option<PathBuf>,
 ) -> io::Result<u64> {
+    let console = ConsoleShutdown::install()
+        .map_err(|error| eprintln!("Shadowless: could not register the console shutdown handler: {error}"))
+        .ok();
+    let shutdown = console.as_ref().map(|_| &SHUTDOWN);
     let control = pipe_name(socket)?;
     let overlay = pipe_name(&overlay_socket_path(socket))?;
     let sid = current_user_sid()?;
@@ -158,10 +163,72 @@ fn serve_inner(
             }
             Ok(())
         })();
-        let result = spawned.and_then(move |()| core.run());
+        let result = spawned.and_then(move |()| core.run_until_shutdown(shutdown));
         stop.set();
         result
     })
+}
+
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_COMPLETE: AtomicBool = AtomicBool::new(false);
+static CONSOLE_SERVERS: Mutex<usize> = Mutex::new(0);
+
+// This is the only Windows Console API used by the Core.
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> BOOL, add: BOOL) -> BOOL;
+}
+
+struct ConsoleShutdown;
+
+impl ConsoleShutdown {
+    fn install() -> io::Result<Self> {
+        let mut servers = CONSOLE_SERVERS.lock().unwrap();
+        if *servers == 0 {
+            SHUTDOWN.store(false, Ordering::Relaxed);
+            SHUTDOWN_COMPLETE.store(false, Ordering::Relaxed);
+            // SAFETY: the handler has static lifetime and uses the system calling convention.
+            if unsafe { SetConsoleCtrlHandler(on_console_shutdown, 1) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        *servers += 1;
+        Ok(Self)
+    }
+}
+
+impl Drop for ConsoleShutdown {
+    fn drop(&mut self) {
+        let mut servers = CONSOLE_SERVERS.lock().unwrap();
+        *servers -= 1;
+        if *servers == 0 {
+            SHUTDOWN_COMPLETE.store(true, Ordering::Release);
+            // SAFETY: remove the same static handler registered above.
+            unsafe { SetConsoleCtrlHandler(on_console_shutdown, 0) };
+        }
+    }
+}
+
+extern "system" fn on_console_shutdown(event: u32) -> BOOL {
+    const CTRL_C_EVENT: u32 = 0;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    const CTRL_CLOSE_EVENT: u32 = 2;
+    const CTRL_LOGOFF_EVENT: u32 = 5;
+    const CTRL_SHUTDOWN_EVENT: u32 = 6;
+    match event {
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => SHUTDOWN.store(true, Ordering::Relaxed),
+        CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => {
+            SHUTDOWN.store(true, Ordering::Relaxed);
+            // Windows can terminate the process when this callback returns.
+            // Give the server time to reap workers within the console deadline.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !SHUTDOWN_COMPLETE.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        _ => return 0,
+    }
+    1
 }
 
 /// Send one control command over a local named pipe.

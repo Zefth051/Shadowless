@@ -16,8 +16,9 @@ pub use audio::{
     AudioCapabilities, AudioCatalogEntry, AudioCatalogPage, AudioEntryKind, AudioEvent, AudioMeter,
     AudioPlan, AudioState, AudioTrack, AudioTrackSource, EffectiveAudio,
 };
-pub use capture::{ApplyError, CaptureCapabilities, CaptureCatalogEntry, CaptureCatalogPage, CaptureStorage, CaptureState, EffectiveCapture};
-pub use event::CoreEvent;
+pub use capture::{ApplyError, CaptureCapabilities, CaptureCatalogEntry, CaptureCatalogPage, CaptureStorage, CaptureState, EffectiveCapture, EncoderDetails, WindowsCaptureCapabilities, WindowsGpu};
+pub use contracts::{group_wire, Group, GroupIssue, GroupSet, SourceId, MAX_APPS_PER_GROUP, MAX_GROUPS};
+pub use event::{AudioSourceState, CoreEvent};
 pub use markers::MarkerAdded;
 pub use recovery::{InsufficientSpace, RecoveryEntry, RecoveryPage, RecoveryPreview, RecoveryUsage, Retention};
 
@@ -39,8 +40,48 @@ pub struct ExportOptions {
     pub audio_codec: Option<String>,
     pub max_height: Option<u32>,
     pub video_kbps: Option<u32>,
+    /// Export audio gain in tenths of a dB (-300..=120; 0 = unchanged): master, then one entry per selected track.
+    pub master_gain_tenths_db: i16,
+    pub track_gain_tenths_db: Vec<i16>,
+    pub limiter: bool,
+    pub audio_mode: AudioExportMode,
+    pub group_gain_tenths_db: Vec<(String, i16)>,
+    pub source_gain_tenths_db: Vec<(String, i16)>,
+    pub muted_groups: Vec<String>,
+    pub muted_sources: Vec<String>,
+    pub confirm_destructive_audio: bool,
 }
-pub use shadowless_media::{ClipInfo, Marker, MarkerFormat, StreamInfo, StreamKind};
+pub use shadowless_media::{AudioExportMode, AudioLayout, ClipInfo, LayoutGroup, LayoutStream, Marker, MarkerFormat, StreamInfo, StreamKind};
+
+impl ExportOptions {
+    pub fn destroys_sources(&self) -> bool {
+        self.audio_mode.destroys_sources()
+    }
+
+    fn append_audio_layout_options(&self, command: &mut String) {
+        command.push_str(match self.audio_mode {
+            AudioExportMode::Streams => "",
+            AudioExportMode::Grouped => " amode=grouped",
+            AudioExportMode::Individual => " amode=individual",
+            AudioExportMode::SingleMix => " amode=mix",
+        });
+        for (field, gains) in [("ggain", &self.group_gain_tenths_db), ("sgain", &self.source_gain_tenths_db)] {
+            if !gains.is_empty() {
+                let list: Vec<_> = gains.iter().map(|(key, gain)| format!("{}:{gain}", escape(key))).collect();
+                let _ = write!(command, " {field}={}", list.join(","));
+            }
+        }
+        for (field, keys) in [("gmute", &self.muted_groups), ("smute", &self.muted_sources)] {
+            if !keys.is_empty() {
+                let list: Vec<_> = keys.iter().map(|key| escape(key)).collect();
+                let _ = write!(command, " {field}={}", list.join(","));
+            }
+        }
+        if self.confirm_destructive_audio {
+            command.push_str(" confirm-audio");
+        }
+    }
+}
 
 use event::EventDecoder;
 use std::fmt::Write as _;
@@ -532,6 +573,17 @@ impl Client {
                 let _ = write!(command, " {key}={value}");
             }
         }
+        if options.master_gain_tenths_db != 0 {
+            let _ = write!(command, " gain={}", options.master_gain_tenths_db);
+        }
+        if options.track_gain_tenths_db.iter().any(|&g| g != 0) {
+            let list: Vec<String> = options.track_gain_tenths_db.iter().map(i16::to_string).collect();
+            let _ = write!(command, " tgain={}", list.join(","));
+        }
+        if options.limiter {
+            command.push_str(" limiter");
+        }
+        options.append_audio_layout_options(&mut command);
         let reply = self.request(&command)?;
         check_error(&reply)?;
         reply
@@ -814,6 +866,34 @@ fn read_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<bool
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audio_layout_options_and_probe_json_are_backwards_compatible() {
+        let mut command = String::new();
+        ExportOptions::default().append_audio_layout_options(&mut command);
+        assert!(command.is_empty());
+        ExportOptions {
+            audio_mode: AudioExportMode::SingleMix,
+            group_gain_tenths_db: vec![("game".into(), 30)],
+            source_gain_tenths_db: vec![("app:β,;+%".into(), -60)],
+            muted_groups: vec!["pc".into()],
+            muted_sources: vec!["app:β,;+%".into(), "mic".into()],
+            confirm_destructive_audio: true,
+            ..Default::default()
+        }.append_audio_layout_options(&mut command);
+        assert_eq!(command, " amode=mix ggain=game:30 sgain=app%3A%CE%B2%2C%3B%2B%25:-60 gmute=pc smute=app%3A%CE%B2%2C%3B%2B%25,mic confirm-audio");
+
+        let old: ClipInfo = serde_json::from_str(r#"{"duration":{"secs":1,"nanos":0},"streams":[]}"#).unwrap();
+        assert_eq!(old.audio_layout, None);
+        let tagged: ClipInfo = serde_json::from_str(r#"{
+            "duration":{"secs":1,"nanos":0},
+            "streams":[{"index":3,"codec_type":"audio","codec_name":"aac","layout_title":"Game"}],
+            "audio_layout":{"version":1,"groups":[{"id":"game","name":"Game","individual":false}],
+                            "streams":[{"audio_index":0,"group_id":"game","sources":["app:One","app:Two"]}]}
+        }"#).unwrap();
+        assert_eq!(tagged.streams[0].title(), Some("Game"));
+        assert_eq!(tagged.audio_layout.unwrap().streams[0].sources, ["app:One", "app:Two"]);
+    }
+
     #[test]
     fn a_busy_reply_is_a_would_block_error_with_the_human_text() {
         let error = check_error("err busy A trim is already running").unwrap_err();

@@ -3,7 +3,7 @@ use crate::library;
 use contracts::{BackendError, Event, RecordingPosition};
 use serde_json::json;
 use shadowless_media::{
-    append_marker, marker_sidecar_path, read_markers, CancellationToken, Marker, MediaService,
+    append_marker, marker_sidecar_path, read_markers, AudioLayout, CancellationToken, Marker, MediaService,
     ToolPaths, MAX_MARKER_LABEL_BYTES,
 };
 use std::collections::HashSet;
@@ -164,6 +164,7 @@ pub(super) fn page(markers: &[Marker], offset: usize) -> Result<String, BackendE
 pub(super) enum ChapterJob {
     Recover(PathBuf),
     Finish(PathBuf),
+    Layout { path: PathBuf, layout: AudioLayout, publish: bool },
 }
 
 pub(super) struct ChapterWorker {
@@ -177,6 +178,7 @@ impl ChapterWorker {
         tools: ToolPaths,
         inbox: Inbox,
         live: Arc<Mutex<HashSet<PathBuf>>>,
+        finalizing_layouts: Arc<Mutex<HashSet<PathBuf>>>,
     ) -> io::Result<Self> {
         let (jobs, receiver) = mpsc::channel();
         let cancel = CancellationToken::new();
@@ -184,8 +186,8 @@ impl ChapterWorker {
         let thread = thread::Builder::new()
             .name("shadowless-chapters".into())
             .spawn(move || {
-                let finish = |path: PathBuf, recovering: bool| {
-                    if let Err(err) = finalize(&path, &tools, &token, recovering) {
+                let finish = |path: &Path, cancel: &CancellationToken, recovering: bool| {
+                    if let Err(err) = finalize(path, &tools, cancel, recovering) {
                         if matches!(err, shadowless_media::MediaError::Cancelled) {
                             return;
                         }
@@ -197,17 +199,27 @@ impl ChapterWorker {
                     }
                 };
                 for job in receiver {
-                    if token.is_cancelled() {
-                        break;
-                    }
                     match job {
-                        ChapterJob::Finish(path) => finish(path, false),
+                        ChapterJob::Layout { path, layout, publish } => {
+                            // Finish a committed capture even when Core is shutting down.
+                            let cancel = CancellationToken::new();
+                            finish(&path, &cancel, false);
+                            let result = MediaService::new(path.parent().expect("canonical capture has a parent"), tools.clone())
+                                .and_then(|service| service.write_audio_layout(&path, &layout, &cancel));
+                            if let Err(err) = result {
+                                eprintln!("Shadowless: could not embed the audio layout in {}: {err}", path.display());
+                            }
+                            finalizing_layouts.lock().unwrap().remove(&path);
+                            let _ = inbox.send(Message::ClipFinalized { path, publish });
+                        }
+                        _ if token.is_cancelled() => {}
+                        ChapterJob::Finish(path) => finish(&path, &token, false),
                         ChapterJob::Recover(root) => {
                             if let Ok(root) = root.canonicalize() {
                                 recover(&root, true, &token, &|path| {
                                     let is_live = live.lock().unwrap().contains(&path);
                                     if !is_live {
-                                        finish(path, true);
+                                        finish(&path, &token, true);
                                     }
                                 });
                             }

@@ -224,6 +224,8 @@ fn supervise(
     }
 }
 
+// The Windows-only `Capabilities` arm continues the loop; without it (Linux) Clippy sees a single pass.
+#[cfg_attr(not(windows), allow(clippy::never_loop))]
 fn wait_to_launch(inbox: &Receiver<Command>, delay: Duration) -> bool {
     let since = Instant::now();
     loop {

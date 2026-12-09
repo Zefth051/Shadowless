@@ -8,6 +8,8 @@ publish = false
 default = []
 # Clip playback through libmpv; needs the femtovg (OpenGL) renderer.
 mpv = ["dep:libmpv2-sys", "dep:libc", "slint/renderer-femtovg"]
+# Linux/Wayland: present the same UI on a wlr-layer-shell OVERLAY surface (EGL + femtovg) instead of a desktop window.
+layer = ["mpv", "dep:smithay-client-toolkit", "dep:wayland-client", "dep:wayland-backend", "dep:glutin", "dep:raw-window-handle"]
 
 [dependencies]
 libmpv2-sys = { version = "4.0", optional = true }
@@ -23,6 +25,11 @@ tempfile = "3"
 # Linux needs the Wayland glue explicitly or winit has no display backend (no window appears).
 [target.'cfg(target_os = "linux")'.dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["backend-winit-wayland"] }
+smithay-client-toolkit = { version = "0.20", optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
+glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"], optional = true }
+raw-window-handle = { version = "0.6", optional = true }
 
 [build-dependencies]
 slint-build = "=1.19.1"

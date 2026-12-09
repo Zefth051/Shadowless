@@ -7,6 +7,7 @@ use tempfile::TempDir;
 
 pub const USAGE: &str =
     "Usage: shadowless-app [--core <endpoint>] [--spawn-core <binary>] [--clips-dir <folder>]\n\
+    shadowless-app --layer [--resident]   (Linux build with the `layer` feature: layer-shell overlay)\n\
     shadowless-app --selftest\n\n\
     Core endpoint precedence: --core, SHADOWLESS_CORE, --spawn-core, platform default.\n\
     Default endpoint: $XDG_RUNTIME_DIR/shadowless-dev/core.sock (Unix, temp dir fallback)\n\
@@ -18,6 +19,10 @@ pub struct Options {
     spawn_core: Option<PathBuf>,
     pub clips_dir: Option<PathBuf>,
     pub selftest: bool,
+    /// Present as a layer-shell overlay (feature `layer`, Wayland) instead of a desktop window.
+    pub layer: bool,
+    /// With `--layer`: stay running hidden and show the dashboard when Core's interactive flag turns on (hotkey).
+    pub resident: bool,
     pub help: bool,
 }
 
@@ -36,6 +41,8 @@ impl Options {
                 Some("--spawn-core") => options.spawn_core = Some(value(&mut args)?),
                 Some("--clips-dir") => options.clips_dir = Some(value(&mut args)?),
                 Some("--selftest") => options.selftest = true,
+                Some("--layer") => options.layer = true,
+                Some("--resident") => options.resident = true,
                 Some("--help" | "-h") => options.help = true,
                 _ => return Err(format!("Unknown argument: {}", arg.to_string_lossy())),
             }

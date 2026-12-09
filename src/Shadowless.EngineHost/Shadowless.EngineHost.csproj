@@ -12,4 +12,18 @@
   <ItemGroup>
     <ProjectReference Include="../Shadowless.Engine/Shadowless.Engine.csproj" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <ObsBridgeSource>$(MSBuildThisFileDirectory)../../native/ObsBridge</ObsBridgeSource>
+    <ObsBridgeBuild>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'obs-bridge', '$(Configuration)'))</ObsBridgeBuild>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT'">
+    <None Include="$(ObsBridgeBuild)/Release/ShadowlessObsBridge.dll" Link="ShadowlessObsBridge.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildObsBridge" BeforeTargets="PrepareForBuild"
+          Condition="'$(OS)' == 'Windows_NT' And '$(DesignTimeBuild)' != 'true'">
+    <Exec Condition="!Exists('$(ObsBridgeBuild)/CMakeCache.txt')"
+          Command="cmake -S &quot;$(ObsBridgeSource)&quot; -B &quot;$(ObsBridgeBuild)&quot; -A x64" />
+    <Exec Command="cmake --build &quot;$(ObsBridgeBuild)&quot; --config Release --target ShadowlessObsBridge" />
+  </Target>
 </Project>

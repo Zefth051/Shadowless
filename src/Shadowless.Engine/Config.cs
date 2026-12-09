@@ -14,8 +14,9 @@ public sealed record Config
     public int MonitorIndex { get; init; }
     public string RecordingResolution { get; init; } = "source";
     public string CaptureSource { get; init; } = "desktop";
-    public string DesktopCaptureMethod { get; init; } = "dxgi";
-    public string GpuPreference { get; init; } = "high-performance";
+    public string DesktopCaptureMethod { get; init; } = "auto";
+    public string GpuPreference { get; init; } = "auto";
+    public string? Gpu { get; init; }
     public bool WindowsGraphicsCaptureReady { get; init; }
 
     public bool CaptureSystemAudio { get; init; } = true;
@@ -65,6 +66,13 @@ public sealed record Config
         if (locale.Length is 0 or > 32 || locale.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
             throw new ArgumentException("Expected an OBS locale such as en-US.");
 
+        string method = DesktopCaptureMethod?.Trim().ToLowerInvariant() ?? "";
+        if (method is not ("auto" or "wgc" or "dxgi"))
+            throw new ArgumentException("Expected desktopCaptureMethod auto, wgc, or dxgi.");
+        string gpu = (Gpu ?? GpuPreference)?.Trim().ToLowerInvariant() ?? "";
+        if (gpu != "auto" && !IsGpuIdentity(gpu) && !(Gpu is null && Shadowless.GpuPreference.IsLegacy(gpu)))
+            throw new ArgumentException("Expected gpu Automatic (auto) or a capture GPU identity.");
+
         return this with
         {
             BufferSeconds = AllowedValue(BufferSeconds, [15, 30, 60, 120, 300, 600, 900], 300),
@@ -75,8 +83,8 @@ public sealed record Config
             MonitorIndex = Math.Clamp(MonitorIndex, 0, 63),
             RecordingResolution = AllowedText(RecordingResolution, ["source", "720p", "1080p", "1440p", "2160p"], "source"),
             CaptureSource = AllowedText(CaptureSource, ["desktop", "game"], "desktop"),
-            DesktopCaptureMethod = AllowedText(DesktopCaptureMethod, ["auto", "dxgi"], "dxgi"),
-            GpuPreference = AllowedText(GpuPreference, ["high-performance", "power-saving"], "high-performance"),
+            DesktopCaptureMethod = method,
+            GpuPreference = gpu,
             SystemAudioVolume = Math.Clamp(SystemAudioVolume, 0, 100),
             SystemAudioDeviceId = NormalizeIdentifier(SystemAudioDeviceId),
             MicrophoneVolume = Math.Clamp(MicrophoneVolume, 0, 100),
@@ -93,6 +101,13 @@ public sealed record Config
             ObsPluginCacheRoot = ObsPluginCacheRoot is null ? null : NormalizeDirectory(ObsPluginCacheRoot),
             ObsLocale = locale,
         };
+    }
+
+    private static bool IsGpuIdentity(string value)
+    {
+        string[] parts = value.Split(':');
+        return parts is ["pci", { Length: 4 }, { Length: 4 }, { Length: 8 }, { Length: 64 }] &&
+            parts.Skip(1).All(part => part.All(char.IsAsciiHexDigit));
     }
 
     internal static string NormalizeExecutableName(string? value)

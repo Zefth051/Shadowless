@@ -6,7 +6,7 @@ use super::recovery;
 use super::{ClientId, Core, Feed, Inbox, Message, LINE_LIMIT};
 use crate::library::{self, escape};
 use shadowless_media::{
-    AudioCodec, AudioSelection, CancellationToken, Destination, ExportRequest, ExportSettings, MediaService, ToolPaths,
+    AudioCodec, AudioExportMode, AudioSelection, CancellationToken, Destination, ExportRequest, ExportSettings, MediaService, ToolPaths,
     MarkerFormat, TrimMode, TrimRequest, VideoCodec,
 };
 use std::collections::HashSet;
@@ -66,12 +66,15 @@ impl Operation {
                 let end = fields.next()?.parse().ok()?;
                 let (mut tracks, mut mode) = (None, None);
                 let (mut settings, mut merge_audio, mut overwrite) = (ExportSettings::default(), false, false);
+                let mut gain_seen = false;
                 // After the range: an optional track list, an optional mode, and export options in any order.
                 for token in fields.by_ref() {
                     match token {
                         "all" | "none" if tracks.is_none() => tracks = Some(if token == "none" { Some(Vec::new()) } else { None }),
                         "fast" | "precise" if mode.is_none() => mode = Some(if token == "fast" { TrimMode::Fast } else { TrimMode::Precise }),
                         "merge" if !merge_audio => merge_audio = true,
+                        "limiter" if !settings.limiter => settings.limiter = true,
+                        "confirm-audio" if !settings.confirm_destructive_audio => settings.confirm_destructive_audio = true,
                         "overwrite" | "replace" if !overwrite => overwrite = true,
                         _ => {
                             if let Some((key, value)) = token.split_once('=') {
@@ -88,6 +91,34 @@ impl Operation {
                                     }),
                                     "height" if settings.max_height.is_none() => settings.max_height = Some(value.parse().ok()?),
                                     "kbps" if settings.video_kbps.is_none() => settings.video_kbps = Some(value.parse().ok()?),
+                                    // Export gain in tenths of a dB; the range is judged by the media layer (one place).
+                                    "gain" if !gain_seen => {
+                                        gain_seen = true;
+                                        settings.master_gain_tenths_db = value.parse().ok()?;
+                                    }
+                                    "tgain" if settings.track_gain_tenths_db.is_empty() => {
+                                        settings.track_gain_tenths_db = value.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
+                                    }
+                                    "amode" if settings.audio_mode == AudioExportMode::Streams => {
+                                        settings.audio_mode = match value {
+                                            "grouped" => AudioExportMode::Grouped,
+                                            "individual" => AudioExportMode::Individual,
+                                            "mix" => AudioExportMode::SingleMix,
+                                            _ => return None,
+                                        };
+                                    }
+                                    "ggain" if settings.group_gain_tenths_db.is_empty() => {
+                                        settings.group_gain_tenths_db = audio_gains(value)?;
+                                    }
+                                    "sgain" if settings.source_gain_tenths_db.is_empty() => {
+                                        settings.source_gain_tenths_db = audio_gains(value)?;
+                                    }
+                                    "gmute" if settings.muted_groups.is_empty() => {
+                                        settings.muted_groups = value.split(',').map(audio_key).collect::<Option<_>>()?;
+                                    }
+                                    "smute" if settings.muted_sources.is_empty() => {
+                                        settings.muted_sources = value.split(',').map(audio_key).collect::<Option<_>>()?;
+                                    }
                                     _ => return None,
                                 }
                             } else if tracks.is_none() {
@@ -111,6 +142,23 @@ impl Operation {
         };
         fields.next().is_none().then_some(operation)
     }
+}
+
+fn audio_key(value: &str) -> Option<String> {
+    contracts::group_wire::unescape(value).filter(|key| !key.is_empty() && !key.contains('\0'))
+}
+
+fn audio_gains(value: &str) -> Option<Vec<(String, i16)>> {
+    let mut gains = Vec::new();
+    for entry in value.split(',') {
+        let (key, gain) = entry.rsplit_once(':')?;
+        let key = audio_key(key)?;
+        if gains.iter().any(|(id, _)| id == &key) {
+            return None;
+        }
+        gains.push((key, gain.parse().ok()?));
+    }
+    Some(gains)
 }
 
 struct Worker {
@@ -161,6 +209,12 @@ impl Workers {
         }
     }
 
+    pub(super) fn cancel_trim(&self) {
+        if let Some(job) = &self.trim {
+            job.cancel.cancel();
+        }
+    }
+
     pub(super) fn cancel(&self) {
         for job in [&self.probe, &self.trim, &self.thumb, &self.waveform, &self.markers, &self.recovery].into_iter().flatten() {
             job.cancel.cancel();
@@ -175,9 +229,32 @@ impl Workers {
 }
 
 impl Core {
+    pub(super) fn sweep_media_staging_on_start(&self) {
+        let roots = self.clips_dir.iter().chain(
+            self.default_clips_dir.iter().filter(|root| Some(*root) != self.clips_dir.as_ref()),
+        );
+        for root in roots {
+            let Ok(root) = root.canonicalize() else { continue };
+            let sweep = |dir: &Path| {
+                if let Err(error) = shadowless_media::sweep_export_staging(dir) {
+                    eprintln!("Shadowless: export staging cleanup: {error}");
+                }
+            };
+            sweep(&root);
+            if let Ok(entries) = root.read_dir() {
+                for entry in entries.flatten() {
+                    if entry.metadata().is_ok_and(|meta| meta.is_dir() && !library::is_link(&meta)) {
+                        sweep(&entry.path());
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn media_input(&mut self, id: ClientId, line: &str) -> bool {
         let mut fields = line.split_ascii_whitespace();
-        let kind = match fields.next() {
+        let command = fields.next();
+        let kind = match command {
             Some("markers" | "export-markers") => {
                 let (command, args) = line.split_once(' ').unwrap_or((line, ""));
                 let operation = if command == "markers" {
@@ -222,16 +299,14 @@ impl Core {
                 return true;
             }
             Some("probe") => Kind::Probe,
-            Some("trim" | "export") => Kind::Trim,
+            Some("trim" | "export" | "replace") => Kind::Trim,
             Some("thumb") => Kind::Thumb,
             Some("waveform") => Kind::Waveform,
             Some("cancel-trim") => {
                 if fields.next().is_some() {
                     self.reply(id, "err usage: cancel-trim".into());
                 } else {
-                    if let Some(job) = &self.media.trim {
-                        job.cancel.cancel();
-                    }
+                    self.media.cancel_trim();
                     self.reply(id, "ok".into());
                 }
                 return true;
@@ -257,7 +332,7 @@ impl Core {
                 .next()
                 .and_then(clip_name)
                 .ok_or("Invalid clip name")?;
-            let operation = Operation::parse(kind, fields).ok_or(match kind {
+            let mut operation = Operation::parse(kind, fields).ok_or(match kind {
                 Kind::Probe => "usage: probe <escaped-name>",
                 Kind::Recovery => unreachable!(),
                 Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise] [merge] [overwrite|replace] [vcodec=h264|hevc] [acodec=aac|opus] [height=N] [kbps=N]",
@@ -265,6 +340,11 @@ impl Core {
                 Kind::Thumb => "usage: thumb <escaped-name> <at_ms> [width]",
                 Kind::Markers => unreachable!(),
             })?;
+            if command == Some("replace") {
+                if let Operation::Trim { overwrite, .. } = &mut operation {
+                    *overwrite = true;
+                }
+            }
             self.start_media(id, kind, name, operation)
         })();
         if let Err(reason) = result {
@@ -284,6 +364,11 @@ impl Core {
         name: String,
         operation: Operation,
     ) -> Result<(), &'static str> {
+        if let Operation::Trim { settings, overwrite: true, .. } = &operation {
+            if settings.destroys_sources() && !settings.confirm_destructive_audio {
+                return Err("Confirm destructive audio export before replacing the original");
+            }
+        }
         let dir = self.clips_dir.clone().ok_or("Unsupported")?;
         let tools = self.media.tools.clone();
         let recovery_config = matches!(operation, Operation::Recovery(_) | Operation::Trim { overwrite: true, .. })
@@ -306,13 +391,14 @@ impl Core {
         let token = cancel.clone();
         let inbox = self.sender.clone();
         let live = Arc::clone(&self.marked_recordings);
+        let finalizing_layouts = Arc::clone(&self.finalizing_layouts);
         let thread = thread::Builder::new()
             .name("shadowless-core-media".into())
             .spawn(move || {
                 let restoring = matches!(&operation, Operation::Recovery(command) if command.is_restore());
                 let (result, recovery_changed, library_changed) = match recovery_config.map(|config| config.open(&dir)).transpose() {
                     Ok(store) => {
-                        let settled = settle_before(&dir, &name, &operation, store.as_ref(), &live, &tools, &token);
+                        let settled = settle_before(&dir, &name, &operation, store.as_ref(), &live, &finalizing_layouts, &tools, &token);
                         let result = match settled {
                             Ok(()) => run(dir, tools, &name, operation, &token, &inbox, store.as_ref()),
                             Err(reason) => Err(bounded_reason(&reason)),
@@ -360,6 +446,9 @@ impl Core {
             (kind, Err(reason)) => {
                 if matches!(kind, Kind::Trim) {
                     self.broadcast(Feed::Control, &format!("event trim-failed {reason}"));
+                    // Visible even while the overlay is hidden; generic text only (the reason may carry paths).
+                    let detail = if reason.starts_with("insufficient-space") { "Not enough free space" } else if reason.contains("cancel") { "Cancelled" } else { "Open Shadowless for details" };
+                    self.overlay_toast("error", "Export failed", detail);
                 }
                 format!("err {reason}")
             }
@@ -376,13 +465,23 @@ fn settle_before(
     operation: &Operation,
     store: Option<&shadowless_media::recovery::RecoveryStore>,
     live: &Mutex<HashSet<PathBuf>>,
+    finalizing_layouts: &Mutex<HashSet<PathBuf>>,
     tools: &ToolPaths,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     let target = match operation {
-        Operation::Trim { overwrite: true, .. } => {
+        Operation::Trim { .. } | Operation::Probe => {
             let root = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
             library::resolve_clip(&root, name).map_err(|e| e.to_string())?
+        }
+        Operation::Merge(names) => {
+            let root = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+            let paths: Vec<_> = names.iter().map(|name| library::resolve_clip(&root, name))
+                .collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+            if paths.iter().any(|path| finalizing_layouts.lock().unwrap().contains(path)) {
+                return Err("The clip's audio layout is still being finalized".into());
+            }
+            return Ok(());
         }
         Operation::Recovery(command) => {
             let Some(id) = command.restore_over_original() else { return Ok(()) };
@@ -396,7 +495,13 @@ fn settle_before(
         }
         _ => return Ok(()),
     };
-    super::markers::settle_journal(&target, live, tools, cancel)
+    if finalizing_layouts.lock().unwrap().contains(&target) {
+        return Err("The clip's audio layout is still being finalized".into());
+    }
+    if matches!(operation, Operation::Trim { overwrite: true, .. } | Operation::Recovery(_)) {
+        super::markers::settle_journal(&target, live, tools, cancel)?;
+    }
+    Ok(())
 }
 
 fn clip_name(escaped: &str) -> Option<String> {
@@ -651,7 +756,7 @@ mod tests {
         assert_eq!(entry.original_path, source);
         let restore = || Operation::Recovery(recovery::Command::Restore(entry.version_id.clone(), None));
         let live = Mutex::default();
-        let settle = || settle_before(&root, "", &restore(), Some(&store), &live, &tools, &cancel);
+        let settle = || settle_before(&root, "", &restore(), Some(&store), &live, &Mutex::default(), &tools, &cancel);
 
         #[cfg(unix)]
         {
@@ -699,6 +804,32 @@ mod tests {
     }
 
     #[test]
+    fn layout_export_options_parse_escaped_keys_and_require_replace_confirmation() {
+        let Some(Operation::Trim { settings, overwrite, .. }) = parse_trim(
+            "0 1000 replace smute=app%3AOne%2CTwo,system confirm-audio amode=grouped ggain=game:60 sgain=app:One%2CTwo:-60 gmute=mic",
+        ) else { panic!("valid options") };
+        assert!(overwrite && settings.confirm_destructive_audio && settings.destroys_sources());
+        assert_eq!(settings.audio_mode, AudioExportMode::Grouped);
+        assert_eq!(settings.group_gain_tenths_db, [("game".into(), 60)]);
+        assert_eq!(settings.source_gain_tenths_db, [("app:One,Two".into(), -60)]);
+        assert_eq!(settings.muted_groups, ["mic"]);
+        assert_eq!(settings.muted_sources, ["app:One,Two", "system"]);
+
+        for bad in ["amode=streams", "amode=mix amode=grouped", "sgain=app%ZZ:6", "ggain=game:3,%67ame:4",
+            "smute=", "gmute=game,", "confirm-audio confirm-audio"] {
+            assert!(parse_trim(&format!("0 1000 {bad}")).is_none(), "{bad}");
+        }
+        let (mut core, _) = Core::new(
+            Box::new(crate::MockBackend::new(PathBuf::from("/mock"))), contracts::AudioPlan::Mixed,
+        ).unwrap();
+        for mode in ["grouped", "mix"] {
+            let op = parse_trim(&format!("0 1000 overwrite amode={mode}")).unwrap();
+            let error = core.start_media(1, Kind::Trim, "a.mp4".into(), op).unwrap_err();
+            assert!(error.contains("Confirm"), "{error}");
+        }
+    }
+
+    #[test]
     fn trim_options_parse_in_any_order_and_reject_junk() {
         let Some(Operation::Trim { tracks, mode, settings, merge_audio, overwrite, .. }) =
             parse_trim("0 1000 1,2 precise overwrite merge vcodec=hevc acodec=opus height=720 kbps=4000")
@@ -711,7 +842,10 @@ mod tests {
         assert_eq!((tracks, mode, overwrite), (Some(vec![]), TrimMode::Fast, true));
         let Some(Operation::Trim { tracks, mode, .. }) = parse_trim("0 1000") else { panic!("valid") };
         assert_eq!((tracks, mode), (None, TrimMode::Fast));
-        for bad in ["0 1000 vcodec=vp9", "0 1000 acodec=mp3", "0 1000 height=x", "0 1000 height=1 height=2", "0 1000 bogus=1",
+        let Some(Operation::Trim { settings, .. }) = parse_trim("0 1000 gain=-60 tgain=60,0,-300 limiter") else { panic!("valid") };
+        assert_eq!((settings.master_gain_tenths_db, settings.track_gain_tenths_db.clone(), settings.limiter), (-60, vec![60, 0, -300], true));
+        for bad in ["0 1000 gain=x", "0 1000 gain=1 gain=2", "0 1000 tgain=1,x", "0 1000 limiter limiter", "0 1000 tgain=1 tgain=2",
+            "0 1000 vcodec=vp9", "0 1000 acodec=mp3", "0 1000 height=x", "0 1000 height=1 height=2", "0 1000 bogus=1",
             "0 1000 1 2", "0 1000 merge merge", "0 1000 precise fast", "0 1000 -1"] {
             assert!(parse_trim(bad).is_none(), "{bad}");
         }

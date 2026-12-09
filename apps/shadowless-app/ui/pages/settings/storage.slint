@@ -1,6 +1,7 @@
+import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../../theme.slint";
 import { SettingsGroup, SubtleButton } from "../../controls.slint";
-import { SectionHeader, SettingRow, ToggleRow } from "../../settings-controls.slint";
+import { SectionHeader, SettingRow, StackedRow, ToggleRow } from "../../settings-controls.slint";
 
 // STORAGE section (SettingsWindow.xaml 1431-1535). The folder is a launch option on Linux for now (no Core setting).
 export component StorageSection inherits VerticalLayout {
@@ -8,17 +9,22 @@ export component StorageSection inherits VerticalLayout {
     in property <string> folder;
     in property <string> disk-text;
     in property <bool> game-folders;
+    in property <[string]> prefs;
     callback stage(string, string);
     spacing: 8px;
     SectionHeader { text: @tr("STORAGE"); }
     SettingsGroup {
         VerticalLayout {
-            SettingRow {
+            StackedRow {
                 divider: false;
                 label: @tr("Replay folder");
-                hint: root.folder != "" ? root.folder : @tr("Drive unavailable");
-                enabled: false;
-                SubtleButton { text: @tr("Change…"); enabled: false; }
+                help-body: @tr("Absolute path of the folder for new clips. Core checks it before it is used; clips already saved stay where they are.");
+                enabled: root.enabled;
+                LineEdit {
+                    placeholder-text: root.folder != "" ? root.folder : @tr("Folder path");
+                    text: root.prefs[5];
+                    accepted(v) => { root.stage("output_root", v); }
+                }
             }
             if root.disk-text != "" : SettingRow { label: root.disk-text; }
             ToggleRow {

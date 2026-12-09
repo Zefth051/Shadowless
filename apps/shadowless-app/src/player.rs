@@ -47,6 +47,16 @@ impl Gl {
         (self.active_tex)(0x84C0); (self.bind_tex)(0x0DE1, 0); (self.use_prog)(0); (self.bind_vao)(0); (self.bind_buf)(0x8892, 0);
     }
 }
+thread_local! {
+    /// Set while the layer-shell overlay has no surface: nothing will render, so the player must release its GL objects
+    /// right away (the GL context is current on the host's pbuffer) instead of at the next frame.
+    pub(crate) static OVERLAY_HIDDEN: Cell<bool> = const { Cell::new(false) };
+    /// One-shot: the next load starts paused at this position (seconds). Used to restore an editing session after the overlay was hidden.
+    pub(crate) static RESUME_AT: Cell<Option<f64>> = const { Cell::new(None) };
+    /// The restored position the player has not reached yet; the editor playhead ignores the player until then.
+    pub(crate) static RESUME_PENDING: Cell<Option<f64>> = const { Cell::new(None) };
+}
+
 struct Mpv { init: c_int, h: *mut mpv_handle, ctx: *mut mpv_render_context, pending: Option<String>, release: bool, file: String, tracks_loaded: bool, titles: std::sync::Arc<std::sync::Mutex<Option<Vec<(u32, String)>>>>, opened: std::time::Instant }
 fn cstr(s: &str) -> CString { CString::new(s).unwrap() }
 impl Mpv {
@@ -54,6 +64,7 @@ impl Mpv {
         let h = mpv_create();
         let set = |k: &str, v: &str| { mpv_set_option_string(h, cstr(k).as_ptr(), cstr(v).as_ptr()); };
         set("vo", "libmpv"); set("keep-open", "yes"); set("terminal", "no"); if let Ok(p) = std::env::var("SHADOWLESS_MPV_LOG") { set("msg-level", "all=v"); set("log-file", &p); } set("audio-display", "no");
+        set("volume-max", "200");
         set("hwdec", &std::env::var("SHADOWLESS_HWDEC").unwrap_or("auto-safe".into()));
         set("ao", &std::env::var("SHADOWLESS_AO").unwrap_or(if cfg!(windows) { "wasapi,null" } else { "pipewire,null" }.into()));
         let init = mpv_initialize(h);
@@ -86,6 +97,15 @@ impl Mpv {
     #[allow(dead_code)]
     unsafe fn get_str(&self, k: &str) -> String { let p = mpv_get_property_string(self.h, cstr(k).as_ptr()); if p.is_null() { String::new() } else { let r = CStr::from_ptr(p).to_string_lossy().into_owned(); mpv_free(p as *mut c_void); r } }
     unsafe fn dbl(&self, k: &str) -> f64 { let mut v = 0f64; mpv_get_property(self.h, cstr(k).as_ptr(), mpv_format_MPV_FORMAT_DOUBLE, &mut v as *mut f64 as *mut c_void); v }
+    /// Loads `file`, honouring a one-shot resume position (paused there); otherwise starts at the beginning, playing.
+    unsafe fn start_load(&mut self, file: &str) {
+        let resume = RESUME_AT.with(|r| r.take());
+        RESUME_PENDING.with(|r| r.set(resume));
+        self.set_str("lavfi-complex", ""); self.set_str("aid", "auto");
+        self.set_str("start", &resume.map_or_else(|| "none".to_owned(), |t| format!("{t}")));
+        self.file = file.to_owned(); self.tracks_loaded = false;
+        self.cmd(&["loadfile", file]); self.pause(resume.is_some());
+    }
     unsafe fn pause(&self, p: bool) { let mut v: c_int = p as c_int; mpv_set_property(self.h, cstr("pause").as_ptr(), mpv_format_MPV_FORMAT_FLAG, &mut v as *mut c_int as *mut c_void); }
     /// Audio tracks of the loaded file: `(mpv track id, label)`.
     unsafe fn audio_tracks(&self) -> Vec<(i64, String)> {
@@ -169,7 +189,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
                             // A load requested before the user left must not start (and play) on a page that has no player.
                             if !on_player { m.pending = None; }
                             if let Some(f) = m.pending.take() {
-                                if m.create_ctx(weak_ptr) { m.set_str("lavfi-complex", ""); m.set_str("aid", "auto"); m.file = f.clone(); m.tracks_loaded = false; m.cmd(&["loadfile", &f]); m.pause(false); ui.set_player_error("".into()); }
+                                if m.create_ctx(weak_ptr) { m.start_load(&f); ui.set_player_error("".into()); }
                                 else { ui.set_player_error("Playback is unavailable: libmpv could not start its OpenGL renderer.".into()); }
                             }
                         } else if m.release && !on_player { m.free_ctx(); }
@@ -243,14 +263,14 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
                 } else { *m.titles.lock().unwrap() = Some(Vec::new()); }
                 m.release = false;
                 m.tracks_loaded = false;
-                if m.ctx.is_null() { m.pending = Some(file); } else { m.set_str("lavfi-complex", ""); m.set_str("aid", "auto"); m.file = file.clone(); m.cmd(&["loadfile", &file]); m.pause(false); }
+                if m.ctx.is_null() { m.pending = Some(file); } else { m.start_load(&file); }
             }
             if let Some(u) = w.upgrade() { u.set_paused(false); u.window().request_redraw(); }
         });
     }
     { let (mpv, w) = (mpv.clone(), ui.as_weak()); ui.on_toggle_pause(move || unsafe { let m = mpv.borrow(); m.pause(!m.is_paused()); if let Some(u) = w.upgrade() { u.set_paused(m.is_paused()); } }); }
     { let mpv = mpv.clone(); ui.on_seek(move |f| unsafe { let m = mpv.borrow(); let d = m.dbl("duration"); m.cmd(&["seek", &format!("{}", f as f64 * d), "absolute"]); }); }
-    { let (mpv, w) = (mpv.clone(), ui.as_weak()); ui.on_leave_player(move || unsafe { let mut m = mpv.borrow_mut(); m.cmd(&["stop"]); m.pending = None; m.release = true; m.file.clear(); m.tracks_loaded = false; if let Some(u) = w.upgrade() { u.window().request_redraw(); } }); }
+    { let (mpv, w) = (mpv.clone(), ui.as_weak()); ui.on_leave_player(move || unsafe { let mut m = mpv.borrow_mut(); m.cmd(&["stop"]); m.pending = None; m.release = true; m.file.clear(); m.tracks_loaded = false; if OVERLAY_HIDDEN.with(|h| h.get()) { m.free_ctx(); } if let Some(u) = w.upgrade() { u.window().request_redraw(); } }); }
     // Playback speed: the original editor's steps, 1x by default. The button cycles faster and wraps to the slowest.
     {
         const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -299,7 +319,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
             mpv.borrow().apply_audio(&ids);
         });
     }
-    { let mpv = mpv.clone(); ui.on_set_player_volume(move |v| unsafe { mpv.borrow().set_str("volume", &format!("{}", v.clamp(0.0, 130.0))); }); }
+    { let mpv = mpv.clone(); ui.on_set_player_volume(move |v| unsafe { mpv.borrow().set_str("volume", &format!("{}", v.clamp(0.0, 200.0))); }); }
     { let (mpv, w) = (mpv.clone(), ui.as_weak()); ui.on_toggle_player_mute(move || unsafe { if let Some(u) = w.upgrade() { let on = !u.get_player_muted(); u.set_player_muted(on); mpv.borrow().set_str("mute", if on { "yes" } else { "no" }); } }); }
     // Position/duration refresh only while the player page is visible.
     // Editor preview: the same mpv, seek by milliseconds, play/pause and 5 s steps from the editor's keyboard map.
@@ -341,9 +361,11 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
         if std::env::var_os("SHADOWLESS_TRACE_PLAYER").is_some() {
             thread_local! { static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
             let n = N.with(|c| { c.set(c.get() + 1); c.get() });
-            if n % 10 == 0 { unsafe { let m = mpv.borrow(); eprintln!("player-trace page={} file={:?} paused={} time-pos={:.2} osd={}x{} margins l{} r{} t{} b{}", u.get_page(), m.file, m.is_paused(), m.dbl("time-pos"), m.dbl("osd-dimensions/w"), m.dbl("osd-dimensions/h"), m.dbl("osd-dimensions/ml"), m.dbl("osd-dimensions/mr"), m.dbl("osd-dimensions/mt"), m.dbl("osd-dimensions/mb")); } }
+            if n % 10 == 0 { unsafe { let m = mpv.borrow(); eprintln!("player-trace playhead={} page={} file={:?} paused={} time-pos={:.2} osd={}x{} margins l{} r{} t{} b{}", u.get_editor_playhead_ms(), u.get_page(), m.file, m.is_paused(), m.dbl("time-pos"), m.dbl("osd-dimensions/w"), m.dbl("osd-dimensions/h"), m.dbl("osd-dimensions/ml"), m.dbl("osd-dimensions/mr"), m.dbl("osd-dimensions/mt"), m.dbl("osd-dimensions/mb")); } }
         }
-        if u.get_page() == "editor" { unsafe { let m = mpv.borrow(); let t = m.dbl("time-pos"); if t.is_finite() && !m.is_paused() { u.set_editor_playhead_ms((t * 1000.0) as f32); } u.set_paused(m.is_paused()); } }
+        if u.get_page() == "editor" { unsafe { let m = mpv.borrow(); let t = m.dbl("time-pos");
+            let adopt = RESUME_PENDING.with(|p| { let mut pending = p.get(); let r = crate::editor_session::follow_player(!m.file.is_empty(), m.is_paused(), t, &mut pending, m.opened.elapsed().as_millis() as u64); p.set(pending); r });
+            if let Some(ms) = adopt { u.set_editor_playhead_ms(ms); } u.set_paused(m.is_paused()); } }
         if u.get_page() == "player" { unsafe {
         let mut m = mpv.borrow_mut();
         {
@@ -357,7 +379,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
         if !m.file.is_empty() && !m.tracks_loaded && m.dbl("duration") > 0.0 && titles_ready {
             m.tracks_loaded = true;
             let tracks = m.audio_tracks();
-            u.set_player_tracks(ModelRc::new(VecModel::from(tracks.iter().map(|(id, label)| TrackRow { label: label.as_str().into(), index: *id as i32, on: true, wave: slint::Image::default() }).collect::<Vec<_>>())));
+            u.set_player_tracks(ModelRc::new(VecModel::from(tracks.iter().map(|(id, label)| TrackRow { label: label.as_str().into(), index: *id as i32, on: true, wave: slint::Image::default(), gain: 0 }).collect::<Vec<_>>())));
             // Everything the clip recorded is audible by default (system + microphone + apps).
             // A "(all audio)" track already contains the "(app)" tracks: playing both would double them.
             let all_audio = tracks.iter().any(|t| t.1.contains("(all audio)"));

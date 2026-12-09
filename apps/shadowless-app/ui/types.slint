@@ -1,6 +1,11 @@
 export struct ShortcutRow { id: string, trigger: string, state: string }
-export struct TrackRow { label: string, index: int, on: bool, wave: image }
+export struct TrackRow { label: string, index: int, on: bool, wave: image, gain: int }
 export struct Clip { name: string, size: string, modified: string, selected: bool, mode: string, game: string, duration: string, thumb: image, has-thumb: bool, base: string }
 export enum Action { start-replay, stop, save-clip, start-recording, pause, resume }
 export struct EditorMarker { ms: int, label: string, auto: bool }
 export struct RecoveryEntry { id: string, name: string, size: string, when: string, expires: string, replaced-by: string, duration: string, thumb: image, has-thumb: bool }
+export struct AudioMember { key: string, label: string, kind: string, active: bool }
+export struct AudioGroupRow { id: string, name: string, icon: string, enabled: bool, individual: bool, tracks: int, expanded: bool, removable: bool, members: [AudioMember], add-labels: [string], add-keys: [string] }
+
+// One row of the Quick Editor audio panel: kind 0 = recorded group, 1 = recorded stream inside a group.
+export struct EditorAudioRow { label: string, detail: string, kind: int, open: bool, visible: bool, mute: bool, gain: int }

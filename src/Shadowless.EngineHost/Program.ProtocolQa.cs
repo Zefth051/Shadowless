@@ -17,7 +17,7 @@ public static partial class Program
             processAudioRoutes = new[] { new { executable = "fixture.exe", track = 2 } },
         };
 
-        bool failures = false;
+        bool failures = !RunGpuQa();
         void Check(string name, bool passed)
         {
             Console.WriteLine($"{(passed ? "PASS" : "FAIL")} {name}");

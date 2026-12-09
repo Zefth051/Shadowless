@@ -20,7 +20,10 @@ internal static class EngineAppContext
     {
         if (library is not (ObsNative.Library or "ShadowlessObsBridge.dll"))
             return 0;
-        return NativeLibrary.Load(Path.Combine(BaseDirectory, library), assembly,
+        string directory = BaseDirectory;
+        if (library == "ShadowlessObsBridge.dll" && File.Exists(Path.Combine(System.AppContext.BaseDirectory, library)))
+            directory = System.AppContext.BaseDirectory;
+        return NativeLibrary.Load(Path.Combine(directory, library), assembly,
             DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.SafeDirectories);
     }
 }

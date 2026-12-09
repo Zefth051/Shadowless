@@ -1,4 +1,6 @@
 use super::overlay::{self, Input, Overlay, CLIP_SAVED, TOAST_OFF};
+#[cfg(target_os = "linux")]
+use crate::audio_watch::{AudioWatch, CatalogDiff, Sample};
 use crate::rss_kb;
 use crate::settings::{ClipWhileRecording, Settings};
 #[cfg(target_os = "linux")]
@@ -6,16 +8,17 @@ use crate::shortcuts_linux::Shortcuts;
 #[cfg(windows)]
 use crate::shortcuts_windows::Shortcuts;
 use contracts::{
-    AudioDegradation, AudioPlan, CaptureBackend, CaptureMode, Event, RecoveryPolicy, State,
+    AudioDegradation, AudioPlan, CaptureBackend, CaptureMode, EffectiveAudio, Event, GroupSet, RecoveryPolicy, State,
     Supervisor, TrackRole,
 };
+use shadowless_media::{AudioLayout, LayoutGroup, LayoutStream};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const LINE_LIMIT: usize = 4096;
 const TOAST_DURATION: Duration = Duration::from_millis(2500);
@@ -61,7 +64,12 @@ pub(super) struct Client {
     audio_subscribed: bool,
     audio_catalog: Option<Vec<contracts::AudioEntry>>,
     output: SyncSender<String>,
-    pending_lines: VecDeque<String>,
+    pending_lines: VecDeque<DeferredCommand>,
+}
+
+enum DeferredCommand {
+    Line(String),
+    CancelAcknowledged,
 }
 
 type ClientId = u64;
@@ -71,8 +79,11 @@ pub(super) enum Message {
     Disconnected(ClientId),
     Line(ClientId, String),
     Backend(Event),
+    #[cfg(target_os = "linux")]
+    AudioCatalog(Sample),
     TrimProgress(u8),
     ChapterFailed(String),
+    ClipFinalized { path: std::path::PathBuf, publish: bool },
     MediaFinished {
         kind: media::Kind,
         result: Result<String, String>,
@@ -155,6 +166,7 @@ pub(super) struct Core {
     audio: AudioPlan,
     settings: Settings,
     last_audio_frame: Option<String>,
+    capture_layout: Option<CaptureLayout>,
     /// Degradations already announced; a restart with the same condition stays quiet.
     audio_notified: Vec<String>,
     #[cfg(any(unix, windows))]
@@ -171,9 +183,12 @@ pub(super) struct Core {
     inbox: Receiver<Message>,
     sender: Inbox,
     clients: HashMap<ClientId, Client>,
+    #[cfg(target_os = "linux")]
+    audio_watch: Option<AudioWatch>,
     media: media::Workers,
     chapters: Option<markers::ChapterWorker>,
     marked_recordings: Arc<Mutex<HashSet<std::path::PathBuf>>>,
+    finalizing_layouts: Arc<Mutex<HashSet<std::path::PathBuf>>>,
     recovery_session: shadowless_media::recovery::RecoverySession,
     recovery_roots: HashSet<std::path::PathBuf>,
     overlay: Overlay,
@@ -209,6 +224,7 @@ impl Core {
                 audio,
                 settings: Settings::default(),
                 last_audio_frame: None,
+                capture_layout: None,
                 audio_notified: Vec::new(),
                 #[cfg(any(unix, windows))]
                 presence: None,
@@ -223,9 +239,14 @@ impl Core {
                 inbox: messages,
                 sender: inbox.clone(),
                 clients: HashMap::new(),
+                #[cfg(target_os = "linux")]
+                audio_watch: crate::audio_devices::recorder().map(|binary| {
+                    AudioWatch::new(move || crate::audio_devices::discover_catalog(binary, true))
+                }),
                 media: media::Workers::default(),
                 chapters: None,
                 marked_recordings: Arc::default(),
+                finalizing_layouts: Arc::default(),
                 recovery_session: Default::default(),
                 recovery_roots: HashSet::new(),
                 overlay: Overlay::default(),
@@ -306,7 +327,7 @@ impl Core {
     }
 
     fn change_setting(&mut self, key: &str, value: &str) -> Result<String, contracts::BackendError> {
-        if matches!(key, "capture_source" | "container" | "video_bitrate_kbps" | "resolution" | "replay_on_launch" | "output_root")
+        if matches!(key, "capture_source" | "capture_gpu" | "capture_method" | "container" | "video_bitrate_kbps" | "resolution" | "replay_on_launch" | "output_root")
             || (key == "fps" && value.parse::<u32>().is_ok_and(|fps| fps > 144))
         {
             self.apply_capture(&[(key, value)]).map_err(capture::ApplyError::into_backend)?;
@@ -341,9 +362,17 @@ impl Core {
         Ok("ok".into())
     }
 
-    pub(super) fn run(mut self) -> io::Result<u64> {
+    #[cfg(test)]
+    pub(super) fn run(self) -> io::Result<u64> {
+        self.run_until_shutdown(None)
+    }
+
+    pub(super) fn run_until_shutdown(mut self, shutdown: Option<&AtomicBool>) -> io::Result<u64> {
         self.load_output_override();
-        match markers::ChapterWorker::start(self.media.tools.clone(), self.sender.clone(), Arc::clone(&self.marked_recordings)) {
+        match markers::ChapterWorker::start(
+            self.media.tools.clone(), self.sender.clone(),
+            Arc::clone(&self.marked_recordings), Arc::clone(&self.finalizing_layouts),
+        ) {
             Ok(worker) => {
                 for root in self.clips_dir.iter().chain(
                     self.default_clips_dir.iter().filter(|root| Some(*root) != self.clips_dir.as_ref()),
@@ -354,16 +383,17 @@ impl Core {
             }
             Err(err) => eprintln!("Shadowless: could not start the chapter worker: {err}"),
         }
+        self.sweep_media_staging_on_start();
         self.sweep_recovery_on_start();
-        if self.settings.replay_on_launch == Some(true) {
-            if let Err(error) = self.start_capture(CaptureMode::Replay) {
+        if self.settings.replay_on_launch == Some(true) && !shutdown_requested(shutdown) {
+            if let Err(error) = self.start_capture_with_layout(CaptureMode::Replay) {
                 self.overlay_toast("error", "Could not start Instant Replay", &error.to_string());
                 eprintln!("Shadowless: replay on launch: {error}");
             }
         }
-        let result = self.receive();
+        let result = self.receive(shutdown);
         self.media.cancel();
-        let _ = self.supervisor.stop();
+        let _ = self.stop_capture_with_layout();
         if let Some(worker) = &self.chapters {
             worker.cancel.cancel();
         }
@@ -373,6 +403,10 @@ impl Core {
         let recovery = self.recovery_config();
         // Release workers posting a completion before joining them at shutdown.
         drop(self.inbox);
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = &mut self.audio_watch {
+            watch.join();
+        }
         self.media.join();
         if let Some(worker) = self.chapters.take() {
             drop(worker.jobs);
@@ -382,16 +416,24 @@ impl Core {
         result.map(|_| self.published)
     }
 
-    fn receive(&mut self) -> io::Result<Option<ClientId>> {
-        loop {
-            let message = match self.overlay.toast_until {
+    fn receive(&mut self, shutdown: Option<&AtomicBool>) -> io::Result<Option<ClientId>> {
+        while !shutdown_requested(shutdown) {
+            let now = Instant::now();
+            if self.overlay.toast_until.is_some_and(|deadline| deadline <= now) {
+                self.overlay.toast_until = None;
+                self.broadcast(Feed::Overlay, TOAST_OFF);
+            }
+            let deadline = self.overlay.toast_until;
+            #[cfg(target_os = "linux")]
+            let deadline = deadline.into_iter().chain(self.audio_poll_deadline(now)).min();
+            // OS handlers only set an atomic flag. Keep idle receive interruptible.
+            let deadline = deadline
+                .into_iter()
+                .chain(shutdown.map(|_| now + Duration::from_millis(50)))
+                .min();
+            let message = match deadline {
                 Some(deadline) => {
                     let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        self.overlay.toast_until = None;
-                        self.broadcast(Feed::Overlay, TOAST_OFF);
-                        continue;
-                    }
                     match self.inbox.recv_timeout(remaining) {
                         Ok(message) => message,
                         Err(RecvTimeoutError::Timeout) => continue,
@@ -404,6 +446,9 @@ impl Core {
                 },
             };
 
+            if shutdown_requested(shutdown) {
+                break;
+            }
             match message {
                 Message::Connected(id, client) => {
                     if client.feed == Feed::Overlay {
@@ -422,9 +467,15 @@ impl Core {
                     Some(Feed::Control) if line == "quit" => return Ok(Some(id)),
                     Some(Feed::Control) if self.media.pending(id) => {
                         // A deferred reply must precede later replies to this client.
+                        let command = if line.trim_ascii() == "cancel-trim" {
+                            self.media.cancel_trim();
+                            DeferredCommand::CancelAcknowledged
+                        } else {
+                            DeferredCommand::Line(line)
+                        };
                         let client = self.clients.get_mut(&id).unwrap();
                         if client.pending_lines.len() < OUTPUT_QUEUE {
-                            client.pending_lines.push_back(line);
+                            client.pending_lines.push_back(command);
                         } else {
                             self.clients.remove(&id);
                             self.media.disconnected(id);
@@ -434,6 +485,15 @@ impl Core {
                     None => {}
                 },
                 Message::Backend(event) => self.publish_backend(event),
+                Message::ClipFinalized { path, publish: true } => self.publish_saved_clip(path),
+                Message::ClipFinalized { publish: false, .. } => self.broadcast(Feed::Control, "event library-changed"),
+                #[cfg(target_os = "linux")]
+                Message::AudioCatalog(sample) => {
+                    if let Some(watch) = &mut self.audio_watch {
+                        let diff = watch.finish(Instant::now(), sample);
+                        self.publish_audio_catalog_diff(diff);
+                    }
+                }
                 Message::TrimProgress(percent) => {
                     self.broadcast(Feed::Control, &format!("event trim-progress {percent}"));
                 }
@@ -451,7 +511,10 @@ impl Core {
                         else {
                             break;
                         };
-                        self.control_input(id, &line);
+                        match line {
+                            DeferredCommand::Line(line) => self.control_input(id, &line),
+                            DeferredCommand::CancelAcknowledged => self.reply(id, "ok".into()),
+                        }
                     }
                 }
                 Message::Shortcut(id) => self.shortcut_action(&id),
@@ -461,12 +524,57 @@ impl Core {
         Ok(None)
     }
 
+    #[cfg(target_os = "linux")]
+    fn audio_poll_deadline(&mut self, now: Instant) -> Option<Instant> {
+        let watch = self.audio_watch.as_mut()?;
+        let active = matches!(self.supervisor.state(), State::Replaying | State::Recording)
+            // The resident dashboard is always subscribed, so a subscription alone must not keep discovery polling:
+            // only a running capture or a visible dashboard needs fresh sources.
+            || self.overlay.interactive;
+        let deadline = watch.deadline(now, active)?;
+        if deadline <= now {
+            let sender = self.sender.clone();
+            watch.start(now, move |sample| {
+                let _ = sender.send(Message::AudioCatalog(sample));
+            });
+            return watch.deadline(now, active);
+        }
+        Some(deadline)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn publish_audio_catalog_diff(&mut self, diff: CatalogDiff) {
+        if diff.is_empty() {
+            return;
+        }
+        self.invalidate_audio_catalog();
+        self.broadcast(Feed::Control, "event audio-catalog-changed");
+
+        // GSR can retry an interrupted direct stream for the same device id. Presence
+        // alone cannot confirm that samples resumed. If the mic stays silent after
+        // reconnecting, check its level and restart capture manually when convenient.
+        for (state, entries) in [("missing", diff.removed), ("present", diff.added)] {
+            for entry in entries {
+                if entry.kind == contracts::AudioEntryKind::Input && entry.id != "default_input" {
+                    let id = crate::settings::escape(&entry.id);
+                    self.broadcast(Feed::Control, &format!("event audio-source device={id} state={state}"));
+                }
+            }
+        }
+    }
+
+    fn invalidate_audio_catalog(&mut self) {
+        for client in self.clients.values_mut() {
+            client.audio_catalog = None;
+        }
+    }
+
     fn shortcut_action(&mut self, id: &str) {
         let result = match id {
             "save-replay" => self.request_save(),
             "marker" => self.add_marker("").map(drop),
-            "toggle-capture" if self.overlay.replay || self.overlay.recording => self.stop_capture(),
-            "toggle-capture" => self.start_capture(CaptureMode::Replay),
+            "toggle-capture" if self.overlay.replay || self.overlay.recording => self.stop_capture_with_layout(),
+            "toggle-capture" => self.start_capture_with_layout(CaptureMode::Replay),
             "pause-recording" => self.supervisor.set_paused(!self.paused),
             "toggle-overlay" => {
                 self.set_interactive(!self.overlay.interactive);
@@ -514,11 +622,11 @@ impl Core {
                 self.clients.get_mut(&id).unwrap().audio_subscribed = true;
                 Ok("ok".into())
             }
-            "start" => self.start_capture(CaptureMode::Replay)
+            "start" => self.start_capture_with_layout(CaptureMode::Replay)
                 .map(|()| "ok".into()),
-            "start recording" => self.start_capture(CaptureMode::Recording)
+            "start recording" => self.start_capture_with_layout(CaptureMode::Recording)
                 .map(|()| "ok".into()),
-            "start both" => self.start_capture(CaptureMode::RecordingWithReplay)
+            "start both" => self.start_capture_with_layout(CaptureMode::RecordingWithReplay)
                 .map(|()| "ok".into()),
             "record on" | "record off" => self
                 .supervisor
@@ -528,8 +636,14 @@ impl Core {
                 .supervisor
                 .set_paused(line == "pause on")
                 .map(|()| "ok".into()),
-            "stop" => self.stop_capture().map(|()| "ok".into()),
+            "stop" => self.stop_capture_with_layout().map(|()| "ok".into()),
             "save" => self.request_save().map(|()| "ok".into()),
+            // Compositor-bound fallback where no GlobalShortcuts portal exists: `core req "shortcut toggle-overlay"`.
+            other if other.starts_with("shortcut ") && crate::shortcuts::IDS.contains(&&other["shortcut ".len()..]) => {
+                let id = other["shortcut ".len()..].to_owned();
+                self.shortcut_action(&id);
+                Ok("ok".into())
+            }
             "marker" => self.add_marker("").map(|json| format!("marker {json}")),
             other if other.starts_with("marker ") => self.add_marker(&other["marker ".len()..])
                 .map(|json| format!("marker {json}")),
@@ -576,6 +690,9 @@ impl Core {
                 Some(dir) => crate::library::unescape(&other[7..])
                     .ok_or_else(|| contracts::BackendError::Transient("bad name".into()))
                     .and_then(|name| {
+                        if self.marker_media_path(&name).is_ok_and(|path| self.finalizing_layouts.lock().unwrap().contains(&path)) {
+                            return Err(contracts::BackendError::Transient("The clip's audio layout is still being finalized".into()));
+                        }
                         crate::library::trash(dir, &name)
                             .map_err(|e| contracts::BackendError::Transient(e.to_string()))
                     })
@@ -688,10 +805,44 @@ impl Core {
         result
     }
 
+    fn start_capture_with_layout(&mut self, mode: CaptureMode) -> Result<(), contracts::BackendError> {
+        let started = SystemTime::now();
+        let requested = self.settings.requested_audio(&self.audio);
+        self.validate_group_slots(&requested)?;
+        let result = self.start_capture(mode);
+        if result.is_ok() || matches!(result, Err(contracts::BackendError::EngineCrashed { .. })) {
+            self.capture_layout = if requested.explicit_routes {
+                CaptureLayout::compile(self.settings.effective_groups(), requested.plan, started)
+            } else {
+                None
+            };
+        }
+        result
+    }
+
+    fn stop_capture_with_layout(&mut self) -> Result<(), contracts::BackendError> {
+        // A backend may report its completed file after the supervisor has stopped
+        // accepting events from that session. Sample the continuous recording first.
+        let recording = self.capture_layout.as_ref().and_then(|capture| {
+            let status = self.supervisor.audio_status().ok()?;
+            if !capture.matches(status.effective.as_deref()) {
+                return None;
+            }
+            let path = self.supervisor.recording_position().ok()??.path;
+            let path = self.marker_media_path(path.to_str()?).ok()?;
+            Some((path, capture.layout.clone()))
+        });
+        self.stop_capture()?;
+        if let Some((path, layout)) = recording {
+            self.queue_clip_layout(path, layout, false);
+        }
+        Ok(())
+    }
+
     fn overlay_action(&mut self, action: &str) {
         let result = match action {
-            "replay-toggle" if self.overlay.replay => self.stop_capture(),
-            "replay-toggle" => self.start_capture(CaptureMode::Replay),
+            "replay-toggle" if self.overlay.replay => self.stop_capture_with_layout(),
+            "replay-toggle" => self.start_capture_with_layout(CaptureMode::Replay),
             "record-toggle" => self.supervisor.set_recording(!self.overlay.recording),
             "pause-toggle" => self.supervisor.set_paused(!self.paused),
             "sound-toggle" | "indicator-toggle" => {
@@ -824,23 +975,42 @@ impl Core {
             Event::MarkerAdded { position, label, index } => {
                 format!("event marker-added {}", markers::marker_json(&position, &label, index))
             }
-            Event::ClipSaved { path, .. } => {
+            Event::ClipSaved { path, ts } => {
                 let original = path.canonicalize().ok();
+                let layout = self.capture_layout.as_ref()
+                    .filter(|capture| capture.effective && ts >= capture.started)
+                    .and_then(|capture| {
+                        self.marker_media_path(path.to_str()?).ok()?;
+                        Some(capture.layout.clone())
+                    });
+                if layout.is_none() {
+                    // Why this clip carries no recording-time layout (visible in Core's log; no file content is read).
+                    let why = match &self.capture_layout {
+                        None => "no layout was compiled at capture start (mixed audio, or the plan does not match the configured groups)",
+                        Some(capture) if !capture.effective => "the backend never confirmed the requested audio plan as effective (fallback, skipped app, or no AudioEffective event)",
+                        Some(_) => "the clip predates this capture or lies outside the clips folder",
+                    };
+                    eprintln!("Shadowless: no audio layout written for {}: {why}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                }
                 let path = self.file_clip(path);
-                if original.is_some_and(|name| self.marked_recordings.lock().unwrap().remove(&name)) {
+                let marked = original.is_some_and(|name| self.marked_recordings.lock().unwrap().remove(&name));
+                if let Some(layout) = layout {
+                    if self.queue_clip_layout(path.clone(), layout, true) {
+                        return;
+                    }
+                }
+                if marked {
                     self.queue_recording_chapters(path.clone());
                 }
-                self.overlay.toast_until = Some(Instant::now() + TOAST_DURATION);
-                self.broadcast(Feed::Overlay, CLIP_SAVED);
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                self.overlay_toast("saved", "Clip saved", &name);
-                format!(
-                    "event clip {}",
-                    path.to_string_lossy().replace(['\r', '\n'], " ")
-                )
+                self.publish_saved_clip(path);
+                return;
             }
             Event::Failed(error) => {
-                self.overlay_toast("error", "Capture error", &format!("{error:?}"));
+                let health = crate::health::classify(&error);
+                let detail = if health.detail.is_empty() { health.action.to_owned() } else { format!("{} {}", health.action, health.detail) };
+                self.overlay_toast("error", health.title, &detail);
+                self.published += 1;
+                self.broadcast(Feed::Control, &format!("event capture-health {}", crate::health::event_json(&health)));
                 format!("event failed {error:?}")
             }
             Event::AudioDegraded { reason } => {
@@ -857,15 +1027,16 @@ impl Core {
             Event::AuthenticationChanged(on) => format!("event authenticating {on}"),
             Event::FinalizationProgress => "event finalization-progress".into(),
             Event::AudioEffective(effective) => {
+                if let Some(capture) = &mut self.capture_layout {
+                    capture.effective = capture.matches(effective.as_deref());
+                }
                 let _ = self.announce_audio_degradation(effective.as_deref());
                 self.publish_audio_state();
                 return;
             }
             Event::AudioPlanChanged { .. } => return,
             Event::AudioCatalogChanged => {
-                for client in self.clients.values_mut() {
-                    client.audio_catalog = None;
-                }
+                self.invalidate_audio_catalog();
                 self.publish_audio("event audio-catalog-changed", false);
                 return;
             }
@@ -890,6 +1061,26 @@ impl Core {
         self.broadcast(Feed::Control, &control);
     }
 
+    fn publish_saved_clip(&mut self, path: std::path::PathBuf) {
+        self.overlay.toast_until = Some(Instant::now() + TOAST_DURATION);
+        self.broadcast(Feed::Overlay, CLIP_SAVED);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.overlay_toast("saved", "Clip saved", &name);
+        self.published += 1;
+        self.broadcast(Feed::Control, &format!("event clip {}", path.to_string_lossy().replace(['\r', '\n'], " ")));
+    }
+
+    fn queue_clip_layout(&self, path: std::path::PathBuf, layout: AudioLayout, publish: bool) -> bool {
+        let Some(worker) = &self.chapters else { return false };
+        let Ok(canonical) = path.canonicalize() else { return false };
+        self.finalizing_layouts.lock().unwrap().insert(canonical.clone());
+        if worker.jobs.send(markers::ChapterJob::Layout { path: canonical.clone(), layout, publish }).is_err() {
+            self.finalizing_layouts.lock().unwrap().remove(&canonical);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn finish_marked_recordings(&mut self) {
         let paths = std::mem::take(&mut *self.marked_recordings.lock().unwrap());
         for path in paths {
@@ -907,6 +1098,8 @@ impl Core {
         if self.overlay.interactive != on {
             self.overlay.interactive = on;
             self.broadcast(Feed::Overlay, &overlay::flag("interactive", on));
+            // Control clients (the layer-shell dashboard) follow the same flag.
+            self.broadcast(Feed::Control, if on { "event interactive on" } else { "event interactive off" });
         }
     }
 
@@ -931,8 +1124,68 @@ impl Core {
     }
 }
 
+fn shutdown_requested(shutdown: Option<&AtomicBool>) -> bool {
+    shutdown.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
 /// One line saying which operation failed and why, in words (events end up on screen).
 /// JSON string literal (quotes, backslashes and control characters escaped).
+struct CaptureLayout {
+    layout: AudioLayout,
+    requested: AudioPlan,
+    started: SystemTime,
+    effective: bool,
+}
+
+impl CaptureLayout {
+    fn compile(groups: GroupSet, requested: AudioPlan, started: SystemTime) -> Option<Self> {
+        let AudioPlan::Tracks(tracks) = &requested else { return None };
+        let mut numbers: Vec<_> = tracks.iter().map(|track| track.number).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        if numbers.is_empty() {
+            return None;
+        }
+        let mut layout = AudioLayout { version: 1, groups: Vec::new(), streams: Vec::new() };
+        for number in numbers {
+            let sources: Vec<_> = tracks.iter().filter(|track| track.number == number).map(|track| {
+                match &track.role {
+                    TrackRole::Application(app) => contracts::SourceId::App(app.0.clone()),
+                    TrackRole::Microphone => contracts::SourceId::Microphone,
+                    TrackRole::System => contracts::SourceId::System,
+                }
+            }).collect();
+            let first = sources.first()?;
+            let group = groups.groups.iter().find(|group| {
+                group.enabled && group.members.contains(first)
+                    && sources.iter().all(|source| group.members.contains(source))
+            })?;
+            if !layout.groups.iter().any(|existing| existing.id == group.id) {
+                layout.groups.push(LayoutGroup { id: group.id.clone(), name: group.name.clone(), individual: group.individual });
+            }
+            layout.streams.push(LayoutStream {
+                audio_index: layout.streams.len() as u32,
+                group_id: group.id.clone(),
+                sources: sources.into_iter().map(|source| match source {
+                    contracts::SourceId::App(app) => format!("app:{app}"),
+                    contracts::SourceId::Microphone => "mic".into(),
+                    contracts::SourceId::System => "system".into(),
+                }).collect(),
+            });
+        }
+        Some(Self { layout, requested, started, effective: false })
+    }
+
+    fn matches(&self, effective: Option<&EffectiveAudio>) -> bool {
+        effective.is_some_and(|audio| {
+            audio.config.plan == self.requested && audio.skipped_apps.is_empty()
+                && audio.fallback.iter().all(|reason| matches!(reason.as_str(),
+                    "IsolationUnavailable" | "AudioCodecUnavailable"
+                    | "AudioBitrateAdjusted" | "AudioBitrateUnavailable"))
+        })
+    }
+}
+
 fn json_str(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -992,3 +1245,167 @@ fn format_audio_plan(plan: &AudioPlan) -> String {
 #[cfg(all(unix, test))]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn fixture(path: &Path) -> bool {
+        let tools = shadowless_media::ToolPaths::default();
+        if [&tools.ffmpeg, &tools.ffprobe].iter().any(|tool| {
+            !Command::new(tool).arg("-version").output().is_ok_and(|result| result.status.success())
+        }) {
+            return false;
+        }
+        assert!(Command::new(&tools.ffmpeg).args([
+            "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:duration=1",
+            "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "mpeg4", "-c:a", "aac",
+        ]).arg(path).status().unwrap().success());
+        true
+    }
+
+    #[test]
+    fn finalization_uses_session_groups_and_skips_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let clip = root.join("replay.mp4");
+        if !fixture(&clip) { return; }
+        let degraded = root.join("fallback.mp4");
+        std::fs::copy(&clip, &degraded).unwrap();
+        let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
+        let mut core = core.with_clips_dir(root.clone());
+        let tools = shadowless_media::ToolPaths::default();
+        let service = shadowless_media::MediaService::new(&root, tools.clone()).unwrap();
+        core.chapters = Some(markers::ChapterWorker::start(
+            tools, core.sender.clone(), Arc::clone(&core.marked_recordings), Arc::clone(&core.finalizing_layouts),
+        ).unwrap());
+        core.settings.set("audio_groups", "game,Game,game,ei,app:Disabled.exe;mic,Old,mic,ec,mic").unwrap();
+        core.settings.set("app_audio_disabled", "Disabled.exe").unwrap();
+        core.start_capture_with_layout(CaptureMode::Replay).unwrap();
+        let effective = core.supervisor.audio_status().unwrap().effective.unwrap();
+        core.publish_backend(Event::AudioEffective(Some(effective.clone())));
+        core.settings.set("audio_groups", "mic,New,mic,ec,mic").unwrap();
+        core.publish_backend(Event::ClipSaved { path: clip.clone(), ts: SystemTime::now() });
+        let await_layout = |core: &Core, expected: &Path, publish_clip| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let message = core.inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+                if let Message::ClipFinalized { path, publish } = message {
+                    assert_eq!(path, expected);
+                    assert_eq!(publish, publish_clip);
+                    break;
+                }
+            }
+        };
+        await_layout(&core, &clip, true);
+        let cancel = shadowless_media::CancellationToken::new();
+        let layout = service.probe(&clip, &cancel).unwrap().audio_layout.unwrap();
+        assert_eq!(layout.groups[0].name, "Old");
+        assert_eq!(layout.streams[0].sources, ["mic"]);
+
+        let mut effective = effective;
+        effective.fallback.push("SyntheticFallback".into());
+        core.publish_backend(Event::AudioEffective(Some(effective)));
+        core.publish_backend(Event::ClipSaved { path: degraded.clone(), ts: SystemTime::now() });
+        assert!(core.finalizing_layouts.lock().unwrap().is_empty());
+        assert_eq!(service.probe(&degraded, &cancel).unwrap().audio_layout, None);
+
+        core.stop_capture_with_layout().unwrap();
+        core.start_capture_with_layout(CaptureMode::Recording).unwrap();
+        let recording = core.supervisor.recording_position().unwrap().unwrap().path;
+        std::fs::copy(&degraded, &recording).unwrap();
+        core.stop_capture_with_layout().unwrap();
+        await_layout(&core, &recording, false);
+        let layout = service.probe(&recording, &cancel).unwrap().audio_layout.unwrap();
+        assert_eq!(layout.groups[0].name, "New");
+        let worker = core.chapters.take().unwrap();
+        drop(worker.jobs);
+        worker.thread.join().unwrap();
+    }
+}
+
+#[cfg(all(target_os = "linux", test))]
+mod audio_watch_tests {
+    use super::*;
+    use contracts::{AudioEntry, AudioEntryKind};
+
+    #[test]
+    fn catalog_diff_invalidates_snapshots_and_reports_microphones_on_control_only() {
+        let (mut core, _) = Core::new(
+            Box::new(crate::MockBackend::new(std::path::PathBuf::new())),
+            AudioPlan::Mixed,
+        ).unwrap();
+        let entry = |kind, id: &str| AudioEntry {
+            kind,
+            id: id.into(),
+            label: id.into(),
+            is_default: false,
+        };
+        let mut add_client = |id, feed, subscribed| {
+            let (output, frames) = mpsc::sync_channel(OUTPUT_QUEUE);
+            core.clients.insert(id, Client {
+                feed,
+                subscribed,
+                capture_subscribed: false,
+                audio_subscribed: false,
+                audio_catalog: Some(vec![]),
+                output,
+                pending_lines: VecDeque::new(),
+            });
+            frames
+        };
+        let control = add_client(0, Feed::Control, true);
+        let request = add_client(1, Feed::Control, false);
+        let overlay = add_client(2, Feed::Overlay, true);
+        core.publish_audio_catalog_diff(CatalogDiff::default());
+        assert!(control.try_recv().is_err());
+        assert!(core.clients[&0].audio_catalog.is_some());
+
+        core.publish_audio_catalog_diff(CatalogDiff {
+            removed: vec![entry(AudioEntryKind::Input, "USB Mic%")],
+            added: vec![
+                entry(AudioEntryKind::Input, "new mic"),
+                entry(AudioEntryKind::Input, "default_input"),
+                entry(AudioEntryKind::Application, "Browser"),
+            ],
+            changed: vec![entry(AudioEntryKind::Input, "renamed")],
+        });
+        assert_eq!(control.try_iter().collect::<Vec<_>>(), [
+            "event audio-catalog-changed",
+            "event audio-source device=USB%20Mic%25 state=missing",
+            "event audio-source device=new%20mic state=present",
+        ]);
+        assert!(core.clients.values().all(|client| client.audio_catalog.is_none()));
+        assert!(request.try_recv().is_err());
+        assert!(overlay.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod capture_layout_tests {
+    use super::*;
+    use contracts::{AppIdentity, AudioTrack, GroupSet};
+    use std::num::NonZeroU8;
+
+    fn tracks() -> AudioPlan {
+        let app = |n: u8, name: &str| AudioTrack { number: NonZeroU8::new(n).unwrap(), role: TrackRole::Application(AppIdentity(name.into())) };
+        AudioPlan::Tracks(vec![app(1, "SlTone1"), app(2, "SlTone2")])
+    }
+
+    /// The recording-time layout (and with it the tag and the stream names) exists only when the plan that GSR runs
+    /// is the one the configured groups compile to. A plan injected another way (for example the CLI
+    /// `--audio tracks:` override of `core serve`, used by the 2026-12-09 physical harness) does not match the
+    /// stored groups: no layout is stored, the clip keeps plain "Track N" streams and nothing misleading is written.
+    #[test]
+    fn layout_exists_only_for_a_plan_that_matches_the_configured_groups() {
+        let AudioPlan::Tracks(list) = tracks() else { unreachable!() };
+        let matching = CaptureLayout::compile(GroupSet::from_routes(&list), tracks(), SystemTime::now()).expect("groups derived from the same plan");
+        assert_eq!(matching.layout.streams.len(), 2);
+        assert_eq!(matching.layout.streams[0].sources, ["app:SlTone1"]);
+        assert!(!matching.effective, "becomes effective only after the backend confirms the plan");
+        assert!(CaptureLayout::compile(GroupSet::defaults(), tracks(), SystemTime::now()).is_none(), "plan unrelated to the stored groups");
+        assert!(CaptureLayout::compile(GroupSet::defaults(), AudioPlan::Mixed, SystemTime::now()).is_none(), "mixed capture has no layout");
+    }
+}

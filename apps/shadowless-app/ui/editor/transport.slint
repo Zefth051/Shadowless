@@ -51,14 +51,15 @@ export component Transport inherits Rectangle {
                 Rectangle {
                     width: 84px;
                     Rectangle { x: 6px; width: parent.width - 12px; y: (parent.height - 4px) / 2; height: 4px; border-radius: 2px; background: Theme.toggle-off; }
-                    Rectangle { x: 6px; y: (parent.height - 4px) / 2; height: 4px; border-radius: 2px; width: (parent.width - 12px) * root.volume / 100; background: Theme.accent; }
-                    Rectangle { x: 6px + (parent.width - 12px) * root.volume / 100 - 6px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; border-radius: 6px; background: Theme.text; }
+                    Rectangle { x: 6px; y: (parent.height - 4px) / 2; height: 4px; border-radius: 2px; width: (parent.width - 12px) * root.volume / 200; background: root.volume > 100 ? Theme.marker : Theme.accent; }
+                    Rectangle { x: 6px + (parent.width - 12px) * root.volume / 200 - 6px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; border-radius: 6px; background: Theme.text; }
+                    Rectangle { x: 6px + (parent.width - 12px) / 2 - 0.5px; y: (parent.height - 10px) / 2; width: 1px; height: 10px; background: Theme.text-muted; }
                     TouchArea {
-                        pointer-event(e) => { if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.set-volume(max(0, min(100, (self.mouse-x - 6px) / (self.width - 12px) * 100))); } }
-                        moved => { if (self.pressed) { root.set-volume(max(0, min(100, (self.mouse-x - 6px) / (self.width - 12px) * 100))); } }
+                        pointer-event(e) => { if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.set-volume(max(0, min(200, (self.mouse-x - 6px) / (self.width - 12px) * 200))); } }
+                        moved => { if (self.pressed) { root.set-volume(max(0, min(200, (self.mouse-x - 6px) / (self.width - 12px) * 200))); } }
                     }
                 }
-                Text { text: Math.round(root.volume) + "%"; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; min-width: 34px; }
+                Text { text: Math.round(root.volume) + "%"; color: root.volume > 100 ? Theme.marker : Theme.text-muted; font-size: 11px; vertical-alignment: center; min-width: 34px; }
             }
         }
         Rectangle { horizontal-stretch: 1; }

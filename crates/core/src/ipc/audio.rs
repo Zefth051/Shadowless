@@ -48,7 +48,7 @@ impl Core {
                     _ => Err(BackendError::Transient("expected an audio catalog offset".into())),
                 }
             }
-            Some(command @ ("audio-caps" | "audio-settings" | "audio-effective")) => {
+            Some(command @ ("audio-caps" | "audio-settings" | "audio-effective" | "audio-groups")) => {
                 if tokens.next().is_some() {
                     Err(BackendError::Transient(format!("unexpected arguments to {command}")))
                 } else {
@@ -59,6 +59,8 @@ impl Core {
                             let fields = self.settings.audio_line();
                             Ok(if fields.is_empty() { command.into() } else { format!("{command} {fields}") })
                         }
+                        // The groups in force: stored, migrated from older routes, or the defaults (read-only view).
+                        "audio-groups" => Ok(format!("audio-groups {}", contracts::group_wire::format(&self.settings.effective_groups()))),
                         _ => self.audio_state().map(|state| format!("audio-effective {state}")),
                     }
                 }
@@ -85,13 +87,25 @@ impl Core {
             next.set(key, value).map_err(|error| ApplyError::new("invalid-value", key, error))?;
         }
         let requested = next.requested_audio(&self.audio);
-        let validate_routes = requested.explicit_routes && ["audio_routes", "system_audio", "mic", "app_audio_disabled"]
+        let changing_groups = keys.contains("audio_groups");
+        let validate_routes = requested.explicit_routes && ["audio_groups", "audio_routes", "system_audio", "mic", "app_audio_disabled"]
             .iter().any(|key| keys.contains(key));
-        if validate_routes || keys.contains("audio_codec") || keys.contains("audio_bitrate_kbps") {
+        if changing_groups || validate_routes || keys.contains("audio_codec") || keys.contains("audio_bitrate_kbps") {
             let caps = self.supervisor.audio_capabilities()
                 .map_err(|error| ApplyError::new("capabilities", "", error.to_string()))?;
+            if changing_groups {
+                let issues = next.effective_groups().validate(caps.max_tracks.unwrap_or(6));
+                if !issues.is_empty() {
+                    return Err(ApplyError::new("invalid-value", "audio_groups", format!("{issues:?}")));
+                }
+            }
             if validate_routes {
-                validate_layout(&requested, &caps)?;
+                validate_layout(&requested, &caps).map_err(|mut error| {
+                    if changing_groups {
+                        error.key = "audio_groups".into();
+                    }
+                    error
+                })?;
             }
             if keys.contains("audio_codec")
                 && requested.codec.as_ref().is_some_and(|codec| !caps.codecs.contains(codec))
@@ -121,6 +135,17 @@ impl Core {
         })?;
         self.settings = next;
         self.publish_audio_state();
+        Ok(())
+    }
+
+    pub(super) fn validate_group_slots(&self, requested: &contracts::AudioConfig) -> Result<(), BackendError> {
+        if self.settings.audio.groups.is_some() && !requested.system_slot_matches(u8::MAX)
+            && self.supervisor.audio_capabilities()?.first_free_system_slot
+        {
+            return Err(BackendError::Transient(
+                "System audio needs its own group track on this backend".into(),
+            ));
+        }
         Ok(())
     }
 

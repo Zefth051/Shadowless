@@ -3,11 +3,14 @@
 
 mod audio;
 mod capture;
+mod groups;
 mod mocks;
 mod supervisor;
 
 pub use audio::*;
-pub use capture::{resolve_value, CaptureCapabilities, CaptureConfig, EffectiveCapture, Gpu, Monitor, Range, Resolution};
+pub use groups::wire as group_wire;
+pub use groups::{Compiled, Group, GroupIssue, GroupSet, SourceId, MAX_APPS_PER_GROUP, MAX_GROUPS};
+pub use capture::{resolve_value, CaptureCapabilities, CaptureConfig, CaptureRestartRequired, EffectiveCapture, EncoderDetails, Gpu, Monitor, Range, Resolution, WindowsCaptureCapabilities, WindowsGpu};
 pub use mocks::{GsrControl, GsrLike, ObsLike};
 pub use supervisor::{RecoveryPolicy, Supervisor};
 

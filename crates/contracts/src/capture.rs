@@ -54,6 +54,49 @@ pub struct Gpu {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsGpu {
+    pub id: String,
+    pub name: String,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub subsystem_id: u32,
+    /// Session-local DXGI adapter LUID, for diagnostics.
+    pub luid: String,
+    pub kind: String,
+    pub owns_displays: Vec<String>,
+    pub selectable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CaptureRestartRequired {
+    pub gpu: bool,
+    pub capture_method: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EncoderDetails {
+    pub id: String,
+    pub codec: String,
+    pub family: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsCaptureCapabilities {
+    pub gpus: Vec<WindowsGpu>,
+    pub capture_methods: Vec<String>,
+    /// The running OBS source reported its method list. Before start this is a packaging check.
+    pub capture_methods_verified: bool,
+    pub restart_required: CaptureRestartRequired,
+    pub render_adapter_id: Option<String>,
+    pub render_adapter_luid: Option<String>,
+    pub active_capture_method: Option<String>,
+    pub encoder_device: Option<String>,
+    pub active_encoder: Option<String>,
+    /// Unknown until OBS loads the encoder plugins with a render device.
+    pub encoders: Option<Vec<EncoderDetails>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureCapabilities {
     /// Concrete default, if the backend exposes one. "auto" always keeps the backend's default.
     pub default_source: Option<String>,
@@ -63,6 +106,7 @@ pub struct CaptureCapabilities {
     pub monitors: Vec<Monitor>,
     pub gpus: Vec<Gpu>,
     pub encoders: Vec<String>,
+    pub windows: Option<WindowsCaptureCapabilities>,
     /// Selectable values of the codec setting, separate from encoder identifiers.
     pub codecs: Vec<String>,
     pub containers: Vec<String>,
@@ -119,6 +163,10 @@ pub struct CaptureConfig {
     pub replay_secs: Option<u32>,
     pub size_limit_mb: Option<u32>,
     pub output_root: Option<PathBuf>,
+    /// Windows recorder render GPU: a stable identity advertised in `WindowsCaptureCapabilities`. `None` = Automatic.
+    pub gpu: Option<String>,
+    /// Windows display capture method: `dxgi` or `wgc`. `None` = Automatic.
+    pub capture_method: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

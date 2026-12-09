@@ -170,6 +170,7 @@ fn replay_and_overlay_protocol_survive_closing_every_client() {
     assert_eq!(receive(&mut control), "event clip /mock/clip-1.mp4");
     send(&mut overlay, r#"{"ev":"overlay-closed"}"#);
     assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"interactive","on":false}"#);
+    assert_eq!(receive(&mut control), "event interactive off");
     assert_eq!(receive(&mut control), "event overlay-closed");
     assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"toast-off"}"#);
 
@@ -397,6 +398,49 @@ exec ffmpeg "$@"
         .collect();
     assert_eq!(audio.len(), 1);
     assert_eq!(audio[0].title(), Some("Mic"));
+
+    // Hide the overlay and disconnect the requester while another trim is
+    // gated. A different subscriber must still see one successful export.
+    let gate = directory.path().join("gated-ffmpeg.go");
+    fs::remove_file(&gate).unwrap();
+    fs::remove_file(&started).unwrap();
+    let (mut overlay, overlay_closed) = peer(Feed::Overlay, &inbox);
+    for _ in 0..4 {
+        receive_overlay(&mut overlay);
+    }
+    send(&mut other, "interactive on");
+    assert_eq!(receive(&mut other), "ok");
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"interactive","on":true}"#);
+    assert_eq!(receive(&mut events), "event interactive on");
+    let (mut closing, closed) = peer(Feed::Control, &inbox);
+    send(&mut closing, &command);
+    assert_eq!(receive(&mut events), "event trim-progress 0");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "FFmpeg was not started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    send(&mut overlay, r#"{"ev":"overlay-closed"}"#);
+    assert_eq!(receive_overlay(&mut overlay), r#"{"ev":"interactive","on":false}"#);
+    assert_eq!(receive(&mut events), "event interactive off");
+    assert_eq!(receive(&mut events), "event overlay-closed");
+    drop(overlay);
+    drop(closing);
+    overlay_closed.recv_timeout(Duration::from_secs(5)).unwrap();
+    closed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!clips.join("a clip % é_trimmed_2.mp4").exists());
+    fs::write(&gate, b"").unwrap();
+    loop {
+        let frame = receive(&mut events);
+        if !frame.starts_with("event trim-progress ") {
+            assert_eq!(frame, "event trim-done a%20clip%20%25%20%C3%A9_trimmed_2.mp4");
+            break;
+        }
+    }
+    assert_eq!(receive(&mut events), "event library-changed");
+    send(&mut other, "library");
+    assert!(receive(&mut other).contains("a%20clip%20%25%20%C3%A9_trimmed_2.mp4"));
+    assert!(!clips.join("a clip % é_trimmed_3.mp4").exists());
 
     send(&mut other, "settings");
     assert!(receive(&mut other).contains("recovery_retention=24h"));
@@ -1121,3 +1165,32 @@ fn replay_saved_during_recording_exports_without_markers() {
     assert_eq!(req(&mut control, "quit"), "bye");
     server.join().unwrap();
 }
+
+#[test]
+fn audio_groups_view_and_limit_are_enforced_by_core() {
+    fn req(client: &mut BufReader<File>, command: &str) -> String {
+        send(client, command);
+        receive(client)
+    }
+    let (core, inbox) = Core::new(Box::new(MockBackend::new("/mock".into())), AudioPlan::Mixed).unwrap();
+    let server = thread::spawn(move || core.run().unwrap());
+    let (mut control, _) = peer(Feed::Control, &inbox);
+
+    // Nothing stored: the defaults are shown (read-only view).
+    let defaults = req(&mut control, "audio-groups");
+    assert!(defaults.starts_with("audio-groups game,Game,game,ec,"), "{defaults}");
+    // 7 individual app tracks exceed the mock backend's 6-track limit: refused, nothing stored.
+    let seven = (1..=7).map(|n| format!("app:A{n}")).collect::<Vec<_>>().join("+");
+    assert!(req(&mut control, &format!("audio-apply audio_groups=g,G,g,ei,{seven}")).starts_with("err audio-apply "));
+    assert_eq!(req(&mut control, "audio-settings"), "audio-settings");
+    // A valid layout is stored and returned as the groups in force.
+    assert_eq!(req(&mut control, "audio-apply audio_groups=g,Game,g,ec,app:Zen%20Game;m,Mic,mic,ec,mic"), "ok");
+    assert_eq!(req(&mut control, "audio-groups"), "audio-groups g,Game,g,ec,app:Zen%20Game;m,Mic,mic,ec,mic");
+    send(&mut control, "quit");
+    server.join().unwrap();
+}
+
+
+#[cfg(target_os = "linux")]
+#[path = "../../tests/support/media_lifecycle.rs"]
+mod media_lifecycle;

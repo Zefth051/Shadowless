@@ -1,10 +1,10 @@
 import { ListView } from "std-widgets.slint";
 import { FitButton, AccentCheck, LabeledSwitch, AccentButton } from "../controls.slint";
-import { DarkCombo } from "../settings-controls.slint";
+import { DarkCombo, SegmentStrip } from "../settings-controls.slint";
 import { Chip, Card, KeyCapture, Heading, Detail } from "../widgets.slint";
 import { Theme } from "../theme.slint";
 import { Tr } from "../tr.slint";
-import { ShortcutRow, TrackRow, Clip, Action, EditorMarker, RecoveryEntry } from "../types.slint";
+import { EditorAudioRow, ShortcutRow, TrackRow, Clip, Action, EditorMarker, RecoveryEntry } from "../types.slint";
 import { Timeline } from "../editor/timeline.slint";
 import { SaveDialog } from "../editor/save-dialog.slint";
 import { RecoveryPanel } from "../recovery/recovery-panel.slint";
@@ -63,6 +63,19 @@ export component EditorPage inherits Rectangle {
     in-out property <string> editor-out-kbps;
     in-out property <bool> editor-out-merge;
     in-out property <bool> out-open: false;
+    in-out property <bool> audio-open: false;
+    callback reset-track-gains();
+    in property <[EditorAudioRow]> editor-audio-rows;
+    in-out property <string> editor-audio-mode: "streams";
+    in property <string> editor-audio-summary;
+    in property <string> editor-audio-warn;
+    in-out property <bool> editor-destroy-ack: false;
+    callback audio-row-action(int, string);
+    callback audio-mode-changed(string);
+    callback destroy-ack-changed(bool);
+    // Export gain in tenths of a dB (-300..120): master + per track (TrackRow.gain). Never touches the original file.
+    in-out property <int> editor-master-gain: 0;
+    in-out property <bool> editor-limiter: false;
     callback cancel-trim();
     callback export-trim(string, float, float, bool);
     callback toggle-play();
@@ -79,7 +92,7 @@ export component EditorPage inherits Rectangle {
     pure function fmt(ms: float) -> string {
         return Math.floor(ms / 60000) + ":" + (Math.mod(Math.floor(ms / 1000), 60) < 10 ? "0" : "") + Math.mod(Math.floor(ms / 1000), 60) + "." + Math.floor(Math.mod(ms, 1000) / 100);
     }
-    function bump-volume(d: float) { root.player-volume = max(0, min(100, root.player-volume + d)); root.set-player-volume(root.player-volume); }
+    function bump-volume(d: float) { root.player-volume = max(0, min(200, root.player-volume + d)); root.set-player-volume(root.player-volume); }
 
     // Panels: collapsible gallery (left) and markers/versions panel (right). Wide windows start with the gallery open; the user's
     // choice then sticks. Keyboard toggles (G / P) are instant, mouse toggles animate (motion only where it explains a change).
@@ -167,7 +180,8 @@ export component EditorPage inherits Rectangle {
                                 if root.editor-status != "" : Text { text: root.editor-status; color: Theme.error; font-size: 10.5px; overflow: elide; }
                                 if root.editor-status == "" && root.editor-video-info != "" : Text { text: root.editor-video-info; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
                             }
-                            FitButton { y: 2px; text: @tr("Output settings") + (root.out-open ? " ▴" : " ▾"); clicked => { root.out-open = !root.out-open; } }
+                            FitButton { y: 2px; text: @tr("Audio") + (root.audio-open ? " ▴" : " ▾"); clicked => { root.audio-open = !root.audio-open; root.out-open = false; } }
+                            FitButton { y: 2px; text: @tr("Output settings") + (root.out-open ? " ▴" : " ▾"); clicked => { root.out-open = !root.out-open; root.audio-open = false; } }
                             if !root.editor-busy : Rectangle {
                                 width: 120px;
                                 AccentButton {
@@ -360,6 +374,60 @@ export component EditorPage inherits Rectangle {
             }
             FitButton { y: (parent.height - self.height) / 2; text: root.speed-text; clicked => { root.change-speed(1); } }
             FitButton { y: (parent.height - self.height) / 2; text: root.player-volume <= 0 ? @tr("Unmute") : @tr("Mute"); clicked => { root.toggle-mute(); } }
+        }
+    }
+    // Audio export gain (hierarchy by recorded group arrives with the recording-time mapping; until then one row per stream).
+    if root.audio-open : Rectangle {
+        x: root.width - root.panel-w - self.width - 8px; y: 36px; width: 420px; height: ab.preferred-height + 20px;
+        background: Theme.card; border-width: 1px; border-color: Theme.border-control; border-radius: 10px;
+        TouchArea { }
+        ab := VerticalLayout {
+            padding: 10px; spacing: 6px;
+            Text { text: @tr("Audio for the exported file"); font-size: 12.5px; font-weight: 700; color: Theme.text; }
+            Text { text: @tr("Gain is applied to the export only. Tracks changed from 0 dB are re-encoded; the video is copied unchanged. Per-track gain and selection apply to As recorded; the other layouts use the rows below."); font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px; height: 28px;
+                Text { text: @tr("Master"); font-size: 12.5px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                FitButton { text: "−"; enabled: !root.editor-busy && root.editor-master-gain > -300; clicked => { root.editor-master-gain = max(-300, root.editor-master-gain - 10); } }
+                Text { text: (root.editor-master-gain > 0 ? "+" : "") + Math.round(root.editor-master-gain / 10) + " dB"; font-size: 12px; color: root.editor-master-gain == 0 ? Theme.text-secondary : Theme.accent; vertical-alignment: center; horizontal-alignment: center; min-width: 56px; }
+                FitButton { text: "+"; enabled: !root.editor-busy && root.editor-master-gain < 120; clicked => { root.editor-master-gain = min(120, root.editor-master-gain + 10); } }
+            }
+            if root.editor-audio-rows.length > 0 : SegmentStrip {
+                labels: [@tr("As recorded"), @tr("Grouped"), @tr("Individual"), @tr("Single mix")]; values: ["streams", "grouped", "individual", "mix"];
+                current: root.editor-audio-mode; enabled: !root.editor-busy;
+                picked(v) => { root.editor-audio-mode = v; root.audio-mode-changed(v); }
+            }
+            if root.editor-audio-rows.length > 0 && root.editor-audio-mode != "streams" : VerticalLayout {
+                spacing: 2px;
+                for row[i] in root.editor-audio-rows : HorizontalLayout {
+                    visible: row.visible; height: row.visible ? 28px : 0px; spacing: 6px;
+                    Rectangle { width: row.kind == 1 ? 18px : 0px; }
+                    FitButton { text: row.kind == 0 ? (row.open ? "▾" : "▸") : ""; width: row.kind == 0 ? 26px : 0px; visible: row.kind == 0; clicked => { root.audio-row-action(i, "open"); } }
+                    AccentCheck { text: row.label; checked: !row.mute; enabled: !root.editor-busy; toggled(v) => { root.audio-row-action(i, "mute"); } horizontal-stretch: 1; }
+                    FitButton { text: "−"; enabled: !root.editor-busy && !row.mute; clicked => { root.audio-row-action(i, "gain-"); } }
+                    Text { text: (row.gain > 0 ? "+" : "") + Math.round(row.gain / 10) + " dB"; font-size: 12px; color: row.gain == 0 ? Theme.text-secondary : Theme.accent; vertical-alignment: center; horizontal-alignment: center; min-width: 56px; }
+                    FitButton { text: "+"; enabled: !root.editor-busy && !row.mute; clicked => { root.audio-row-action(i, "gain+"); } }
+                }
+                Text { text: root.editor-audio-summary; font-size: 11.5px; color: Theme.text-secondary; wrap: word-wrap; }
+                if root.editor-audio-mode == "grouped" || root.editor-audio-mode == "mix" : AccentCheck { text: @tr("Replace removes the separate source tracks (I understand)"); checked: root.editor-destroy-ack; toggled(v) => { root.editor-destroy-ack = v; root.destroy-ack-changed(v); } }
+            }
+            if root.editor-audio-rows.length == 0 || root.editor-audio-mode == "streams" : VerticalLayout {
+                spacing: 6px;
+            for track[i] in root.editor-tracks : HorizontalLayout {
+                spacing: 8px; height: 28px;
+                AccentCheck { text: track.label; checked: track.on; enabled: !root.editor-busy; toggled(v) => { root.editor-tracks[i].on = v; } horizontal-stretch: 1; }
+                FitButton { text: "−"; enabled: !root.editor-busy && track.on && track.gain > -300; clicked => { root.editor-tracks[i].gain = max(-300, track.gain - 10); } }
+                Text { text: (track.gain > 0 ? "+" : "") + Math.round(track.gain / 10) + " dB"; font-size: 12px; color: track.gain == 0 ? Theme.text-secondary : Theme.accent; vertical-alignment: center; horizontal-alignment: center; min-width: 56px; opacity: track.on ? 1.0 : 0.4; }
+                FitButton { text: "+"; enabled: !root.editor-busy && track.on && track.gain < 120; clicked => { root.editor-tracks[i].gain = min(120, track.gain + 10); } }
+            }
+            }
+            if root.editor-audio-warn != "" : Text { text: root.editor-audio-warn; font-size: 11.5px; color: Theme.marker; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 10px; height: 28px;
+                LabeledSwitch { text: @tr("Prevent clipping"); checked: root.editor-limiter; enabled: !root.editor-busy; toggled(v) => { root.editor-limiter = v; } }
+                Rectangle { horizontal-stretch: 1; }
+                FitButton { text: @tr("Reset"); enabled: !root.editor-busy; clicked => { root.editor-master-gain = 0; root.editor-limiter = false; root.reset-track-gains(); } }
+            }
         }
     }
     // Output settings (original OutputSettingsPopup): codec/resolution/bitrate; "Current" keeps the original stream (stream copy).

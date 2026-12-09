@@ -56,6 +56,106 @@ fn replace(store: &RecoveryStore, original: &Path, bytes: &[u8]) {
     replacement.publish(&CancellationToken::new()).unwrap();
 }
 
+#[test]
+fn atomic_replace_and_restore_keep_the_original_name_at_every_boundary() {
+    use PublicationStep::*;
+    for stop_at in [StageDurable, JournalDurable, BackupPrepared, BackupNamed, BackupDurable, Replaced] {
+        for restoring in [false, true] {
+            let (clips, original, store) = fixture();
+            let cancel = CancellationToken::new();
+            let mut reached = false;
+            let mut checkpoint = |step, transaction: &mut Replacement<'_>| {
+                let expected = match (restoring, step == Replaced) {
+                    (false, false) | (true, true) => b"first".as_slice(),
+                    _ => b"second".as_slice(),
+                };
+                assert_eq!(fs::read(&original).unwrap(), expected, "{step:?}");
+                if step == stop_at {
+                    reached = true;
+                    // Simulate process death: release the lock without rollback.
+                    transaction.committed = true;
+                    return Err(MediaError::Cancelled);
+                }
+                Ok(())
+            };
+            let result = if restoring {
+                replace(&store, &original, b"second");
+                let entry = store.list().unwrap().remove(0);
+                store.restore_at_boundaries(&entry.version_id, None, &cancel, &mut checkpoint)
+            } else {
+                let replacement = store.begin_replace(&original, 1024).unwrap();
+                fs::write(replacement.path(), b"second").unwrap();
+                replacement.publish_at_boundaries(&cancel, copy_data, &mut checkpoint)
+            };
+            assert!(matches!(result, Err(MediaError::Cancelled)) && reached, "{stop_at:?}");
+            let restarted = RecoveryStore::new(clips.path(), None, Retention::Manual).unwrap();
+            let entries = restarted.list().unwrap();
+            if restoring == (stop_at == Replaced) {
+                assert_eq!(fs::read(&original).unwrap(), b"first");
+            } else {
+                assert_eq!(fs::read(&original).unwrap(), b"second");
+            }
+            if restoring || stop_at == Replaced {
+                assert_eq!(entries.len(), 1);
+                let data = store.dir.join(format!("{}.clip", entries[0].version_id));
+                let expected = if restoring && stop_at == Replaced { b"second".as_slice() } else { b"first" };
+                assert_eq!(fs::read(data).unwrap(), expected);
+            } else {
+                assert!(entries.is_empty());
+            }
+            assert_eq!(restarted.list().unwrap().len(), entries.len(), "{stop_at:?}");
+            assert_eq!(fs::read_dir(clips.path()).unwrap().count(), 2);
+        }
+    }
+}
+
+#[test]
+fn interrupted_restore_after_consuming_the_version_finishes_on_restart() {
+    let (clips, original, store) = fixture();
+    replace(&store, &original, b"second");
+    let entry = store.list().unwrap().remove(0);
+    let result = store.restore_at_boundaries(&entry.version_id, None, &Default::default(), |step, transaction| {
+        if step == PublicationStep::Replaced {
+            let source = transaction.store.data_path(&entry.version_id).unwrap();
+            transaction.store.unlink_data(&source).unwrap();
+            platform::sync_dir(&transaction.store.dir).unwrap();
+            return Err(MediaError::Cancelled);
+        }
+        Ok(())
+    });
+    assert!(matches!(result, Err(MediaError::Cancelled)));
+    assert_eq!(fs::read(&original).unwrap(), b"first");
+    let restarted = RecoveryStore::new(clips.path(), None, Retention::Manual).unwrap();
+    let versions = restarted.list().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(fs::read(store.dir.join(format!("{}.clip", versions[0].version_id))).unwrap(), b"second");
+}
+
+#[test]
+fn recovery_recreates_a_missing_name_from_a_durable_atomic_backup() {
+    let (clips, original, store) = fixture();
+    let replacement = store.begin_replace(&original, 1024).unwrap();
+    fs::write(replacement.path(), b"second").unwrap();
+    let result = replacement.publish_at_boundaries(&Default::default(), copy_data, |step, transaction| {
+        if step == PublicationStep::BackupDurable {
+            assert_eq!(fs::read(&original).unwrap(), b"first");
+            transaction.committed = true;
+            return Err(MediaError::Cancelled);
+        }
+        Ok(())
+    });
+    assert!(matches!(result, Err(MediaError::Cancelled)));
+    // Model a filesystem that loses the target name before transaction recovery.
+    fs::remove_file(&original).unwrap();
+    let restarted = RecoveryStore::new(clips.path(), None, Retention::Manual).unwrap();
+    let version = restarted.list().unwrap().remove(0);
+    assert!(restarted.repaired_clip());
+    assert_eq!(fs::read(&original).unwrap(), b"first");
+    restarted.restore(&version.version_id, None, &Default::default()).unwrap();
+    assert_eq!(fs::read(&original).unwrap(), b"first");
+    assert_eq!(fs::read_dir(clips.path()).unwrap().count(), 2);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn directory_swap_keeps_two_workers_on_separate_indexes() {

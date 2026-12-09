@@ -130,6 +130,10 @@ public sealed partial class ObsReplayEngine : IDisposable
     private uint _baseWidth;
     private uint _baseHeight;
     private uint _adapterIndex;
+    internal bool UseStableCaptureSelection { get; init; }
+    internal CaptureAdapter? RenderAdapter { get; private set; }
+    internal IReadOnlyList<string> AvailableMonitorMethods { get; private set; } = [];
+    internal string? ActiveMonitorMethod { get; private set; }
     private CaptureInterop.MonitorInfo? _captureMonitor;
     private int _videoFrameRate;
     private long _preferredMonitorCaptureMethod = MonitorCaptureMethodAuto;
@@ -972,13 +976,29 @@ public sealed partial class ObsReplayEngine : IDisposable
             _config.RecordingResolution);
         _outputWidth = outputWidth;
         _outputHeight = outputHeight;
-        _adapterIndex = GpuPreference.AdapterIndex(_config.GpuPreference);
+        if (UseStableCaptureSelection && !GpuPreference.IsLegacy(_config.GpuPreference))
+        {
+            RenderAdapter = GpuPreference.Resolve(GpuPreference.Enumerate(), _config.GpuPreference, monitor.Handle);
+            _adapterIndex = RenderAdapter?.Index ?? 0;
+            Log.Write($"OBS render GPU: {RenderAdapter?.Name ?? "OBS default"} (adapter {_adapterIndex}).");
+        }
+        else
+            _adapterIndex = GpuPreference.AdapterIndex(_config.GpuPreference);
 
-        ResetObsVideo(
-            IsGameCapture && !IsContinuousRecording
-                ? GameCaptureIdleFrameRate
-                : _config.FrameRate,
-            diagnoseOnFailure: true);
+        try
+        {
+            ResetObsVideo(
+                IsGameCapture && !IsContinuousRecording ? GameCaptureIdleFrameRate : _config.FrameRate,
+                diagnoseOnFailure: true);
+        }
+        catch (InvalidOperationException exception) when (UseStableCaptureSelection && RenderAdapter is not null)
+        {
+            throw new CaptureSelectionException("gpu-video-init-failed",
+                $"OBS could not initialize video on {RenderAdapter.Name}. {exception.Message}");
+        }
+        if (RenderAdapter is { } selected && ObsCaptureProbe.RendererLuid() != selected.Luid)
+            throw new CaptureSelectionException("gpu-changed",
+                "The capture GPU changed during initialization. Start capture again.");
 
         var audio = new ObsNative.AudioInfo
         {
@@ -994,6 +1014,8 @@ public sealed partial class ObsReplayEngine : IDisposable
             ToObsPath(Path.Combine(pluginDataRoot, "obs-plugins", "%module%")));
         ObsNative.obs_load_all_modules();
         ObsNative.obs_post_load_modules();
+        if (UseStableCaptureSelection)
+            AvailableMonitorMethods = ObsCaptureProbe.ReadMethods();
     }
 
     private void ResetObsVideo(int frameRate, bool diagnoseOnFailure = false)
@@ -1107,6 +1129,9 @@ public sealed partial class ObsReplayEngine : IDisposable
         string? fallback = Capabilities.FallbackCodec();
         if (fallback is null)
         {
+            if (UseStableCaptureSelection)
+                throw new CaptureSelectionException("encoder-unavailable",
+                    $"OBS reports no supported hardware encoder with {Capabilities.AdapterName} as the render GPU.");
             throw new InvalidOperationException(
                 Localization.Text("L.Engine.NoEncoder"));
         }
@@ -1335,68 +1360,93 @@ public sealed partial class ObsReplayEngine : IDisposable
 
     private nint CreateMonitorSource(CaptureInterop.MonitorInfo monitor)
     {
+        if (UseStableCaptureSelection)
+        {
+            if (!CaptureInterop.EnumerateMonitors().Any(current => current.Handle == monitor.Handle &&
+                string.Equals(current.DeviceId, monitor.DeviceId, StringComparison.OrdinalIgnoreCase)))
+                throw new CaptureSelectionException("capture-display-unavailable",
+                    "The selected display changed during initialization. Start capture again.");
+            IReadOnlyList<long> methods = MonitorCapturePolicy.Resolve(_config.DesktopCaptureMethod,
+                AvailableMonitorMethods.Contains("dxgi") && ObsCaptureProbe.CanDuplicate(monitor.Handle),
+                AvailableMonitorMethods.Contains("wgc") && monitor.Handle != 0,
+                _windowsGraphicsCaptureReady);
+            foreach (long method in methods)
+            {
+                nint source = CreateMonitorSourceWithMethod(monitor, method);
+                Log.Write($"Display capture initialization: method={MonitorCapturePolicy.Name(method)}, " +
+                    $"requested={_config.DesktopCaptureMethod}, display={monitor.Index}, created={source != 0}.");
+                if (source == 0) continue;
+                ActiveMonitorMethod = MonitorCapturePolicy.Name(method);
+                return source;
+            }
+            throw new CaptureSelectionException("capture-method-init-failed",
+                "OBS could not create Display Capture with the available requested methods.");
+        }
+
+        return CreateLegacyMonitorSource(monitor);
+    }
+
+    private nint CreateLegacyMonitorSource(CaptureInterop.MonitorInfo monitor)
+    {
+        // WGC excludes protected video from captured frames instead of
+        // competing with DRM presentation through Desktop Duplication.
+        // Explicit DXGI avoids WGC cursor suppression in exclusive fullscreen.
+        _preferredMonitorCaptureMethod =
+            RecommendedMonitorCaptureMethod(
+                Environment.OSVersion.Version,
+                _windowsGraphicsCaptureReady,
+                _config.DesktopCaptureMethod);
+        int monitorAdapter = GpuPreference.MonitorAdapterIndex(monitor.Handle);
+        long requestedMethod = _preferredMonitorCaptureMethod;
+        _preferredMonitorCaptureMethod = CaptureAdapterPolicy.ResolveMonitorMethod(
+            requestedMethod, _adapterIndex, monitorAdapter,
+            RecommendedMonitorCaptureMethod(Environment.OSVersion.Version,
+                _windowsGraphicsCaptureReady, "auto") == MonitorCaptureMethodWgc);
+        Log.Write(
+            $"Desktop capture selection: monitor={monitor.Index}, device={monitor.DeviceId}, " +
+            $"size={monitor.Width}x{monitor.Height}, OBS adapter={_adapterIndex}, " +
+            $"display adapter={monitorAdapter}, preference={_config.GpuPreference}, " +
+            $"requested method={requestedMethod}, selected method={_preferredMonitorCaptureMethod}.");
+        if (requestedMethod != _preferredMonitorCaptureMethod)
+            Log.Write("Cross-adapter DXGI capture detected; requesting a cross-GPU backend. " +
+                "The saved compatibility setting is unchanged; verify capture on this device.");
+        else if (monitorAdapter < 0)
+            Log.Write("Display adapter ownership is unknown; cross-adapter capture cannot be assessed.");
+        // Avoid starting an incompatible DXGI session on a confirmed cross-GPU display.
+        // Otherwise retain DXGI startup until the output is ready for the switch.
+        long captureMethod = MonitorCaptureMethodDxgi;
+        if (requestedMethod != _preferredMonitorCaptureMethod)
+            captureMethod = _preferredMonitorCaptureMethod;
+        string preferredMethodName = _preferredMonitorCaptureMethod switch
+        {
+            MonitorCaptureMethodWgc => "WGC",
+            MonitorCaptureMethodDxgi => "DXGI",
+            _ => "Auto",
+        };
+        Log.Write(
+            $"Desktop capture startup backend: {captureMethod} (0=Auto, 1=DXGI, 2=WGC); " +
+            $"preferred={preferredMethodName}; " +
+            $"Windows {Environment.OSVersion.Version}");
+        nint source = CreateMonitorSourceWithMethod(monitor, captureMethod);
+        if (source == 0)
+            throw new InvalidOperationException(Localization.Text("L.Engine.VideoSourceFailed"));
+        return source;
+    }
+
+    private static nint CreateMonitorSourceWithMethod(CaptureInterop.MonitorInfo monitor, long method)
+    {
         nint settings = ObsNative.obs_data_create();
+        if (settings == 0) return 0;
         try
         {
-            // WGC excludes protected video from captured frames instead of
-            // competing with DRM presentation through Desktop Duplication.
-            // Explicit DXGI avoids WGC cursor suppression in exclusive fullscreen.
-            _preferredMonitorCaptureMethod =
-                RecommendedMonitorCaptureMethod(
-                    Environment.OSVersion.Version,
-                    _windowsGraphicsCaptureReady,
-                    _config.DesktopCaptureMethod);
-            int monitorAdapter = GpuPreference.MonitorAdapterIndex(monitor.Handle);
-            long requestedMethod = _preferredMonitorCaptureMethod;
-            _preferredMonitorCaptureMethod = CaptureAdapterPolicy.ResolveMonitorMethod(
-                requestedMethod, _adapterIndex, monitorAdapter,
-                RecommendedMonitorCaptureMethod(Environment.OSVersion.Version,
-                    _windowsGraphicsCaptureReady, "auto") == MonitorCaptureMethodWgc);
-            Log.Write(
-                $"Desktop capture selection: monitor={monitor.Index}, device={monitor.DeviceId}, " +
-                $"size={monitor.Width}x{monitor.Height}, OBS adapter={_adapterIndex}, " +
-                $"display adapter={monitorAdapter}, preference={_config.GpuPreference}, " +
-                $"requested method={requestedMethod}, selected method={_preferredMonitorCaptureMethod}.");
-            if (requestedMethod != _preferredMonitorCaptureMethod)
-                Log.Write("Cross-adapter DXGI capture detected; requesting a cross-GPU backend. " +
-                    "The saved compatibility setting is unchanged; verify capture on this device.");
-            else if (monitorAdapter < 0)
-                Log.Write("Display adapter ownership is unknown; cross-adapter capture cannot be assessed.");
-            // Avoid starting an incompatible DXGI session on a confirmed cross-GPU display.
-            // Otherwise retain DXGI startup until the output is ready for the switch.
-            long captureMethod = MonitorCaptureMethodDxgi;
-            if (requestedMethod != _preferredMonitorCaptureMethod)
-                captureMethod = _preferredMonitorCaptureMethod;
-            ObsNative.obs_data_set_int(
-                settings,
-                "method",
-                captureMethod);
-            string preferredMethodName = _preferredMonitorCaptureMethod switch
-            {
-                MonitorCaptureMethodWgc => "WGC",
-                MonitorCaptureMethodDxgi => "DXGI",
-                _ => "Auto",
-            };
-            Log.Write(
-                $"Desktop capture startup backend: {captureMethod} (0=Auto, 1=DXGI, 2=WGC); " +
-                $"preferred={preferredMethodName}; " +
-                $"Windows {Environment.OSVersion.Version}");
+            ObsNative.obs_data_set_int(settings, "method", method);
             ObsNative.obs_data_set_string(settings, "monitor_id", monitor.DeviceId);
             ObsNative.obs_data_set_bool(settings, "capture_cursor", true);
             // Shadowless currently records SDR (NV12/Rec. 709). Request an SDR
             // capture surface so HDR desktops remain visible in SDR output.
             ObsNative.obs_data_set_bool(settings, "force_sdr", true);
-            nint source = ObsNative.obs_source_create(
-                "monitor_capture",
-                "Shadowless Display Capture",
-                settings,
-                0);
-            if (source == 0)
-            {
-                throw new InvalidOperationException(
-                    Localization.Text("L.Engine.VideoSourceFailed"));
-            }
-            return source;
+            return ObsNative.obs_source_create(
+                ObsCaptureProbe.SourceId, "Shadowless Display Capture", settings, 0);
         }
         finally
         {
@@ -1406,7 +1456,7 @@ public sealed partial class ObsReplayEngine : IDisposable
 
     private void ApplyPreferredMonitorCaptureMethod()
     {
-        if (_desktopVideoSource == 0 ||
+        if (UseStableCaptureSelection || _desktopVideoSource == 0 ||
             _preferredMonitorCaptureMethod == MonitorCaptureMethodDxgi)
         {
             return;

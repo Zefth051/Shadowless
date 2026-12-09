@@ -1,6 +1,8 @@
 //! Headless capture supervisor and local IPC for UI and overlay clients.
 #[cfg(unix)]
 mod audio_devices;
+#[cfg(target_os = "linux")]
+mod audio_watch;
 #[cfg(any(target_os = "linux", windows))]
 mod autostart;
 #[cfg(any(windows, test))]
@@ -8,6 +10,7 @@ mod engine_host;
 pub mod game_folders;
 #[cfg(windows)]
 mod game_windows;
+mod health;
 mod ipc;
 mod library;
 #[cfg(unix)]
@@ -70,6 +73,20 @@ pub struct MockBackend {
     session_output: PathBuf,
     extension: String,
     recording: Option<MockRecording>,
+    windows: Option<contracts::WindowsCaptureCapabilities>,
+}
+
+fn sample_windows_capabilities() -> contracts::WindowsCaptureCapabilities {
+    let gpu = |tag: &str, name: &str, device: u32, kind: &str, owns: &[&str]| contracts::WindowsGpu {
+        id: format!("pci:{tag}:{device:04x}:00000001:{}", "0".repeat(64)), name: name.into(), vendor_id: 0, device_id: device,
+        subsystem_id: 1, luid: "0".into(), kind: kind.into(), owns_displays: owns.iter().map(|s| (*s).into()).collect(), selectable: true,
+    };
+    contracts::WindowsCaptureCapabilities {
+        gpus: vec![gpu("8086", "Intel UHD Graphics", 0x9a49, "integrated", &["\\\\.\\DISPLAY1"]), gpu("10de", "NVIDIA GeForce GTX 1650", 0x1f82, "discrete", &[])],
+        capture_methods: vec!["auto".into(), "dxgi".into(), "wgc".into()],
+        restart_required: contracts::CaptureRestartRequired { gpu: true, capture_method: true },
+        ..Default::default()
+    }
 }
 
 struct MockRecording {
@@ -88,8 +105,16 @@ impl MockBackend {
             session_output: dir.clone(),
             extension: "mp4".into(),
             recording: None,
+            // Development aid for UI checks on Linux: `SHADOWLESS_MOCK_WINDOWS=1` makes the mock advertise sample adapters.
+            windows: std::env::var_os("SHADOWLESS_MOCK_WINDOWS").map(|_| sample_windows_capabilities()),
             dir,
         }
+    }
+
+    /// Advertise Windows capture capabilities (adapters, methods) like the Windows engine host does.
+    pub fn with_windows_capabilities(mut self, windows: contracts::WindowsCaptureCapabilities) -> Self {
+        self.windows = Some(windows);
+        self
     }
     fn start_file(&mut self) -> Result<(), BackendError> {
         loop {
@@ -153,6 +178,7 @@ impl CaptureBackend for MockBackend {
             dimensions: Some(Range { min: 2, max: 8192 }),
             replay_secs: Some(Range { min: 5, max: 900 }),
             editable_output: true,
+            windows: self.windows.clone(),
             ..Default::default()
         }
     }

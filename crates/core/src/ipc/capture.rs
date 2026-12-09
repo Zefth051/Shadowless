@@ -56,10 +56,12 @@ impl Core {
                 self.reply(id, reply.map_or_else(ApplyError::line, |()| "ok".into()));
                 return true;
             }
-            Some("capture-caps") => self
-                .supervisor
-                .capture_capabilities()
-                .map(|caps| format!("capture-caps {}", capabilities_json(&caps))),
+            Some("capture-caps") => self.supervisor.capture_capabilities().map(|caps| {
+                // Adopt a renamed-adapter identity here, on a request the UI itself made, not right after a start:
+                // a failed capabilities round trip then can not take a just-started recorder host down with it.
+                self.adopt_renamed_gpu(&caps);
+                format!("capture-caps {}", capabilities_json(&caps))
+            }),
             Some("capture-catalog") => {
                 let offset = tokens.next().map_or(Ok(0), str::parse::<usize>);
                 match offset {
@@ -146,6 +148,19 @@ impl Core {
             self.broadcast(Feed::Overlay, &config);
         }
         Ok(())
+    }
+
+    /// After a successful start: when the Windows host found the saved GPU through its renamed-hardware fallback
+    /// (same vendor/device/subsystem, new name hash), remember the new identity so the setting stays exact.
+    pub(super) fn adopt_renamed_gpu(&mut self, caps: &contracts::CaptureCapabilities) {
+        let Some(saved) = self.settings.capture_gpu.as_deref() else { return };
+        let actual = caps.windows.as_ref().and_then(|w| w.render_adapter_id.clone());
+        let Some(updated) = migrated_gpu_identity(saved, actual.as_deref()) else { return };
+        let mut next = self.settings.clone();
+        next.capture_gpu = Some(updated);
+        if self.persist_settings(&next).is_ok() {
+            self.settings = next;
+        }
     }
 
     pub(super) fn persist_settings(&self, settings: &Settings) -> io::Result<()> {
@@ -255,6 +270,21 @@ fn validate(settings: &Settings, caps: &CaptureCapabilities, key: &str) -> Resul
                 .is_some_and(|v| !caps.supports_source(v)) =>
         {
             Err(unsupported())
+        }
+        // Windows-only choices: the backend must advertise the adapter (selectable, unambiguous) or the method.
+        "capture_gpu" if settings.capture_gpu.is_some() => {
+            let id = settings.capture_gpu.as_deref().unwrap_or_default();
+            match &caps.windows {
+                Some(w) if w.gpus.iter().any(|g| g.selectable && g.id == id) => Ok(()),
+                _ => Err(unsupported()),
+            }
+        }
+        "capture_method" if settings.capture_method.is_some() => {
+            let method = settings.capture_method.as_deref().unwrap_or_default();
+            match &caps.windows {
+                Some(w) if w.capture_methods.iter().any(|m| m == method) => Ok(()),
+                _ => Err(unsupported()),
+            }
         }
         "codec"
             if settings
@@ -411,6 +441,36 @@ fn capabilities_json(caps: &CaptureCapabilities) -> Value {
         "size_limit_mb_values": caps.size_limit_mb,
         "editable_output": caps.editable_output,
         "private_output": caps.private_output,
+        "windows": caps.windows.as_ref().map(windows_json),
+    })
+}
+
+/// The identity to store when the host resolved `saved` to `actual`: only the name hash may differ. A different
+/// vendor, device or subsystem is a different adapter and is never adopted.
+fn migrated_gpu_identity(saved: &str, actual: Option<&str>) -> Option<String> {
+    let actual = actual?;
+    // A host reply is validated like user input: a malformed identity is never persisted.
+    if !matches!(crate::settings::parse_gpu(actual), Ok(Some(_))) { return None; }
+    let family = |id: &str| id.rfind(':').map(|cut| id[..=cut].to_owned());
+    (saved != actual && family(saved).is_some() && family(saved) == family(actual)).then(|| actual.to_owned())
+}
+
+fn windows_json(w: &contracts::WindowsCaptureCapabilities) -> Value {
+    json!({
+        "gpus": w.gpus.iter().map(|g| json!({
+            "id": g.id, "name": g.name, "vendor_id": g.vendor_id, "device_id": g.device_id,
+            "subsystem_id": g.subsystem_id, "luid": g.luid, "kind": g.kind,
+            "owns_displays": g.owns_displays, "selectable": g.selectable,
+        })).collect::<Vec<_>>(),
+        "capture_methods": w.capture_methods,
+        "capture_methods_verified": w.capture_methods_verified,
+        "restart_required": {"gpu": w.restart_required.gpu, "capture_method": w.restart_required.capture_method},
+        "render_adapter_id": w.render_adapter_id,
+        "render_adapter_luid": w.render_adapter_luid,
+        "active_capture_method": w.active_capture_method,
+        "encoder_device": w.encoder_device,
+        "active_encoder": w.active_encoder,
+        "encoders": w.encoders.as_ref().map(|list| list.iter().map(|e| json!({"id": e.id, "codec": e.codec, "family": e.family})).collect::<Vec<_>>()),
     })
 }
 
@@ -458,6 +518,8 @@ pub(super) fn effective_json(effective: Option<&EffectiveCapture>) -> Value {
     let config = &effective.config;
     json!({
         "capture_source": config.source,
+        "capture_gpu": config.gpu,
+        "capture_method": config.capture_method,
         "codec": config.codec,
         "container": config.container,
         "fps": config.fps,
@@ -480,6 +542,20 @@ pub(super) fn bounded_frame(frame: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_renamed_adapter_refreshes_the_saved_identity_but_a_different_one_never_does() {
+        let old = format!("pci:10de:1f82:00001043:{}", "a".repeat(64));
+        let renamed = format!("pci:10de:1f82:00001043:{}", "b".repeat(64));
+        let other_subsystem = format!("pci:10de:1f82:00001044:{}", "b".repeat(64));
+        let other_device = format!("pci:10de:2504:00001043:{}", "b".repeat(64));
+        assert_eq!(super::migrated_gpu_identity(&old, Some(&renamed)), Some(renamed.clone()));
+        assert_eq!(super::migrated_gpu_identity(&old, Some(&old)), None);
+        assert_eq!(super::migrated_gpu_identity(&old, Some(&other_subsystem)), None);
+        assert_eq!(super::migrated_gpu_identity(&old, Some(&other_device)), None);
+        assert_eq!(super::migrated_gpu_identity(&old, None), None);
+        assert_eq!(super::migrated_gpu_identity("garbage", Some(&renamed)), None);
+    }
+
     use super::*;
     use contracts::{Monitor, Resolution};
 
