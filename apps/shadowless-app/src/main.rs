@@ -1,4 +1,5 @@
 mod editor_markers;
+mod media_jobs;
 mod recovery_ui;
 mod i18n;
 mod keys;
@@ -202,7 +203,7 @@ fn apply_update(window: &MainWindow, update: Update) {
         }
         Update::Editor(update) => match update {
             EditorUpdate::Probed { generation, duration_ms, audio, video } => {
-                if CLIP_GENERATION.with(|g| g.get()) != generation { return; }
+                if !current_editor_request(window, generation) { return; }
                 window.set_editor_detail_span(0.0);
                 window.set_editor_video_info(video.into());
                 window.set_editor_duration_ms(i32::try_from(duration_ms).unwrap_or(i32::MAX));
@@ -219,7 +220,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                 window.set_editor_status("".into());
             }
             EditorUpdate::Thumb { generation, index, path } => {
-                if CLIP_GENERATION.with(|g| g.get()) != generation { return; }
+                if !current_editor_request(window, generation) { return; }
                 if let Ok(image) = slint::Image::load_from_path(&path) {
                     if let Some(model) = window.get_editor_thumbs().as_any().downcast_ref::<VecModel<slint::Image>>() {
                         if index < model.row_count() {
@@ -229,14 +230,14 @@ fn apply_update(window: &MainWindow, update: Update) {
                 }
             }
             EditorUpdate::DetailStart { clip, generation, from_ms, to_ms, count } => {
-                if CLIP_GENERATION.with(|g| g.get()) != clip { return; }
+                if !current_editor_request(window, clip) { return; }
                 DETAIL_GENERATION.with(|g| g.set(generation));
                 window.set_editor_detail_from(from_ms as f32);
                 window.set_editor_detail_span((to_ms.saturating_sub(from_ms)) as f32);
                 window.set_editor_detail_thumbs(ModelRc::new(VecModel::from(vec![slint::Image::default(); count])));
             }
             EditorUpdate::Detail { clip, generation, index, path } => {
-                if DETAIL_GENERATION.with(|g| g.get()) == generation && CLIP_GENERATION.with(|g| g.get()) == clip {
+                if DETAIL_GENERATION.with(|g| g.get()) == generation && current_editor_request(window, clip) {
                     if let Ok(image) = slint::Image::load_from_path(&path) {
                         if let Some(model) = window.get_editor_detail_thumbs().as_any().downcast_ref::<VecModel<slint::Image>>() {
                             if index < model.row_count() {
@@ -247,7 +248,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                 }
             }
             EditorUpdate::Wave { generation, pos, path } => {
-                if CLIP_GENERATION.with(|g| g.get()) != generation { return; }
+                if !current_editor_request(window, generation) { return; }
                 if let Ok(image) = slint::Image::load_from_path(&path) {
                     if let Some(model) = window.get_editor_tracks().as_any().downcast_ref::<VecModel<TrackRow>>() {
                         if let Some(mut row) = model.row_data(pos) {
@@ -258,7 +259,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                 }
             }
             EditorUpdate::Markers { generation, rows } => {
-                if CLIP_GENERATION.with(|g| g.get()) == generation { editor_markers::set_from_core(&window, rows) }
+                if current_editor_request(window, generation) { editor_markers::set_from_core(&window, rows) }
             }
             EditorUpdate::Progress(pct) => {
                 window.set_editor_busy(true);
@@ -837,6 +838,11 @@ thread_local! {
 }
 
 /// Show the clips matching the library filter (name substring, case-insensitive; mode 0 all / 1 Recording / 2 Instant Replay).
+/// Editor results are applied only for the current editor-open request while the editor is showing.
+fn current_editor_request(window: &MainWindow, got: u64) -> bool {
+    media_jobs::editor_result_applies(window.get_page().as_str(), CLIP_GENERATION.with(|g| g.get()), got)
+}
+
 fn apply_clip_filter(window: &MainWindow) {
     let text = window.get_library_filter().to_lowercase();
     let mode = window.get_library_mode();

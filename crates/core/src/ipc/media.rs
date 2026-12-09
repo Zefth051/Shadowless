@@ -142,6 +142,12 @@ impl Workers {
         }
     }
 
+    /// A trim/export/merge/Replace or a recovery operation is running: it can create or consume recovery versions, so
+    /// clip paths must stay still. Derived from the real job slots (a counter could drift on rejected or queued commands).
+    pub(super) fn editing(&self) -> bool {
+        self.trim.is_some() || self.recovery.is_some()
+    }
+
     pub(super) fn pending(&self, client: ClientId) -> bool {
         [&self.probe, &self.trim, &self.thumb, &self.waveform, &self.markers, &self.recovery]
             .into_iter()

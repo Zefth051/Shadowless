@@ -176,7 +176,6 @@ pub(super) struct Core {
     marked_recordings: Arc<Mutex<HashSet<std::path::PathBuf>>>,
     recovery_session: shadowless_media::recovery::RecoverySession,
     recovery_roots: HashSet<std::path::PathBuf>,
-    filing_blockers: usize,
     overlay: Overlay,
     published: u64,
 }
@@ -229,7 +228,6 @@ impl Core {
                 marked_recordings: Arc::default(),
                 recovery_session: Default::default(),
                 recovery_roots: HashSet::new(),
-                filing_blockers: 0,
                 overlay: Overlay::default(),
                 published: 0,
             },
@@ -270,7 +268,7 @@ impl Core {
 
     /// With `game_folders` on, moves a just-saved clip into `<clips>/<game>/`; any failure keeps the clip where it is.
     fn file_clip(&self, path: std::path::PathBuf) -> std::path::PathBuf {
-        if self.settings.game_folders != Some(true) || self.filing_blockers != 0 {
+        if self.settings.game_folders != Some(true) || self.media.editing() {
             return path;
         }
         let (Some(detect), Some(clips)) = (&self.game_detector, &self.clips_dir) else { return path };
@@ -444,9 +442,6 @@ impl Core {
                     &format!("event chapters-failed {}", reason.replace(['\r', '\n'], " ")),
                 ),
                 Message::MediaFinished { kind, result, recovery_changed, library_changed } => {
-                    if matches!(kind, media::Kind::Trim | media::Kind::Recovery) {
-                        self.filing_blockers -= 1;
-                    }
                     let id = self.finish_media(kind, result, recovery_changed, library_changed);
                     while !self.media.pending(id) {
                         let Some(line) = self
@@ -504,12 +499,6 @@ impl Core {
             return;
         }
         if self.media_input(id, line) || self.recovery_input(id, line) {
-            // Keep paths still while an editor worker can create or consume a version.
-            if matches!(line.split_ascii_whitespace().next(), Some("trim" | "export" | "merge" | "recovery"))
-                && self.media.pending(id)
-            {
-                self.filing_blockers += 1;
-            }
             return;
         }
         let reply = match line {

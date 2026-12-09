@@ -159,6 +159,8 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
                     {
                         let mut m = mpv.borrow_mut();
                         if m.ctx.is_null() {
+                            // A load requested before the user left must not start (and play) on a page that has no player.
+                            if !on_player { m.pending = None; }
                             if let Some(f) = m.pending.take() {
                                 if m.create_ctx(weak_ptr) { m.set_str("lavfi-complex", ""); m.set_str("aid", "auto"); m.file = f.clone(); m.tracks_loaded = false; m.cmd(&["loadfile", &f]); m.pause(false); ui.set_player_error("".into()); }
                                 else { ui.set_player_error("Playback is unavailable: libmpv could not start its OpenGL renderer.".into()); }
@@ -314,15 +316,15 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
     }
     let tick = slint::Timer::default();
     { let (mpv, w) = (mpv, ui.as_weak()); tick.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || if let Some(u) = w.upgrade() {
+        // Playback belongs to the editor/player pages: any other page (Back, Esc, header close, settings...) must not keep
+        // audio running. Done here, not in each exit path, so no navigation route can forget it.
+        if !matches!(u.get_page().as_str(), "editor" | "player") {
+            unsafe { let mut m = mpv.borrow_mut(); m.pending = None; if !m.file.is_empty() { m.cmd(&["stop"]); m.pending = None; m.release = true; m.file.clear(); m.tracks_loaded = false; u.window().request_redraw(); } }
+        }
         if std::env::var_os("SHADOWLESS_TRACE_PLAYER").is_some() {
             thread_local! { static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
             let n = N.with(|c| { c.set(c.get() + 1); c.get() });
             if n % 10 == 0 { unsafe { let m = mpv.borrow(); eprintln!("player-trace page={} file={:?} paused={} time-pos={:.2}", u.get_page(), m.file, m.is_paused(), m.dbl("time-pos")); } }
-        }
-        // Playback belongs to the editor/player pages: any other page (Back, Esc, header close, settings...) must not keep
-        // audio running. Done here, not in each exit path, so no navigation route can forget it.
-        if !matches!(u.get_page().as_str(), "editor" | "player") {
-            unsafe { let mut m = mpv.borrow_mut(); if !m.file.is_empty() { m.cmd(&["stop"]); m.pending = None; m.release = true; m.file.clear(); m.tracks_loaded = false; u.window().request_redraw(); } }
         }
         if u.get_page() == "editor" { unsafe { let m = mpv.borrow(); let t = m.dbl("time-pos"); if t.is_finite() && !m.is_paused() { u.set_editor_playhead_ms((t * 1000.0) as f32); } u.set_paused(m.is_paused()); } }
         if u.get_page() == "player" { unsafe {

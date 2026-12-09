@@ -498,38 +498,14 @@ impl Session {
                                 let slots = self.media_slots.clone();
                                 // The slow part (ffmpeg per picture / waveform) runs OFF the command loop, on its own connection,
                                 // with at most MEDIA_SLOTS such jobs alive at once; obsolete jobs stop before their next item.
+                                let job = crate::media_jobs::ClipJob { name: name.clone(), duration_ms, waves: wave_targets, generation };
                                 thread::spawn(move || {
                                     let obsolete = || latest.load(Ordering::SeqCst) != generation;
-                                    while slots.fetch_add(1, Ordering::SeqCst) >= MEDIA_SLOTS {
-                                        slots.fetch_sub(1, Ordering::SeqCst);
-                                        if obsolete() { return; }
-                                        thread::sleep(Duration::from_millis(50));
-                                    }
-                                    struct Slot(Arc<AtomicUsize>);
-                                    impl Drop for Slot { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); } }
-                                    let _slot = Slot(slots);
-                                    let push = |update: EditorUpdate| outbox.lock().unwrap_or_else(|e| e.into_inner()).push(update);
-                                    let Ok(mut client) = Client::connect(&endpoint) else { return };
-                                    for index in 0..THUMBS {
-                                        if obsolete() { return; }
-                                        let at_ms = duration_ms * (2 * index as u64 + 1) / (2 * THUMBS as u64);
-                                        match client.thumbnail(&name, at_ms, 160) {
-                                            Ok(path) => push(EditorUpdate::Thumb { generation, index, path }),
-                                            Err(_) => break,
-                                        }
-                                    }
-                                    if !obsolete() {
-                                        if let Ok(list) = client.markers(&name) {
-                                            let rows = list.into_iter().map(|m| ((m.t * 1000.0).round() as i64, m.label)).collect();
-                                            push(EditorUpdate::Markers { generation, rows });
-                                        }
-                                    }
-                                    for (pos, stream) in wave_targets.iter().enumerate() {
-                                        if obsolete() { return; }
-                                        if let Ok(path) = client.waveform(&name, *stream, 640, 40) {
-                                            push(EditorUpdate::Wave { generation, pos, path });
-                                        }
-                                    }
+                                    let Some(_slot) = crate::media_jobs::acquire(&slots, MEDIA_SLOTS, &obsolete, &|| thread::sleep(Duration::from_millis(50))) else { return };
+                                    let Ok(client) = Client::connect(&endpoint) else { return };
+                                    let mut source = ClientSource(client);
+                                    let mut push = |update: EditorUpdate| outbox.lock().unwrap_or_else(|e| e.into_inner()).push(update);
+                                    crate::media_jobs::run_clip_job(&mut source, &job, &obsolete, &mut push);
                                 });
                             });
                             ("read the clip", result)
@@ -543,20 +519,17 @@ impl Session {
                             let endpoint = self.endpoint.clone();
                             let outbox = self.outbox.clone();
                             let count = count.clamp(1, 32);
+                            let outbox2 = outbox.clone();
                             let push = move |update: EditorUpdate| outbox.lock().unwrap_or_else(|e| e.into_inner()).push(update);
                             push(EditorUpdate::DetailStart { clip, generation, from_ms, to_ms, count });
+                            let slots = self.media_slots.clone();
                             thread::spawn(move || {
-                                let Ok(mut client) = Client::connect(&endpoint) else { return };
-                                let step = (to_ms.saturating_sub(from_ms)) / count as u64;
-                                for index in 0..count {
-                                    if latest.load(Ordering::SeqCst) != generation || latest_clip.load(Ordering::SeqCst) != clip { return; }
-                                    // Quantised to 100 ms so panning/zooming back reuses Core's cached pictures.
-                                    let at_ms = (from_ms + step * index as u64 + step / 2) / 100 * 100;
-                                    match client.thumbnail(&name, at_ms, 160) {
-                                        Ok(path) => push(EditorUpdate::Detail { clip, generation, index, path }),
-                                        Err(_) => return,
-                                    }
-                                }
+                                let obsolete = || latest.load(Ordering::SeqCst) != generation || latest_clip.load(Ordering::SeqCst) != clip;
+                                let Some(_slot) = crate::media_jobs::acquire(&slots, MEDIA_SLOTS, &obsolete, &|| thread::sleep(Duration::from_millis(50))) else { return };
+                                let Ok(client) = Client::connect(&endpoint) else { return };
+                                let mut source = ClientSource(client);
+                                let mut push = |update: EditorUpdate| outbox2.lock().unwrap_or_else(|e| e.into_inner()).push(update);
+                                crate::media_jobs::run_detail_job(&mut source, &name, clip, generation, from_ms, to_ms, count, &obsolete, &mut push);
                             });
                             ("read detail pictures", Ok(()))
                         }
@@ -711,4 +684,19 @@ fn publish_clips(directory: Option<&Path>, publish: &Publish) -> bool {
         ),
     };
     publish(Update::Clips(clips, message))
+}
+
+/// The real Core connection as a media source for `media_jobs`.
+struct ClientSource(Client);
+
+impl crate::media_jobs::MediaSource for ClientSource {
+    fn thumbnail(&mut self, name: &str, at_ms: u64) -> io::Result<PathBuf> {
+        self.0.thumbnail(name, at_ms, 160)
+    }
+    fn waveform(&mut self, name: &str, stream: u32) -> io::Result<PathBuf> {
+        self.0.waveform(name, stream, 640, 40)
+    }
+    fn markers(&mut self, name: &str) -> io::Result<Vec<(i64, String)>> {
+        Ok(self.0.markers(name)?.into_iter().map(|m| ((m.t * 1000.0).round() as i64, m.label)).collect())
+    }
 }
