@@ -146,6 +146,15 @@ around `deep_filter` (pure-Rust `tract` inference engine pinned to `0.21.4`) int
 are in `licenses/linux/0.4/gpu-screen-recorder/source-licenses/external_licenses/deepfilternet/`
 and `licenses/linux/0.4/CRATES.md`.
 
+## Crust (Windows capture reference patterns)
+
+- Project: https://github.com/kleo6647/Crust
+- License: MIT License
+- Copyright: Copyright (c) 2026 kleo6647
+
+Selected WinRT/Media Foundation and DXGI Desktop Duplication HLSL cursor-compositing
+patterns in `crates/engine-win` were adapted from Crust under the MIT license.
+
 ## License texts and development disclosure
 
 Relevant GNU license texts are included in `licenses/`. Exact component notices

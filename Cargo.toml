@@ -2,7 +2,7 @@
 # apps/overlay-layer and prototypes/* keep their own manifests/lockfiles (heavy UI dependencies).
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/contracts", "crates/gsr-adapter", "crates/client", "crates/media", "crates/input", "crates/diagnostics", "crates/update", "crates/game-identity", "crates/dfn-capi"]
+members = ["crates/core", "crates/contracts", "crates/gsr-adapter", "crates/client", "crates/media", "crates/input", "crates/diagnostics", "crates/update", "crates/game-identity", "crates/dfn-capi", "crates/engine-win"]
 
 # Development builds keep file:line backtraces but drop full debuginfo (measured 2026-12-12: ~47 % smaller target,
 # ~13 % faster cold build). For a real debugger session: `cargo build --profile debugging`.
