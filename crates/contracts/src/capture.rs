@@ -165,6 +165,8 @@ pub struct CaptureConfig {
     /// An explicit request for native size, independent of launch options.
     pub native_resolution: bool,
     pub replay_secs: Option<u32>,
+    /// Replay buffer storage backend (`disk` | `ram`). `None` defaults to `disk` on Linux.
+    pub replay_storage: Option<String>,
     pub size_limit_mb: Option<u32>,
     pub output_root: Option<PathBuf>,
     /// Windows recorder render GPU: a stable identity advertised in `WindowsCaptureCapabilities`. `None` = Automatic.

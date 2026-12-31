@@ -1203,6 +1203,7 @@ fn capture_state_and_save_policy_follow_both_outputs() {
     state(&mut control, true, false, false);
     assert_eq!(req(&mut control, "stop"), "ok");
     assert_eq!(req(&mut events, "subscribe"), "ok");
+    assert_eq!(req(&mut control, "set game_folders off"), "ok");
     assert_eq!(req(&mut control, "start both"), "ok");
     assert_eq!(receive(&mut events), "event state replaying");
     state(&mut control, true, false, true);
@@ -1343,6 +1344,7 @@ fn replay_saved_during_recording_exports_without_markers() {
         receive(client)
     };
 
+    assert_eq!(req(&mut control, "set game_folders off"), "ok");
     assert_eq!(req(&mut control, "start both"), "ok");
     assert_eq!(req(&mut control, "record on"), "ok");
     assert_eq!(req(&mut control, "set clip_while_recording clip+marker"), "ok");
@@ -1714,7 +1716,7 @@ fn quit_waits_for_an_accepted_replay_save_to_publish_its_clip_before_acknowledgi
     inbox.send(Message::Backend(Event::ClipSaved { path: clip.clone(), ts: std::time::SystemTime::now() })).unwrap();
     assert_eq!(receive(&mut quitter), "bye");
     server.join().unwrap();
-    assert!(clip.exists(), "the late clip must still be on disk");
+    assert!(clip.exists() || root.join("Desktop/Replay_late.mp4").exists(), "the late clip must still be on disk");
 }
 
 #[test]

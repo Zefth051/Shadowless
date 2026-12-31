@@ -1,0 +1,82 @@
+From 41255ac85a92017668e4ed960c541fef508fefaa Mon Sep 17 00:00:00 2001
+From: Shadowless <engine@shadowless.invalid>
+Date: Thu, 31 Dec 2026 13:44:01 -0500
+Subject: [PATCH] Pre-gate DeepFilterNet3 inference on silence with 400 ms
+ hangover
+
+---
+ src/recorder/audio_mic_dsp.c | 51 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 49 insertions(+), 2 deletions(-)
+
+diff --git a/src/recorder/audio_mic_dsp.c b/src/recorder/audio_mic_dsp.c
+index 9429af3..913c1ca 100644
+--- a/src/recorder/audio_mic_dsp.c
++++ b/src/recorder/audio_mic_dsp.c
+@@ -61,6 +61,10 @@ struct gsr_mic_dsp {
+     bool auto_floor_init;
+     float auto_noise_floor_db;
+     bool last_ns_enabled;
++
++    /* Lightweight RMS pre-gate for on-demand DeepFilterNet3 inference */
++    float dfn_hangover_sec;
++    float dfn_fade_gain;
+ };
+ 
+ static inline float db_to_lin(float db) {
+@@ -502,8 +506,51 @@ void gsr_mic_dsp_process(gsr_mic_dsp *dsp, AVFrame *frame, bool ns_enabled, bool
+     if(!extract_frame_to_fltp(frame, dsp->work, ch, n))
+         return;
+ 
+-    if(ns_enabled)
+-        process_dfn(dsp, sr, ch, n);
++    if(ns_enabled) {
++        double sum_sq = 0.0;
++        for(int c = 0; c < ch; ++c) {
++            for(int i = 0; i < n; ++i) {
++                const double v = (double)dsp->work[c][i];
++                sum_sq += v * v;
++            }
++        }
++        const float frame_rms = sqrtf((float)(sum_sq / (double)(ch * n)));
++        const float frame_rms_db = frame_rms > 1e-6f ? 20.0f * log10f(frame_rms) : -120.0f;
++        const float dt = sr > 0 ? (float)n / (float)sr : 0.020f;
++        float vad_open_db = -56.0f;
++        if(auto_sens) {
++            const float ref_db = dsp->auto_floor_init ? fmaxf(-50.0f, fminf(-20.0f, dsp->auto_noise_floor_db + 16.0f)) : -48.0f;
++            vad_open_db = fmaxf(-62.0f, fminf(-30.0f, ref_db - 12.0f));
++        } else if(sens_db > -60) {
++            vad_open_db = fmaxf(-62.0f, fminf(-30.0f, (float)sens_db - 12.0f));
++        }
++        if(frame_rms_db >= vad_open_db) {
++            dsp->dfn_hangover_sec = 0.400f;
++        } else if(dsp->dfn_hangover_sec > 0.0f) {
++            dsp->dfn_hangover_sec = fmaxf(0.0f, dsp->dfn_hangover_sec - dt);
++        }
++        if(dsp->dfn_hangover_sec > 0.0f) {
++            process_dfn(dsp, sr, ch, n);
++            if(dsp->dfn_fade_gain < 1.0f) {
++                const float step = sr > 0 ? 1.0f / (0.010f * (float)sr) : 0.002f;
++                for(int i = 0; i < n; ++i) {
++                    dsp->dfn_fade_gain = fminf(1.0f, dsp->dfn_fade_gain + step);
++                    for(int c = 0; c < ch; ++c)
++                        dsp->work[c][i] *= dsp->dfn_fade_gain;
++                }
++            }
++        } else {
++            /* Silence: bypass DeepFilterNet3 inference entirely (~0% CPU). */
++            dsp->dfn_in_len = 0;
++            dsp->dfn_out_len = 0;
++            dsp->dfn_fade_gain = 0.0f;
++            for(int c = 0; c < ch; ++c)
++                memset(dsp->work[c], 0, (size_t)n * sizeof(float));
++        }
++    } else {
++        dsp->dfn_hangover_sec = 0.0f;
++        dsp->dfn_fade_gain = 0.0f;
++    }
+ 
+     if(amp_gate_on) {
+         process_gate(dsp, sr, ch, n, ns_enabled, auto_sens, sens_db);
+-- 
+2.98.0
+

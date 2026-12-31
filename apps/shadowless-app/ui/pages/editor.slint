@@ -276,7 +276,7 @@ export component EditorPage inherits Rectangle {
                     if !root.fullscreen : Transport {
                         time-text: root.transport-time(); paused: root.paused; speed-text: root.speed-text;
                         duration-ms: root.editor-duration-ms; position-ms: root.editor-playhead-ms;
-                        volume <=> root.player-volume; busy: root.editor-busy;
+                        volume <=> root.player-volume; show-volume: false; busy: root.editor-busy;
                         seek(ms) => { root.editor-playhead-ms = ms; root.seek-editor(ms); }
                         toggle-play() => { root.toggle-play(); }
                         step-seek(ms) => { root.step-seek(ms); }
@@ -744,7 +744,7 @@ export component EditorPage inherits Rectangle {
             floating: true;
             time-text: root.transport-time(); paused: root.paused; speed-text: root.speed-text;
             duration-ms: root.editor-duration-ms; position-ms: root.editor-playhead-ms;
-            volume <=> root.player-volume; busy: root.editor-busy;
+            volume <=> root.player-volume; show-volume: false; busy: root.editor-busy;
             fullscreen-active: true;
             center-playback: true;
             seek(ms) => { root.nudge-bar(); root.editor-playhead-ms = ms; root.seek-editor(ms); }

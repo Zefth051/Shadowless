@@ -85,6 +85,8 @@ fn serve_locked(
         None => core,
     };
     #[cfg(target_os = "linux")]
+    let core = core.with_control_socket(socket.to_path_buf());
+    #[cfg(target_os = "linux")]
     let core = match shortcut_app {
         Some(app) => core.with_shortcuts(app),
         None => core,

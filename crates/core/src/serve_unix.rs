@@ -440,10 +440,12 @@ fn gsr_command(
     let mut command = Command::new(binary);
     gsr_adapter::clear_session_env(&mut command);
     let container = config.container.as_deref().unwrap_or("mp4");
+    let codec = config.codec.as_deref().unwrap_or("h264");
     command.args([
         "-f", &config.fps.unwrap_or(30).to_string(),
-        "-k", config.codec.as_deref().unwrap_or("h264"),
+        "-k", codec,
         "-c", container,
+        "-keyint", "1",
     ]);
     if let Some(source) = config.source.as_deref() {
         match source.split_once(':') {
@@ -455,15 +457,21 @@ fn gsr_command(
     if let Some(size) = config.resolution {
         command.args(["-s", &size.to_string()]);
     }
-    if let Some(kbps) = config.video_bitrate_kbps.filter(|&kbps| kbps > 0) {
-        command.args(["-bm", "cbr", "-q", &kbps.to_string()]);
+    match config.video_bitrate_kbps {
+        Some(kbps) if kbps > 0 => {
+            command.args(["-bm", "cbr", "-q", &kbps.to_string()]);
+        }
+        _ => {
+            command.args(["-bm", "vbr", "-q", "high"]);
+        }
     }
     match mode {
         CaptureMode::Replay | CaptureMode::RecordingWithReplay => {
+            let storage = config.replay_storage.as_deref().unwrap_or("disk");
             command
                 .arg("-r")
                 .arg(config.replay_secs.unwrap_or(DEFAULT_REPLAY_SECONDS).to_string())
-                .args(["-restart-replay-on-save", "no", "-fallback-cpu-encoding", "no", "-o"])
+                .args(["-replay-storage", storage, "-restart-replay-on-save", "no", "-fallback-cpu-encoding", "no", "-o"])
                 .arg(clips);
             if mode == CaptureMode::RecordingWithReplay {
                 // Regular recordings go to the same library folder as replay clips.

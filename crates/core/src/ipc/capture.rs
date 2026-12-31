@@ -687,6 +687,13 @@ fn validate(settings: &Settings, caps: &CaptureCapabilities, key: &str) -> Resul
             caps.replay_secs,
             &caps.replay_secs_values,
         ),
+        "replay_storage" => {
+            if !matches!(settings.replay_storage.as_deref(), Some("disk" | "ram") | None) {
+                Err(range())
+            } else {
+                Ok(())
+            }
+        }
         "video_bitrate_kbps" => {
             let kbps = settings.video_bitrate_kbps.unwrap();
             within(kbps, caps.video_bitrate_kbps, &[])?;
@@ -925,6 +932,7 @@ pub(super) fn effective_json(effective: Option<&EffectiveCapture>) -> Value {
         "video_bitrate_kbps": config.video_bitrate_kbps,
         "resolution": config.resolution.map(|v| v.to_string()),
         "replay_secs": config.replay_secs,
+        "replay_storage": config.replay_storage,
         "size_limit_mb": config.size_limit_mb,
         "output_root": config.output_root.as_ref().map(|p| p.to_string_lossy()),
         "adjusted": effective.adjusted,

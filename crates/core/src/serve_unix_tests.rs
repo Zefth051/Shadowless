@@ -417,7 +417,7 @@ fn capture_preferences_reach_the_gsr_command_without_shell_expansion() {
         &AudioPlan::Mixed,
     );
     let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
-    for pair in [["-w", "DP-2"], ["-c", "mkv"], ["-f", "120"], ["-s", "2560x1440"], ["-bm", "cbr"], ["-q", "20000"]] {
+    for pair in [["-w", "DP-2"], ["-c", "mkv"], ["-f", "120"], ["-s", "2560x1440"], ["-bm", "cbr"], ["-q", "20000"], ["-keyint", "1"]] {
         assert!(args.windows(2).any(|args| args == pair), "missing {pair:?}");
     }
     let path = Path::new(args[args.iter().position(|&arg| arg == "-o").unwrap() + 1]);

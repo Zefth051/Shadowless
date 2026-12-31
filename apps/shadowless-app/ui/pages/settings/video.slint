@@ -75,6 +75,17 @@ export component VideoSection inherits VerticalLayout {
                     picked(v) => { root.stage("fps", v); }
                 }
             }
+            if !root.win-available : StackedRow {
+                label: @tr("Replay buffer storage");
+                help-body: @tr("Disk stores compressed replay packets in temporary files and keeps RAM usage flat regardless of replay duration. RAM avoids disk writes but consumes hundreds of MB to over 1 GB for long replays.");
+                enabled: root.enabled;
+                SegmentStrip {
+                    labels: [@tr("Disk (low RAM)"), @tr("RAM")];
+                    values: ["disk", "ram"];
+                    current: root.prefs.length > 24 ? root.prefs[24] : "disk";
+                    picked(v) => { root.stage("replay_storage", v); }
+                }
+            }
             // Windows only: the recorder host advertises adapters and methods; nothing is shown on Linux (GSR cannot honor a GPU choice).
             if root.win-available : SettingRow {
                 label: @tr("Capture GPU");

@@ -93,7 +93,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
+      - name: Cache compiled test FFmpeg (Linux)
+        id: ffmpeg-cache-linux
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/test-ffmpeg
+          key: test-ffmpeg-linux-79619c55e3882426a7e511c5e41186c4ba3b2e12
       - name: "[ran: setup] build test FFmpeg from the pinned source commit (pruned binary URLs are not used)"
+        if: steps.ffmpeg-cache-linux.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -109,6 +116,8 @@ jobs:
           ./configure --prefix="$RUNNER_TEMP/test-ffmpeg" --disable-doc --disable-debug --disable-network --disable-autodetect --disable-x86asm --enable-gpl --enable-libx264 --enable-libx265 --enable-libopus
           make -j2
           make install
+      - name: "[ran: setup] expose test FFmpeg on PATH"
+        run: |
           echo "$RUNNER_TEMP/test-ffmpeg/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/test-ffmpeg/bin/ffmpeg" -version | head -1
       - name: "[ran: unit/fault-injection/IPC tests] cargo test --workspace (contracts, Core IPC + token store, GSR adapter against a fake)"
@@ -173,12 +182,22 @@ jobs:
             target
           key: cargo-${{ matrix.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-${{ matrix.os }}-
-      - name: Stage pinned FFmpeg for Windows media fixtures
+      - name: Cache pinned FFmpeg for Windows media fixtures
+        id: ffmpeg-cache-win
         if: needs.changes.outputs.rust == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/test-ffmpeg
+          key: test-ffmpeg-win-5282a49651cbe132ba79baf6c2e82b3188ae2823b9ae9ab997c26ac2f091b753
+      - name: Stage pinned FFmpeg for Windows media fixtures
+        if: needs.changes.outputs.rust == 'true' && steps.ffmpeg-cache-win.outputs.cache-hit != 'true'
         run: |
           $fixture = Join-Path $env:RUNNER_TEMP 'test-ffmpeg'
           ./tools/ci/Get-TestFfmpeg.ps1 -Destination $fixture
-          $fixture >> $env:GITHUB_PATH
+      - name: Expose test FFmpeg on PATH
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          (Join-Path $env:RUNNER_TEMP 'test-ffmpeg') >> $env:GITHUB_PATH
       - name: "[ran: unit tests] Windows workspace and native media-process tests"
         if: needs.changes.outputs.rust == 'true'
         run: |

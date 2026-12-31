@@ -125,7 +125,7 @@ mod tests {
         window.set_connection("Connected".into());
         let rows = vec![
             ShortcutRow { id: "marker".into(), trigger: "Ctrl+Shift+F9".into(), state: "active".into() },
-            ShortcutRow { id: "toggle-overlay".into(), trigger: "Alt+Z".into(), state: "active".into() },
+            ShortcutRow { id: "toggle-overlay".into(), trigger: "Alt+X".into(), state: "active".into() },
         ];
         window.set_saved_shortcut_rows(ModelRc::new(VecModel::from(rows.clone())));
         window.set_shortcut_rows(ModelRc::new(VecModel::from(rows)));
@@ -139,7 +139,7 @@ mod tests {
                 stage_shortcut(&window.unwrap(), "marker", setting(&text, ctrl, alt, shift, meta))
             }
         });
-        assert!(!stage_shortcut(&window, "marker", Ok("Alt+Z".into())));
+        assert!(!stage_shortcut(&window, "marker", Ok("Alt+X".into())));
         let conflict = window.global::<crate::Tr>().invoke_message(super::CONFLICT.into(), "".into(), "".into());
         assert_eq!(window.global::<crate::Rebind>().get_error(), conflict);
         assert_eq!(window.get_pending_count(), 0);

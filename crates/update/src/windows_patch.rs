@@ -512,8 +512,9 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn wait_for_pids(pids: &[u32]) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
     for &pid in pids {
         if pid == 0 || pid == std::process::id() {
             return Err("Invalid process in update wait list.".into());
@@ -527,8 +528,17 @@ fn wait_for_pids(pids: &[u32]) -> Result<(), String> {
                 if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) { continue; }
                 return Err(format!("Cannot confirm that process {pid} stopped: {error}"));
             }
-            let result = WaitForSingleObject(handle, INFINITE);
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                CloseHandle(handle);
+                return Err(format!("Timed out waiting for Shadowless process {pid} to exit. Close Shadowless and try again."));
+            }
+            let timeout_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+            let result = WaitForSingleObject(handle, timeout_ms);
             CloseHandle(handle);
+            if result == WAIT_TIMEOUT {
+                return Err(format!("Timed out waiting for Shadowless process {pid} to exit. Close Shadowless and try again."));
+            }
             if result != WAIT_OBJECT_0 { return Err(format!("Cannot confirm that process {pid} stopped.")); }
         }
     }
