@@ -9,6 +9,7 @@ export component ReplaySection inherits VerticalLayout {
     in property <bool> indicator;
     in property <string> indicator-pos;
     in property <int> replay-secs;
+    in property <bool> replay-active: false;
     in property <string> size-limit;
     in property <bool> autostart;
     in property <[string]> prefs;
@@ -49,10 +50,12 @@ export component ReplaySection inherits VerticalLayout {
             }
             SettingRow {
                 label: @tr("Buffer length");
-                hint: root.custom-selected
-                    ? (root.custom-error != "" ? root.custom-error : @tr("Custom duration in seconds (5–900 s)"))
-                    : "";
-                enabled: root.enabled;
+                hint: root.replay-active
+                    ? @tr("Stop Instant Replay to change buffer duration")
+                    : root.custom-selected
+                        ? (root.custom-error != "" ? root.custom-error : @tr("Custom duration in seconds (5–900 s)"))
+                        : "";
+                enabled: root.enabled && !root.replay-active;
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
@@ -77,7 +80,7 @@ export component ReplaySection inherits VerticalLayout {
                                 selection-foreground-color: Theme.text;
                                 input-type: InputType.number;
                                 single-line: true;
-                                enabled: root.enabled;
+                                enabled: root.enabled && !root.replay-active;
                                 text <=> root.custom-text;
                                 accessible-label: @tr("Custom buffer length in seconds");
                                 changed has-focus => { root.custom-editing = self.has-focus; }
@@ -109,7 +112,7 @@ export component ReplaySection inherits VerticalLayout {
                         labels: [@tr("15s"), @tr("30s"), @tr("1m"), @tr("2m"), @tr("5m"), @tr("10m"), @tr("15m"), @tr("Custom")];
                         values: ["15", "30", "60", "120", "300", "600", "900", "custom"];
                         current: root.custom-selected ? "custom" : "\{root.replay-secs}";
-                        enabled: root.enabled;
+                        enabled: root.enabled && !root.replay-active;
                         picked(v) => {
                             if (v == "custom") {
                                 root.custom-selected = true;

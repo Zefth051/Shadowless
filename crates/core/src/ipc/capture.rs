@@ -257,6 +257,17 @@ impl Core {
                 .map_err(|error| ApplyError::new("invalid-value", key, error))?;
         }
 
+        if keys.contains("replay_secs")
+            && next.replay_secs != self.settings.replay_secs
+            && (self.overlay.replay || self.supervisor.state() == State::Replaying)
+        {
+            return Err(ApplyError::new(
+                "replay-active",
+                "replay_secs",
+                "Stop Instant Replay before changing buffer duration",
+            ));
+        }
+
         let mut output_override_private = self.output_override_private;
         if keys.iter().any(|&key| key != "replay_on_launch") {
             let caps = self
@@ -277,11 +288,6 @@ impl Core {
         if keys.contains("output_root") {
             self.output_override_private = output_override_private;
             self.refresh_clips_dir();
-        }
-        if keys.contains("replay_secs") {
-            if let Some(secs) = self.settings.replay_secs {
-                let _ = self.supervisor.set_replay_secs(secs);
-            }
         }
         if keys.contains("replay_secs") || keys.contains("size_limit_mb") {
             let config = self.overlay_config();

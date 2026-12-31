@@ -84,6 +84,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> setting-mic;
     in property <bool> setting-presence;
     in property <int> setting-replay-secs;
+    in property <bool> replay-active: false;
     in property <string> shortcut-backend;
     in property <string> shortcut-counters;
     in property <string> shortcut-note;
@@ -216,6 +217,7 @@ export component SettingsPage inherits Rectangle {
                             indicator: root.d-indicator;
                             indicator-pos: root.d-ipos;
                             replay-secs: root.d-secs;
+                            replay-active: root.replay-active;
                             size-limit: root.d-limit;
                             autostart: root.d-autostart;
                             presence: root.d-presence;
