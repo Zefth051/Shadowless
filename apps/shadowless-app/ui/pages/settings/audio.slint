@@ -68,13 +68,27 @@ export component AudioSection inherits VerticalLayout {
                 enabled: root.enabled;
                 DarkCombo { labels: ["0 dB", "5 dB", "10 dB", "15 dB", "20 dB"]; values: ["0", "5", "10", "15", "20"]; current: root.boost-label(root.prefs[6]); picked(v) => { root.stage("mic_boost_db", v); } }
             }
-            ToggleRow {
+            StackedRow {
                 label: @tr("Noise suppression");
-                hint: @tr("Reduces background fan, keyboard and room noise");
-                help-body: @tr("Uses DeepFilterNet3 neural noise suppression to remove background and keyboard noise while preserving your voice. Off uses no extra CPU.");
+                help-body: @tr("Off: raw microphone audio. Gate-only: mutes background noise below the sensitivity threshold with near-zero CPU. DeepFilterNet3: neural noise suppression that automatically bypasses inference during silence.");
                 enabled: root.enabled;
-                checked: root.ns-enabled;
-                toggled(v) => { root.stage("mic_noise_suppression", v ? "on" : "off"); }
+                SegmentStrip {
+                    labels: [@tr("Off"), @tr("Gate-only"), "DeepFilterNet3"];
+                    values: ["off", "gate", "dfn3"];
+                    current: root.ns-enabled ? "dfn3" : ((root.auto-sens || root.manual-sens-db > -60) ? "gate" : "off");
+                    picked(v) => {
+                        if (v == "off") {
+                            root.stage("mic_noise_suppression", "off");
+                            root.stage("mic_auto_sensitivity", "off");
+                            root.stage("mic_sensitivity_db", "-60");
+                        } else if (v == "gate") {
+                            root.stage("mic_noise_suppression", "off");
+                            root.stage("mic_auto_sensitivity", "on");
+                        } else {
+                            root.stage("mic_noise_suppression", "on");
+                        }
+                    }
+                }
             }
             ToggleRow {
                 label: @tr("Automatic input sensitivity");

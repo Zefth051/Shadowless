@@ -15,8 +15,8 @@ pub fn action_name(id: &str) -> &'static str {
 }
 
 pub const KEYS: [&str; COUNT] = ["shortcut_overlay", "shortcut_save", "shortcut_capture", "shortcut_pause", "shortcut_marker", "shortcut_mic"];
-/// Same defaults as the Qt client: overlay, save, capture, pause, marker, mic mute.
-pub const DEFAULTS: [&str; COUNT] = ["Alt+Z", "Ctrl+Shift+F10", "Alt+F10", "Alt+F9", "Ctrl+Shift+F9", "Ctrl+Alt+M"];
+/// Defaults: overlay (Alt+X avoids NVIDIA App's Alt+Z), save, capture, pause, marker, mic mute.
+pub const DEFAULTS: [&str; COUNT] = ["Alt+X", "Ctrl+Shift+F10", "Alt+F10", "Alt+F9", "Ctrl+Shift+F9", "Ctrl+Alt+M"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn marker_default_preserves_existing_shortcuts() {
         let triggers = effective(&Default::default());
-        assert_eq!(triggers, ["Alt+Z", "Ctrl+Shift+F10", "Alt+F10", "Alt+F9", "Ctrl+Shift+F9", "Ctrl+Alt+M"]);
+        assert_eq!(triggers, ["Alt+X", "Ctrl+Shift+F10", "Alt+F10", "Alt+F9", "Ctrl+Shift+F9", "Ctrl+Alt+M"]);
         assert_eq!(IDS[4], "marker");
         assert_eq!(KEYS[4], "shortcut_marker");
         assert_eq!(IDS[5], "toggle-mic");
@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn detects_conflicts_between_actions() {
         let mut stored: [Option<String>; COUNT] = Default::default();
-        assert_eq!(conflict(&stored, 1, "Alt+Z"), Some(0), "default of the overlay");
+        assert_eq!(conflict(&stored, 1, "Alt+X"), Some(0), "default of the overlay");
         assert_eq!(conflict(&stored, 1, "Alt+Q"), None);
         stored[2] = Some("Alt+Q".into());
         assert_eq!(conflict(&stored, 1, "Alt+Q"), Some(2));

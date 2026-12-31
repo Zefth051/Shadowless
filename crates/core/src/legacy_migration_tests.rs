@@ -71,7 +71,7 @@ fn decodes_qt_variant_maps_lists_and_escapes() {
 #[test]
 fn fresh_upgrade_takes_every_compatible_value_and_defers_the_rest() {
     let env = env();
-    assert_eq!(migrate(&env.legacy, &env.settings, &folders(&env)), Outcome::Migrated(33));
+    assert_eq!(migrate(&env.legacy, &env.settings, &folders(&env)), Outcome::Migrated(34));
     let s = Settings::load(&env.settings);
     let line = s.line();
     for field in ["codec=hevc", "fps=144", "replay_secs=120", "mic=on", "game_folders=on", "indicator=on", "indicator_pos=bottom-left",
@@ -92,7 +92,8 @@ fn fresh_upgrade_takes_every_compatible_value_and_defers_the_rest() {
     assert_eq!((l.system_gain, l.mic_gain, l.mic_boost_db, l.game_gain, l.music_gain), (Some(80), Some(65), Some(6), Some(90), Some(40)));
     assert_eq!((l.mic_mute, l.music_mute, l.system_mute, l.game_mute), (Some(true), Some(true), None, None));
     assert_eq!(s.shortcuts[1].as_deref(), Some("Ctrl+Shift+S"));
-    assert!(s.shortcuts[0].is_none() && s.shortcuts[2].is_none(), "unchanged shortcuts stay default");
+    assert_eq!(s.shortcuts[0].as_deref(), Some("Alt+Z"), "legacy Alt+Z is preserved over new Alt+X default");
+    assert!(s.shortcuts[2].is_none(), "unchanged shortcuts stay default");
     assert!(s.audio.has_choices());
     assert!(line.contains("audio_app_choices="), "{line}");
 
@@ -611,7 +612,7 @@ fn swapped_and_shifted_custom_shortcuts_survive_migration_and_reload() {
         ),
         (
             "Alt+Z, Alt+F10, F8, Alt+F9",
-            [None, Some("Alt+F10"), Some("F8"), None, None],
+            [Some("Alt+Z"), Some("Alt+F10"), Some("F8"), None, None],
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -703,7 +704,7 @@ fn end_to_end_sanitized_0_3_and_rc9_upgrade_preserves_settings_and_clips() {
          [startup]\n\
          launchAtLogin=true\n\
          startReplayOnLaunch=true\n",
-        clips.display()
+        clips.to_string_lossy().replace('\\', "/")
     );
     std::fs::write(&legacy, &conf).unwrap();
 

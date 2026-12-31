@@ -1,0 +1,104 @@
+From 6b57c26f03cb2e87d79cbdf6f30e84e3425393f8 Mon Sep 17 00:00:00 2001
+From: Shadowless <engine@shadowless.invalid>
+Date: Thu, 31 Dec 2026 13:44:01 -0500
+Subject: [PATCH] Fix replay PTS rebasing, exact duration trim, and disk buffer
+ rotation
+
+---
+ src/encoder/encoder.c                  |  8 ++------
+ src/recorder/replay_save.c             | 22 +++++++++++-----------
+ src/replay_buffer/replay_buffer_disk.c |  4 ++--
+ 3 files changed, 15 insertions(+), 19 deletions(-)
+
+diff --git a/src/encoder/encoder.c b/src/encoder/encoder.c
+index b34d488..0bd82e8 100644
+--- a/src/encoder/encoder.c
++++ b/src/encoder/encoder.c
+@@ -149,12 +149,8 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
+ 
+             if(self->replay_buffer) {
+                 pthread_mutex_lock(&self->replay_mutex);
+-                if(!self->dynamic_audio) {
+-                    if(self->first_pts == -1)
+-                        self->first_pts = packet_dts_timestamp;
+-                    av_packet->pts -= self->first_pts;
+-                    av_packet->dts -= self->first_pts;
+-                }
++                /* Keep raw capture-clock timestamps on every stream; replay_save.c rebases
++                   each stream against the chosen video keyframe in its own time_base. */
+                 const double time_now = clock_get_monotonic_seconds();
+                 if(!gsr_replay_buffer_append(self->replay_buffer, av_packet, time_now))
+                     gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_encoder_receive_packets: failed to add replay buffer data");
+diff --git a/src/recorder/replay_save.c b/src/recorder/replay_save.c
+index 534778a..7eba947 100644
+--- a/src/recorder/replay_save.c
++++ b/src/recorder/replay_save.c
+@@ -221,8 +221,7 @@ static void* replay_save_thread(void *userdata) {
+             }
+             /* Stream copy drops whole audio packets that start before the video origin,
+                including packets straddling it. Codec preroll is not emitted. */
+-            if(self->encoder->dynamic_audio &&
+-                    (av_packet.pts < audio_pts_offset->pts_offset || av_packet.dts < audio_pts_offset->pts_offset)) {
++            if(av_packet.pts < audio_pts_offset->pts_offset || av_packet.dts < audio_pts_offset->pts_offset) {
+                 free(replay_packet_data);
+                 if(!gsr_replay_buffer_iterator_next(self->cloned_replay_buffer, &replay_iterator))
+                     break;
+@@ -308,14 +307,10 @@ static void* replay_save_thread(void *userdata) {
+ }
+ 
+ static int64_t replay_audio_pts_offset(gsr_replay_save *self, const gsr_audio_track *track) {
+-    if(self->encoder->dynamic_audio)
+-        return gsr_dynamic_audio_origin(self->video_pts_offset,
+-            self->video_codec_context->time_base, track->codec_context->time_base);
+-
+-    const gsr_replay_buffer_iterator audio_start = gsr_replay_buffer_find_keyframe(self->cloned_replay_buffer,
+-        self->video_start_iterator, track->stream_index, false);
+-    return audio_start.packet_index == (size_t)-1 ? 0
+-        : gsr_replay_buffer_iterator_get_packet(self->cloned_replay_buffer, audio_start)->pts;
++    /* Always derive the audio origin from the video keyframe origin in the audio stream's
++       own time_base so a stalled/late audio track never resets offset to 0 or drifts. */
++    return gsr_dynamic_audio_origin(self->video_pts_offset,
++        self->video_codec_context->time_base, track->codec_context->time_base);
+ }
+ 
+ bool gsr_replay_save_start(gsr_replay_save *self, AVCodecContext *video_codec_context, int video_stream_index, const gsr_audio_capture *audio_capture, gsr_encoder *encoder, const gsr_recorder_settings *settings, const char *file_extension, bool hdr, gsr_video_sources *video_sources, int current_save_replay_seconds) {
+@@ -341,8 +336,13 @@ bool gsr_replay_save_start(gsr_replay_save *self, AVCodecContext *video_codec_co
+         return false;
+     }
+ 
++    const int target_seconds = current_save_replay_seconds == GSR_SAVE_REPLAY_SECONDS_FULL
++        ? (int)settings->replay_buffer_size_secs
++        : current_save_replay_seconds;
+     const gsr_replay_buffer_iterator start_iterator = {0, 0};
+-    const gsr_replay_buffer_iterator search_start_iterator = current_save_replay_seconds == GSR_SAVE_REPLAY_SECONDS_FULL ? start_iterator : gsr_replay_buffer_find_packet_index_by_time_passed(self->cloned_replay_buffer, current_save_replay_seconds);
++    const gsr_replay_buffer_iterator search_start_iterator = target_seconds <= 0
++        ? start_iterator
++        : gsr_replay_buffer_find_packet_index_by_time_passed(self->cloned_replay_buffer, target_seconds);
+     self->video_start_iterator = gsr_replay_buffer_find_keyframe(self->cloned_replay_buffer, search_start_iterator, video_stream_index, false);
+     if(self->video_start_iterator.packet_index == (size_t)-1) {
+         strcpy(self->error, "The replay buffer has no video keyframe yet");
+diff --git a/src/replay_buffer/replay_buffer_disk.c b/src/replay_buffer/replay_buffer_disk.c
+index afbcefe..f1d321b 100644
+--- a/src/replay_buffer/replay_buffer_disk.c
++++ b/src/replay_buffer/replay_buffer_disk.c
+@@ -10,7 +10,7 @@
+ #include <errno.h>
+ #include <assert.h>
+ 
+-#define REPLAY_BUFFER_FILE_SIZE_BYTES 1024 * 1024 * 256 /* 256MB */
++#define REPLAY_BUFFER_FILE_SIZE_BYTES (1024 * 1024 * 32) /* 32MB for tight rotation */
+ #define FILE_PREFIX "Replay"
+ 
+ static void gsr_replay_buffer_disk_set_impl_funcs(gsr_replay_buffer_disk *self);
+@@ -205,7 +205,7 @@ static bool gsr_replay_buffer_disk_append(gsr_replay_buffer *replay_buffer, cons
+ 
+     if(self->num_files > 1) {
+         const double buffer_time_accumulated = timestamp - self->files[1]->start_timestamp;
+-        if(buffer_time_accumulated >= self->replay_buffer_time)
++        if(buffer_time_accumulated >= self->replay_buffer_time + 4.0)
+             gsr_replay_buffer_disk_remove_first_file(self);
+     }
+ 
+-- 
+2.98.0
+

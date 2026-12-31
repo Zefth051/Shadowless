@@ -790,7 +790,7 @@ mod journal_tests {
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("Recording_x.mp4");
         assert!(std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=12", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3", "-c:v", "libx264", "-c:a", "aac", "-y"])
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=12", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3", "-c:v", "mpeg4", "-c:a", "aac", "-y"])
             .arg(&clip).status().unwrap().success());
         let original = std::fs::read(&clip).unwrap();
         let store = RecoveryStore::new(dir.path(), None, Retention::Day).unwrap();
@@ -826,7 +826,7 @@ mod journal_tests {
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("Recording_x.mp4");
         assert!(std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=12", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "4", "-c:v", "libx264", "-c:a", "aac", "-y"])
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=12", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "4", "-c:v", "mpeg4", "-c:a", "aac", "-y"])
             .arg(&clip).status().unwrap().success());
         let store = RecoveryStore::new(dir.path(), None, Retention::Day).unwrap();
         let service = MediaService::new(dir.path(), ToolPaths::default()).unwrap().with_recovery(store.clone());

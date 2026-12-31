@@ -235,6 +235,8 @@ pub(super) struct Core {
     /// Structured game-identity detector (for `game-identity` IPC and manual overrides).
     shared_game_detector: Option<crate::game_detection::SharedGameDetector>,
     settings_path: Option<std::path::PathBuf>,
+    #[cfg(target_os = "linux")]
+    control_socket: Option<std::path::PathBuf>,
     clips_dir: Option<std::path::PathBuf>,
     default_clips_dir: Option<std::path::PathBuf>,
     output_override: Option<std::path::PathBuf>,
@@ -374,6 +376,8 @@ impl Core {
                 game_detector: None,
                 shared_game_detector: None,
                 settings_path: None,
+                #[cfg(target_os = "linux")]
+                control_socket: None,
                 clips_dir: None,
                 default_clips_dir: None,
                 output_override: None,
@@ -440,6 +444,12 @@ impl Core {
         self.settings_path = Some(path);
         #[cfg(target_os = "linux")]
         self.sync_input_settings();
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn with_control_socket(mut self, socket: std::path::PathBuf) -> Self {
+        self.control_socket = Some(socket);
         self
     }
 
@@ -1340,6 +1350,9 @@ impl Core {
                 Ok("ok".into())
             })(),
             other if other.starts_with("clip-game ") => (|| -> Result<String, contracts::BackendError> {
+                if self.media.editing() {
+                    return Err(contracts::BackendError::Transient("Wait for the current export or restore before moving a clip.".into()));
+                }
                 let body = other["clip-game ".len()..].trim();
                 let parsed: serde_json::Value = serde_json::from_str(body)
                     .map_err(|_| contracts::BackendError::Transient("usage: clip-game {\"clip\":...,\"game\":...}".into()))?;
@@ -2024,11 +2037,42 @@ impl Core {
     }
 
     fn set_interactive(&mut self, on: bool) {
+        #[cfg(target_os = "linux")]
+        if on && !self.has_subscribed_control_client() {
+            self.spawn_overlay_app();
+        }
         if self.overlay.interactive != on {
             self.overlay.interactive = on;
             self.broadcast(Feed::Overlay, &overlay::flag("interactive", on));
             // Control clients (the layer-shell dashboard) follow the same flag.
             self.broadcast(Feed::Control, if on { "event interactive on" } else { "event interactive off" });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_subscribed_control_client(&self) -> bool {
+        self.clients.values().any(|c| c.feed == Feed::Control && c.subscribed)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_overlay_app(&self) {
+        let Some(socket) = &self.control_socket else { return };
+        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(dir) = exe.parent() else { return };
+        let app = dir.join("shadowless-app");
+        if !app.is_file() { return; }
+        let mut cmd = std::process::Command::new(app);
+        cmd.args(["--layer", "--resident", "--core"]).arg(socket)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Err(err) = cmd.spawn() {
+            shadowless_diagnostics::note_safe(
+                &format!("Shadowless: failed to spawn overlay app on demand: {err}"),
+                "Shadowless: failed to spawn overlay app on demand",
+            );
+        } else {
+            shadowless_diagnostics::note("Shadowless: spawned overlay app on demand");
         }
     }
 
@@ -2351,10 +2395,10 @@ fn shortcut_capture_suppresses_actions_until_released_or_disconnected() {
         assert_eq!(frames.try_recv().unwrap(), "ok");
         core.shortcut_action("toggle-overlay");
         assert!(!core.overlay.interactive);
-        assert_eq!(frames.try_recv().unwrap(), format!("event shortcut-captured {token} Alt+Z"));
+        assert_eq!(frames.try_recv().unwrap(), format!("event shortcut-captured {token} Alt+X"));
         core.control_input(0, "shortcut toggle-overlay");
         assert!(!core.overlay.interactive);
-        assert_eq!(frames.try_recv().unwrap(), format!("event shortcut-captured {token} Alt+Z"));
+        assert_eq!(frames.try_recv().unwrap(), format!("event shortcut-captured {token} Alt+X"));
         assert_eq!(frames.try_recv().unwrap(), "ok");
     }
     core.control_input(0, "shortcut-capture 0");
@@ -2529,6 +2573,7 @@ mod spool_lifecycle_tests {
         let root = tempfile::tempdir().unwrap();
         fixture(root.path());
         let (mut core, _) = core(root.path(), "spool-normal", "dynamic");
+        core.settings.game_folders = Some(false);
         core.start_capture_with_layout(CaptureMode::Recording).unwrap();
         let dirs = sessions(root.path());
         assert_eq!(dirs.len(), 1);
@@ -2893,6 +2938,9 @@ mod layout_tests {
         ]).arg(&clip).status().unwrap().success());
         let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
         let mut core = core.with_clips_dir(root.clone());
+        // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+        core.settings.game_folders = Some(false);
+        core.advanced_app_audio = true;
         core.chapters = Some(markers::ChapterWorker::start(
             tools.clone(), core.sender.clone(), Arc::clone(&core.marked_recordings), Arc::clone(&core.finalizing_layouts),
         ).unwrap());
@@ -2981,6 +3029,9 @@ mod layout_tests {
             )
             .unwrap();
             let mut core = core.with_clips_dir(root.clone());
+            // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+            core.settings.game_folders = Some(false);
+            core.advanced_app_audio = true;
             let mut worker_tools = tools.clone();
             if tool_failure {
                 worker_tools.ffmpeg = "false".into();
@@ -3104,6 +3155,9 @@ mod layout_tests {
             ]).arg(&clip).status().unwrap().success());
             let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
             let mut core = core.with_clips_dir(root.clone());
+            // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+            core.settings.game_folders = Some(false);
+            core.advanced_app_audio = true;
             core.chapters = Some(markers::ChapterWorker::start(
                 tools.clone(), core.sender.clone(), Arc::clone(&core.marked_recordings), Arc::clone(&core.finalizing_layouts),
             ).unwrap());
@@ -3162,6 +3216,9 @@ mod layout_tests {
         ]).arg(&clip).status().unwrap().success());
         let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
         let mut core = core.with_clips_dir(root.clone());
+        // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+        core.settings.game_folders = Some(false);
+        core.advanced_app_audio = true;
         core.chapters = Some(markers::ChapterWorker::start(
             tools.clone(), core.sender.clone(), Arc::clone(&core.marked_recordings), Arc::clone(&core.finalizing_layouts),
         ).unwrap());
@@ -3220,6 +3277,8 @@ mod layout_tests {
         std::fs::copy(&clip, &degraded).unwrap();
         let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
         let mut core = core.with_clips_dir(root.clone());
+        // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+        core.settings.game_folders = Some(false);
         core.advanced_app_audio = true;
         let tools = shadowless_media::ToolPaths::default();
         let service = shadowless_media::MediaService::new(&root, tools.clone()).unwrap();

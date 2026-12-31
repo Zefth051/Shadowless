@@ -83,8 +83,8 @@ fn windows_plan_applies_compatible_values_and_preserves_the_rest() {
         "system_gain", "mic_mute", "mic_boost_db", "indicator_pos", "shortcut_capture", "shortcut_pause"] {
         assert!(applied.contains(&key), "{key} in {applied:?}");
     }
-    // 0.3's overlay and save bindings equal 0.4's defaults: nothing pinned.
-    assert!(!applied.contains(&"shortcut_overlay") && !applied.contains(&"shortcut_save"));
+    // 0.3's Alt+Z overlay binding is preserved (new default is Alt+X); save matches the default.
+    assert!(applied.contains(&"shortcut_overlay") && !applied.contains(&"shortcut_save"));
     for key in ["windows/language", "windows/monitorIndex", "windows/processAudioRoutes", "windows/playerVolume"] {
         assert!(p.deferred.contains_key(key), "{key} preserved");
     }

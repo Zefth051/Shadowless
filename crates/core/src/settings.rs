@@ -16,6 +16,8 @@ pub struct Settings {
     /// Record the microphone on its own track (track 2) next to system audio (track 1).
     pub mic: Option<bool>,
     pub replay_secs: Option<u32>,
+    /// Replay buffer storage backend: `disk` or `ram` (`None` = default `disk` on Linux).
+    pub replay_storage: Option<String>,
     /// Video codec: `h264`, `hevc` or `av1` (applies when the recorder is launched).
     pub codec: Option<String>,
     /// Frames per second, 24..=240.
@@ -115,9 +117,9 @@ pub(crate) fn parse_gpu(value: &str) -> Result<Option<String>, String> {
     if ok { Ok(Some(value.to_owned())) } else { Err("capture_gpu must be auto or an advertised adapter identity".into()) }
 }
 
-pub(crate) const CAPTURE_KEYS: [&str; 12] = [
+pub(crate) const CAPTURE_KEYS: [&str; 13] = [
     "capture_gpu", "capture_method", "capture_source", "codec", "container", "fps", "video_bitrate_kbps", "resolution",
-    "replay_secs", "replay_on_launch", "output_root", "size_limit_mb",
+    "replay_secs", "replay_storage", "replay_on_launch", "output_root", "size_limit_mb",
 ];
 
 pub(crate) const MAX_ROOT_BYTES: usize = 1024;
@@ -170,6 +172,12 @@ impl Settings {
                         .filter(|v| (5..=900).contains(v))
                         .ok_or("replay_secs must be 5..=900")?,
                 );
+            }
+            "replay_storage" => {
+                if !matches!(value, "disk" | "ram") {
+                    return Err("replay_storage must be disk or ram".into());
+                }
+                self.replay_storage = Some(value.to_owned());
             }
             k if crate::shortcuts::KEYS.contains(&k) => {
                 let slot = crate::shortcuts::KEYS.iter().position(|n| *n == k).unwrap();
@@ -264,6 +272,7 @@ impl Settings {
             codec: self.codec.clone(),
             fps: self.fps,
             replay_secs: self.replay_secs,
+            replay_storage: self.replay_storage.clone(),
             size_limit_mb: self.look.get("size_limit_mb").and_then(|v| v.parse().ok()),
             source: self.capture_source.clone(),
             gpu: self.capture_gpu.clone(),
@@ -305,6 +314,9 @@ impl Settings {
             fields.push(format!("resolution={size}"));
         } else if self.native_resolution {
             fields.push("resolution=source".into());
+        }
+        if let Some(storage) = &self.replay_storage {
+            fields.push(format!("replay_storage={storage}"));
         }
         if let Some(on) = self.replay_on_launch {
             fields.push(format!("replay_on_launch={}", if on { "on" } else { "off" }));
@@ -846,9 +858,9 @@ mod tests {
     fn shortcut_settings_validate_conflict_persist_and_reset() {
         let mut s = Settings::default();
         assert!(s.set("shortcut_save", "Ctrl%2BShift%2BF9").is_ok());
-        // Alt+Z is the overlay default: a second action may not take it.
-        assert!(s.set("shortcut_pause", "alt%2Bz").unwrap_err().contains("already used"));
-        assert!(s.set("shortcut_pause", "Z").is_err());
+        // Alt+X is the overlay default: a second action may not take it.
+        assert!(s.set("shortcut_pause", "alt%2Bx").unwrap_err().contains("already used"));
+        assert!(s.set("shortcut_pause", "X").is_err());
         assert!(s.set("shortcut_pause", "Alt%2BF8").is_ok());
         let dir = tempfile_dir();
         let file = dir.join("settings3");
@@ -859,7 +871,7 @@ mod tests {
         s.set("shortcut_save", "default").unwrap();
         assert_eq!(s.shortcuts[1], None);
         s.set("shortcut_overlay", "F8").unwrap();
-        s.set("shortcut_save", "Alt%2BZ").unwrap();
+        s.set("shortcut_save", "Alt%2BX").unwrap();
         assert!(s.set("shortcut_overlay", "default").unwrap_err().contains("already used"));
         assert_eq!(s.shortcuts[0].as_deref(), Some("F8"));
         std::fs::remove_dir_all(dir).unwrap();

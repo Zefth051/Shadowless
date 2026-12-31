@@ -58,7 +58,11 @@ use worker::{Command, EditorUpdate, Update, Worker};
 slint::include_modules!();
 
 #[cfg(any(feature = "layer", windows))]
-thread_local! { static RESIDENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    static RESIDENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[cfg(feature = "layer")]
+    static IDLE_UNLOAD_TIMER: std::cell::RefCell<Option<slint::Timer>> = const { std::cell::RefCell::new(None) };
+}
 
 fn main() -> ExitCode {
     let options = match launch::Options::parse(env::args_os().skip(1)) {
@@ -141,6 +145,24 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
             // The wish is recorded first (never lost); the wake-up is best effort because the worker also reconciles it.
             worker::want_overlay(false);
             if let Some(actions) = staging::current_actions() { let _ = actions.try_send(worker::Command::OverlayClosed); }
+            // Idle RAM unload (Linux layer resident mode): exit cleanly after 120 s hidden with no pending work
+            // so Slint/Skia/libmpv/EGL memory drops to 0. Core respawns shadowless-app on the next toggle-overlay.
+            let weak_idle = weak_hidden.clone();
+            let idle_secs = std::env::var("SHADOWLESS_IDLE_UNLOAD_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(120);
+            if idle_secs > 0 {
+                IDLE_UNLOAD_TIMER.with(|slot| {
+                    *slot.borrow_mut() = Some(slint::Timer::default());
+                    if let Some(timer) = slot.borrow().as_ref() {
+                        timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(idle_secs), move || {
+                            let Some(w) = weak_idle.upgrade() else { return };
+                            if !w.window().is_visible() && !settings_dirty(&w) && !w.get_editor_busy() && !dialogs::suppressed() {
+                                eprintln!("shadowless-app: idle hidden for {idle_secs}s; unloading to free RAM");
+                                let _ = slint::quit_event_loop();
+                            }
+                        });
+                    }
+                });
+            }
         }));
         let weak = window.as_weak();
         window.on_hide_overlay(move || { if let Some(w) = weak.upgrade() { if !refuse_hide(&w) { let _ = w.hide(); } } });
@@ -815,10 +837,11 @@ const PREF_KEYS: [(&str, &str); 9] = [
 /// Input overlay settings, appended to `prefs` after the display label (indices 10..14); Core stores none by default.
 /// Audio plan inputs, appended after the input keys (indices 15..18): mode and separation are read by the Audio
 /// section; mic and system audio only feed the clip-track summary.
-const AUDIO_PREF_KEYS: [(&str, &str); 9] = [
+const AUDIO_PREF_KEYS: [(&str, &str); 10] = [
     ("audio_mode", "dual"), ("audio_separate", "game,chat,music,mic"), ("mic", "on"), ("system_audio", "on"),
     ("audio_app_choices", ""), ("app_audio_disabled", ""),
     ("mic_noise_suppression", "off"), ("mic_auto_sensitivity", "on"), ("mic_sensitivity_db", "-45"),
+    ("replay_storage", "disk"),
 ];
 
 const INPUT_PREF_KEYS: [(&str, &str); 5] = [
@@ -2100,6 +2123,7 @@ fn resume_session(window: &MainWindow) -> bool {
     let current = ALL_CLIPS.with(|all| all.borrow().iter().find(|c| c.name == parked.name).map(clip_identity));
     match editor_session::decide(&parked, current.as_deref()) {
         editor_session::Resume::Keep { playhead_ms } => {
+            #[cfg(feature = "mpv")]
             player::RESUME_AT.with(|r| r.set(Some(playhead_ms as f64 / 1000.0)));
             // The released player reported its initial 0 while hidden; the saved position is the truth.
             window.set_editor_playhead_ms(playhead_ms as f32);
@@ -2613,6 +2637,8 @@ fn hide_windows_overlay(w: &MainWindow) {
 #[cfg(any(feature = "layer", windows))]
 fn apply_overlay_visibility(window: &MainWindow, on: bool) {
     if on {
+        #[cfg(feature = "layer")]
+        IDLE_UNLOAD_TIMER.with(|slot| { *slot.borrow_mut() = None; });
         resume_parked(window);
         #[cfg(windows)]
         {

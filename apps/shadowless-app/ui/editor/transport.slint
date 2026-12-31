@@ -15,6 +15,7 @@ export component Transport inherits Rectangle {
     in property <string> speed-text: "1x";
     in-out property <float> volume: 100;
     in property <bool> muted: false;
+    in property <bool> show-volume: true;
     in property <float> duration-ms;
     in property <float> position-ms;
     in property <bool> fullscreen-active: false;
@@ -111,8 +112,8 @@ export component Transport inherits Rectangle {
                         clicked => { root.change-speed(1); }
                     }
                 }
-                ToolButton { size: 34px; on-video: true; icon: root.muted || root.volume <= 0 ? Icons.volume-off : Icons.speaker; tip: @tr("Playback volume") + " · " + (root.muted || root.volume <= 0 ? @tr("Unmute") : @tr("Mute")); clicked => { root.toggle-mute(); } }
-                if !root.tiny : Rectangle {
+                if root.show-volume : ToolButton { size: 34px; on-video: true; icon: root.muted || root.volume <= 0 ? Icons.volume-off : Icons.speaker; tip: @tr("Playback volume") + " · " + (root.muted || root.volume <= 0 ? @tr("Unmute") : @tr("Mute")); clicked => { root.toggle-mute(); } }
+                if root.show-volume && !root.tiny : Rectangle {
                     width: root.narrow ? 56px : 84px;
                     accessible-role: slider; accessible-label: @tr("Playback volume"); accessible-value: root.volume;
                     Rectangle { x: 6px; width: parent.width - 12px; y: (parent.height - 4px) / 2; height: 4px; border-radius: 2px; background: #ffffff40; }

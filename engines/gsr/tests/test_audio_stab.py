@@ -98,21 +98,21 @@ static void check_mode(bool dynamic) {
     gsr_encoder_receive_packets(&encoder, codec, frame->pts, 1);
     gsr_replay_buffer_iterator start = {0,0};
     const AVPacket *packet = gsr_replay_buffer_iterator_get_packet(encoder.replay_buffer, start);
-    assert(packet->pts == (dynamic ? 120000 : 0));
+    assert(packet->pts == 120000);
 
     AVCodecContext video = {.time_base = {1,25}};
     gsr_audio_track track = {.codec_context = codec, .stream_index = 1};
     gsr_replay_save save = {.encoder = &encoder, .video_codec_context = &video,
         .cloned_replay_buffer = encoder.replay_buffer, .video_start_iterator = start, .video_pts_offset = 50};
-    assert(replay_audio_pts_offset(&save, &track) == (dynamic ? 96000 : 0));
+    assert(replay_audio_pts_offset(&save, &track) == 96000);
     track.stream_index = 64;
-    assert(replay_audio_pts_offset(&save, &track) == (dynamic ? 96000 : 0));
+    assert(replay_audio_pts_offset(&save, &track) == 96000);
 
     uint8_t data = 1;
     AVPacket later = {.data = &data, .size = 1, .pts = 9};
     assert(gsr_replay_buffer_append(encoder.replay_buffer, &later, clock_get_monotonic_seconds() + 3));
     packet = gsr_replay_buffer_iterator_get_packet(encoder.replay_buffer, start);
-    assert(packet->pts == (dynamic ? 9 : 0));
+    assert(packet->pts == (dynamic ? 9 : 120000));
     av_frame_free(&frame); avcodec_free_context(&codec);
     gsr_encoder_deinit(&encoder, false);
 }

@@ -139,6 +139,7 @@ pub fn update_view(info: Option<&UpdateInfo>) -> UpdateView {
         "downloading" => view(format!("Downloading Shadowless {version}…"), "", "", true),
         "verifying" => view("Verifying the download (SHA-256)…".into(), "", "", true),
         "installing" => view("Installing…".into(), "", "", true),
+        "prepared" => view(info.message.clone().unwrap_or_else(|| "Update prepared. Close Shadowless to finish it.".into()), "", "", false),
         "installed" => view(info.message.clone().unwrap_or_else(|| "Update installed. Restart Shadowless to use it.".into()), "", "", false),
         "failed" => view(info.message.clone().unwrap_or_else(|| "The update failed.".into()), "check", "Try again", false),
         _ => view(format!("Shadowless {current_label}"), "check", "Check for updates", false),
@@ -246,6 +247,8 @@ mod tests {
         let phases: Vec<String> = ["downloading", "verifying", "installing"].iter()
             .map(|s| update_view(Some(&update(s, r#","version":"0.4.1""#))).status).collect();
         assert_eq!(phases, ["Downloading Shadowless 0.4.1…", "Verifying the download (SHA-256)…", "Installing…"]);
+        let prepared = update_view(Some(&update("prepared", r#","message":"Close Shadowless to apply.""#)));
+        assert_eq!((prepared.status.as_str(), prepared.action, prepared.busy), ("Close Shadowless to apply.", "", false));
         let failed = update_view(Some(&update("failed", r#","message":"Update SHA-256 verification failed; the installed AppImage was preserved.""#)));
         assert_eq!((failed.action, failed.busy), ("check", false));
         assert!(failed.status.contains("preserved"));
@@ -320,7 +323,7 @@ fn input_actions_follow_pending_cleanup_even_with_layout_off() {
 #[test]
 fn consent_copy_describes_model_class_seat_and_persistence() {
     let input = include_str!("../ui/pages/settings/input.slint");
-    let translations = include_str!("../i18n/es/LC_MESSAGES/shadowless-app.po");
+    let translations = include_str!("../i18n/es/LC_MESSAGES/shadowless-app.po").replace("\r\n", "\n");
     let docs = include_str!("../../../docs/LINUX_INPUT_ACCESS.md");
     let consent = input.lines().find(|line| line.contains("I understand:")).unwrap();
     for scope in ["all devices of each selected model and class", "read and write", "active seat user", "until revoked"] {

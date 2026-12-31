@@ -25,7 +25,7 @@ export component HotkeysSection inherits VerticalLayout {
                     : row.id == "pause-recording" ? @tr("Pause/resume recording")
                     : row.id == "marker" ? @tr("Add marker")
                     : row.id == "toggle-mic" ? @tr("Mute/unmute microphone") : row.id;
-                hint: row.state == "active" ? @tr("Active") : row.state == "conflict" ? @tr("Hotkey already in use") : row.state == "unassigned" ? @tr("Not assigned by the desktop") : row.state == "pending" ? @tr("Press “Done” to apply changes.") : "";
+                hint: row.state == "active" ? @tr("Active") : row.state == "conflict" ? @tr("In use by another app (e.g. NVIDIA App or compositor) — choose a different key") : row.state == "unassigned" ? @tr("Not assigned by the desktop") : row.state == "pending" ? @tr("Press “Done” to apply changes.") : "";
                 KeyCapture {
                     width: 170px;
                     id: row.id;
@@ -36,6 +36,14 @@ export component HotkeysSection inherits VerticalLayout {
                 }
             }
         }
+    }
+    for row in root.rows : Text {
+        visible: row.state == "conflict";
+        height: row.state == "conflict" ? self.preferred-height : 0px;
+        text: @tr("Shortcut conflict detected for {}. Another app (such as NVIDIA App, AMD Adrenalin, or your compositor) already owns it. Choose a different key.", row.trigger);
+        color: Theme.danger;
+        font-size: 11.5px;
+        wrap: word-wrap;
     }
     if Rebind.error != "" : Text { text: Rebind.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
     if root.backend == "none" : Text { text: @tr("Global shortcuts unavailable. Bind the Core command in your compositor instead.") + " " + root.note; font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }

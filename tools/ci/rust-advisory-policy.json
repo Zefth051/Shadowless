@@ -1,0 +1,44 @@
+{
+  "embedded_model_source": "git+https://github.com/Rikorose/DeepFilterNet.git?rev=7b14b895fe7fc42cab72b4a4c1e49c982bd6404b#7b14b895fe7fc42cab72b4a4c1e49c982bd6404b",
+  "reviews": [
+    {
+      "package": "tract-nnef",
+      "version": "0.21.4",
+      "locks": [
+        "Cargo.lock"
+      ],
+      "advisories": [
+        "RUSTSEC-2026-0217",
+        "GHSA-x5mv-8wgw-29hg"
+      ],
+      "reason": "Residual dependency risk: the only DFN entry point constructs DfParams::default(), which embeds the pinned upstream model; callers cannot supply NNEF tensors. See docs/security/DEPENDENCY_REVIEW.md. Remove this review when a compatible patched DFN backend is available."
+    },
+    {
+      "package": "tract-onnx",
+      "version": "0.21.4",
+      "locks": [
+        "Cargo.lock"
+      ],
+      "advisories": [
+        "GHSA-h668-6x6g-f8r5"
+      ],
+      "reason": "Residual dependency risk: ONNX model bytes are embedded by the exact locked DeepFilterNet source, not supplied by clips, IPC or user-selected model paths. See docs/security/DEPENDENCY_REVIEW.md."
+    },
+    {
+      "package": "time",
+      "version": "0.3.41",
+      "locks": [
+        "Cargo.lock"
+      ],
+      "advisories": [
+        "RUSTSEC-2026-0009",
+        "GHSA-r6v5-fh4h-64xc"
+      ],
+      "reason": "Tract's build-only code generator constrains time below 0.3.42 and formats a build timestamp; the vulnerable RFC2822 parser is not used for untrusted runtime input. This remains an explicitly unpatched transitive dependency. See docs/security/DEPENDENCY_REVIEW.md."
+    }
+  ],
+  "reviewed_model_files": {
+    "crates/dfn-capi/Cargo.toml": "30f637058d20d7d392ce7dee7cac22d41582bad52cce88a9e38dc9344b36dab5",
+    "crates/dfn-capi/src/lib.rs": "b5a0399be17d05db96879806c3236ffc13c89c911e0857dd35c1392d2f0b29e7"
+  }
+}
