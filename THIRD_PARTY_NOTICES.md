@@ -11,25 +11,6 @@ Before distributing, complete [the dependency/source audit](docs/DEPENDENCY_AUDI
 for the exact runtime builds and include all required license/copyright texts.
 Project links alone do not satisfy every redistribution requirement.
 
-Shadowless dynamically uses and may redistribute selected components from OBS Studio 32.2.2.
-
-## OBS Studio / libobs
-
-- Project: https://github.com/obsproject/obs-studio
-- Source release: https://github.com/obsproject/obs-studio/tree/32.2.2
-- License: GNU General Public License, version 2 or later
-- Local license text: `LICENSE`
-
-`tools/AcquireObsRuntime.ps1` prepares the runtime. Distributions contain only components required for libobs, Replay Buffer, Windows capture, WASAPI audio, and supported hardware encoders.
-
-Shadowless's `native/ProcessAudio` module narrowly adapts the process-loopback
-activation, audio format, silent-buffer, timestamp, and packet-delivery portions
-of OBS Studio 32.2.2 `plugins/win-wasapi/win-wasapi.cpp`. Window matching,
-device capture, OBS UI properties, and other unrelated `win-wasapi`
-functionality are not copied. `tools/AcquireObsPluginSdk.ps1` downloads the
-pinned OBS 32.2.2 source archive with SHA-256 verification and extracts the
-public libobs headers used to compile the module.
-
 ## FFmpeg
 
 The standalone Windows x64 FFmpeg build pinned for the 0.4.0 candidate is
@@ -62,41 +43,11 @@ remain unverified. See [the Windows 0.3.0 preflight](docs/RELEASE_PREFLIGHT.md).
 
 Shadowless dynamically loads the replaceable `libmpv-2.dll` for embedded editor playback, hardware decoding, seeking, and local mixing of selected audio tracks. Shadowless does not bundle or launch the standalone `mpv.exe` player.
 
-## Windows .NET runtime and MsQuic
-
-The Windows 0.4.0 package includes the self-contained .NET 10.0.15 x64 runtime
-under `engine/`, licensed under MIT. The upstream source is
-[dotnet/runtime v10.0.15](https://github.com/dotnet/runtime/tree/v10.0.15)
-at commit `a3788b714954`. The [runtime license](licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT)
-and [upstream third-party notices](licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT)
-ship with the package.
-
-The upstream notices identify `engine/msquic.dll` as
-[Microsoft MsQuic](https://github.com/microsoft/msquic), licensed under MIT. It is
-MsQuic 2.5.12 (file version 2.5.12.0), byte-identical to the copy inside the
-`Microsoft.NETCore.App.Runtime.win-x64` 10.0.15 runtime pack. The
-[runtime notice index](licenses/third-party/windows/README.md) lists the covered runtime files.
-
 ## Other Windows runtime components
 
 Shadowless on Windows requires Microsoft's Visual C++ Redistributable (x64).
 Users obtain it [from Microsoft](https://aka.ms/vc14/vc_redist.x64.exe).
 Shadowless does not distribute the redistributable installer or its DLLs.
-
-`engine/Microsoft.DiaSymReader.Native.amd64.dll` (file version 14.50.35740.0) is a
-member of the `Microsoft.NETCore.App.Runtime.win-x64` 10.0.15 runtime pack, which is
-licensed under MIT, and ships byte-identical to the copy in that pack.
-
-## NuGet dependencies
-
-- NAudio — MIT License: https://github.com/naudio/NAudio
-- H.NotifyIcon — MIT License: https://github.com/HavenDV/H.NotifyIcon
-- System.Drawing.Common — MIT License: https://github.com/dotnet/runtime
-
-Licenses and copyright notices from these projects remain applicable to their respective components.
-Verified notice texts and their source/hash manifest are in `licenses/third-party/windows/`.
-These files are included by future packaging runs; the existing 0.3.0 draft
-does not contain this newly collected set.
 
 ## Discord Quest Completer game catalog
 

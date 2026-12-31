@@ -5,6 +5,10 @@ edition = "2021"
 publish = false
 description = "Passive Windows overlay for Shadowless Core"
 
+[[bin]]
+name = "shadowless-overlay"
+path = "src/main.rs"
+
 [target.'cfg(windows)'.dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts"] }
 windows-sys = { version = "0.59", features = [

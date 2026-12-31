@@ -27,7 +27,7 @@ rm -rf "$out/engine-source"
 cargo build --release --offline -p shadowless-core-proto --features production,public-updates
 (cd apps/shadowless-app && cargo build --release --offline --features layer,production)
 (cd apps/overlay-layer && cargo build --release --offline)
-cp target/release/shadowless-core-proto "$p/shadowless-core"
+cp target/release/shadowless-core "$p/shadowless-core"
 cp apps/shadowless-app/target/release/shadowless-app "$p/shadowless-app"
 cp apps/overlay-layer/target/release/overlay-layer "$p/shadowless-overlay"
 cp assets/GameCatalog.json "$p/game-catalog.json"

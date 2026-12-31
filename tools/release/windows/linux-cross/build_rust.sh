@@ -18,33 +18,34 @@ XWIN_FLAGS="-L native=$XWIN_DIR/crt/lib/x86_64 -L native=$XWIN_DIR/sdk/lib/um/x8
 
 echo "=== 1/4: shadowless-app.exe ==="
 RUSTFLAGS="$XWIN_FLAGS -L native=$WORK_DIR/mpv-import" \
-  cargo build "${CARGO_OFFLINE_FLAG[@]}" --locked --release --target x86_64-pc-windows-msvc \
+  cargo +stable build "${CARGO_OFFLINE_FLAG[@]}" --release --target x86_64-pc-windows-msvc \
   --target-dir "$SRC/apps/shadowless-app/target" \
   --manifest-path "$SRC/apps/shadowless-app/Cargo.toml" \
   --features mpv,shadowless-core-proto/production
 
-echo "=== 2/4: shadowless-core-proto.exe ==="
+echo "=== 2/4: shadowless-core.exe ==="
 RUSTFLAGS="$XWIN_FLAGS" \
-  cargo build "${CARGO_OFFLINE_FLAG[@]}" --locked --release --target x86_64-pc-windows-msvc \
+  cargo +stable build "${CARGO_OFFLINE_FLAG[@]}" --release --target x86_64-pc-windows-msvc \
   --target-dir "$SRC/target" \
   --manifest-path "$SRC/Cargo.toml" \
-  -p shadowless-core-proto --features production,public-updates --bin shadowless-core-proto
+  -p shadowless-core-proto --features production,public-updates --bin shadowless-core
 
-echo "=== 3/4: overlay-win.exe ==="
+echo "=== 3/4: shadowless-overlay.exe ==="
 RUSTFLAGS="$XWIN_FLAGS" \
-  cargo build "${CARGO_OFFLINE_FLAG[@]}" --locked --release --target x86_64-pc-windows-msvc \
+  cargo +stable build "${CARGO_OFFLINE_FLAG[@]}" --release --target x86_64-pc-windows-msvc \
   --target-dir "$SRC/apps/overlay-win/target" \
-  --manifest-path "$SRC/apps/overlay-win/Cargo.toml"
+  --manifest-path "$SRC/apps/overlay-win/Cargo.toml" \
+  --bin shadowless-overlay
 
 echo "=== 4/4: Shadowless.exe (shadowless-launch, +crt-static) ==="
 RUSTFLAGS="$XWIN_FLAGS -C target-feature=+crt-static" \
-  cargo build "${CARGO_OFFLINE_FLAG[@]}" --locked --release --target x86_64-pc-windows-msvc \
+  cargo +stable build "${CARGO_OFFLINE_FLAG[@]}" --release --target x86_64-pc-windows-msvc \
   --target-dir "$SRC/target/launch-static" \
   --manifest-path "$SRC/Cargo.toml" \
   -p shadowless-core-proto --features production --bin shadowless-launch
 
 ls -lh \
   "$SRC/apps/shadowless-app/target/x86_64-pc-windows-msvc/release/shadowless-app.exe" \
-  "$SRC/target/x86_64-pc-windows-msvc/release/shadowless-core-proto.exe" \
-  "$SRC/apps/overlay-win/target/x86_64-pc-windows-msvc/release/overlay-win.exe" \
+  "$SRC/target/x86_64-pc-windows-msvc/release/shadowless-core.exe" \
+  "$SRC/apps/overlay-win/target/x86_64-pc-windows-msvc/release/shadowless-overlay.exe" \
   "$SRC/target/launch-static/x86_64-pc-windows-msvc/release/shadowless-launch.exe"

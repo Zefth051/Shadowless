@@ -563,7 +563,16 @@ fn installed_process_ids(install: &Path) -> Result<Vec<u32>, String> {
     while active != 0 {
         let end = entry.szExeFile.iter().position(|v| *v == 0).unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
-        if matches!(name.as_str(), "shadowless.exe" | "shadowless-core-proto.exe" | "shadowless-app.exe" | "overlay-win.exe" | "shadowless.enginehost.exe") {
+        if matches!(
+            name.as_str(),
+            "shadowless.exe"
+                | "shadowless-core.exe"
+                | "shadowless-app.exe"
+                | "shadowless-overlay.exe"
+                | "shadowless-core-proto.exe"
+                | "overlay-win.exe"
+                | "shadowless.enginehost.exe"
+        ) {
             let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID) };
             if handle.is_null() {
                 let error = std::io::Error::last_os_error();
@@ -893,8 +902,8 @@ mod tests {
         let new_core = b"core-v2-payload-with-shared-prefix-0123456789abcdef-fix".to_vec();
         let new_launcher = b"launcher-v2-new-binary".to_vec();
 
-        fs::write(install.join("runtime/overlay-win.exe"), &unchanged).unwrap();
-        fs::write(install.join("runtime/shadowless-core-proto.exe"), &old_core).unwrap();
+        fs::write(install.join("runtime/shadowless-overlay.exe"), &unchanged).unwrap();
+        fs::write(install.join("runtime/shadowless-core.exe"), &old_core).unwrap();
         fs::write(install.join("Shadowless.exe"), b"launcher-v1").unwrap();
 
         let core_delta = zstd_delta(&old_core, &new_core);
@@ -918,7 +927,7 @@ mod tests {
             runtime_epoch: "0.4.1-r1".into(),
             files: vec![
                 WindowsFileEntry {
-                    path: "runtime/overlay-win.exe".into(),
+                    path: "runtime/shadowless-overlay.exe".into(),
                     sha256: sha256_hex(&mut &unchanged[..]).unwrap(),
                     size: unchanged.len() as u64,
                     zst_url: overlay_url,
@@ -927,7 +936,7 @@ mod tests {
                     delta: None,
                 },
                 WindowsFileEntry {
-                    path: "runtime/shadowless-core-proto.exe".into(),
+                    path: "runtime/shadowless-core.exe".into(),
                     sha256: sha256_hex(&mut &new_core[..]).unwrap(),
                     size: new_core.len() as u64,
                     zst_url: core_zst_url,
@@ -977,8 +986,8 @@ mod tests {
 
         let plan: WindowsUpdatePlan = serde_json::from_slice(&fs::read(&plan_path).unwrap()).unwrap();
         assert_eq!(apply_plan_struct(&plan, &plan_path, false, false, None).unwrap(), ApplyOutcome::Applied);
-        assert_eq!(fs::read(install.join("runtime/overlay-win.exe")).unwrap(), unchanged);
-        assert_eq!(fs::read(install.join("runtime/shadowless-core-proto.exe")).unwrap(), new_core);
+        assert_eq!(fs::read(install.join("runtime/shadowless-overlay.exe")).unwrap(), unchanged);
+        assert_eq!(fs::read(install.join("runtime/shadowless-core.exe")).unwrap(), new_core);
         assert_eq!(fs::read(install.join("Shadowless.exe")).unwrap(), new_launcher);
         assert!(!install.join("Shadowless.exe.shadowless-bak").exists());
     }
@@ -1020,9 +1029,9 @@ mod tests {
         fs::create_dir_all(stage.join("files/runtime")).unwrap();
 
         fs::write(install.join("Shadowless.exe"), b"old-launcher").unwrap();
-        fs::write(install.join("runtime/shadowless-core-proto.exe"), b"old-core").unwrap();
+        fs::write(install.join("runtime/shadowless-core.exe"), b"old-core").unwrap();
         fs::write(stage.join("files/Shadowless.exe"), b"new-launcher").unwrap();
-        fs::write(stage.join("files/runtime/shadowless-core-proto.exe"), b"new-core").unwrap();
+        fs::write(stage.join("files/runtime/shadowless-core.exe"), b"new-core").unwrap();
 
         let plan = WindowsUpdatePlan {
             version: "0.4.1".into(),
@@ -1039,9 +1048,9 @@ mod tests {
                     sha256: sha256_hex(&mut &b"new-launcher"[..]).unwrap(),
                 },
                 StagedFileEntry {
-                    rel_path: "runtime/shadowless-core-proto.exe".into(),
-                    staged_path: stage.join("files/runtime/shadowless-core-proto.exe"),
-                    target_path: install.join("runtime/shadowless-core-proto.exe"),
+                    rel_path: "runtime/shadowless-core.exe".into(),
+                    staged_path: stage.join("files/runtime/shadowless-core.exe"),
+                    target_path: install.join("runtime/shadowless-core.exe"),
                     sha256: sha256_hex(&mut &b"new-core"[..]).unwrap(),
                 },
             ],
@@ -1054,11 +1063,11 @@ mod tests {
             &plan_path,
             false,
             false,
-            Some("runtime/shadowless-core-proto.exe"),
+            Some("runtime/shadowless-core.exe"),
         )
         .unwrap_err();
         assert!(err.contains("rolled back"), "{err}");
         assert_eq!(fs::read(install.join("Shadowless.exe")).unwrap(), b"old-launcher");
-        assert_eq!(fs::read(install.join("runtime/shadowless-core-proto.exe")).unwrap(), b"old-core");
+        assert_eq!(fs::read(install.join("runtime/shadowless-core.exe")).unwrap(), b"old-core");
     }
 }

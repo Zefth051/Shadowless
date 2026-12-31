@@ -28,6 +28,8 @@ pub mod capture;
 pub mod encode;
 #[cfg(windows)]
 pub mod mux;
+#[cfg(windows)]
+pub mod session;
 
 /// Enables `PER_MONITOR_AWARE_V2` DPI awareness for the current process so monitor
 /// enumeration and DXGI coordinates reflect native physical pixels.

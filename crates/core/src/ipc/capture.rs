@@ -278,6 +278,11 @@ impl Core {
             self.output_override_private = output_override_private;
             self.refresh_clips_dir();
         }
+        if keys.contains("replay_secs") {
+            if let Some(secs) = self.settings.replay_secs {
+                let _ = self.supervisor.set_replay_secs(secs);
+            }
+        }
         if keys.contains("replay_secs") || keys.contains("size_limit_mb") {
             let config = self.overlay_config();
             self.broadcast(Feed::Overlay, &config);

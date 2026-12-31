@@ -7,11 +7,11 @@
     "LICENSE",
     "licenses/third-party/ffmpeg/rust/CRATE_NOTICES.txt"
   ],
-  "runtime/shadowless-core-proto.exe": [
+  "runtime/shadowless-core.exe": [
     "LICENSE",
     "licenses/third-party/ffmpeg/rust/CRATE_NOTICES.txt"
   ],
-  "runtime/overlay-win.exe": [
+  "runtime/shadowless-overlay.exe": [
     "LICENSE",
     "licenses/third-party/ffmpeg/rust/CRATE_NOTICES.txt"
   ],
@@ -24,10 +24,6 @@
     "licenses/third-party/mpv/notices/mpv/Copyright",
     "licenses/third-party/mpv/notices/mpv/LICENSE.GPL",
     "licenses/third-party/mpv/notices/mpv/LICENSE.LGPL"
-  ],
-  "runtime/obs.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
   ],
   "runtime/ffmpeg.exe": [
     "LICENSE.FFmpeg.txt",
@@ -83,186 +79,6 @@
     "licenses/third-party/ffmpeg/README.md",
     "licenses/third-party/ffmpeg/BUILD_PROVENANCE-0.4.0.json"
   ],
-  "engine/Shadowless.EngineHost.exe": [
-    "LICENSE"
-  ],
-  "engine/Shadowless.EngineHost.dll": [
-    "LICENSE"
-  ],
-  "engine/Shadowless.EngineHost.deps.json": [
-    "LICENSE"
-  ],
-  "engine/Shadowless.EngineHost.runtimeconfig.json": [
-    "LICENSE"
-  ],
-  "engine/Shadowless.Engine.dll": [
-    "LICENSE"
-  ],
-  "engine/ShadowlessObsBridge.dll": [
-    "LICENSE"
-  ],
-  "engine/NAudio.Core.dll": [
-    "licenses/third-party/windows/NAudio-c89fee9-license.txt"
-  ],
-  "engine/NAudio.Wasapi.dll": [
-    "licenses/third-party/windows/NAudio-c89fee9-license.txt"
-  ],
-  "engine/coreclr.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/hostfxr.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/hostpolicy.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/clrjit.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/System.Private.CoreLib.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/obs.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/libobs-d3d11.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/libobs-winrt.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/w32-pthreads.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/w32-pthreads/COPYING",
-    "licenses/third-party/obs/w32-pthreads/COPYING.LIB"
-  ],
-  "engine/avcodec-62.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/source-notices/FFmpeg/COPYING.GPLv3"
-  ],
-  "engine/avdevice-62.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/source-notices/FFmpeg/COPYING.GPLv3"
-  ],
-  "engine/avfilter-11.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/source-notices/FFmpeg/COPYING.GPLv3"
-  ],
-  "engine/avformat-62.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/source-notices/FFmpeg/COPYING.GPLv3"
-  ],
-  "engine/avutil-60.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/source-notices/FFmpeg/COPYING.GPLv3"
-  ],
-  "engine/libcurl.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/upstream-obs-deps/curl/COPYING"
-  ],
-  "engine/librist.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/upstream-obs-deps/librist/COPYING",
-    "licenses/third-party/obs/source-notices/librist/contrib/mbedtls/LICENSE",
-    "licenses/third-party/obs/source-notices/librist/contrib/contrib_cJSON/cjson/cJSON.h"
-  ],
-  "engine/libx264-164.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/upstream-obs-deps/x264/COPYING"
-  ],
-  "engine/srt.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/upstream-obs-deps/srt/LICENSE"
-  ],
-  "engine/swresample-6.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/source-notices/FFmpeg/COPYING.GPLv3"
-  ],
-  "engine/swscale-9.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/source-notices/FFmpeg/COPYING.GPLv3"
-  ],
-  "engine/zlib.dll": [
-    "licenses/third-party/obs/README.md",
-    "licenses/third-party/obs/upstream-obs-deps/zlib/README"
-  ],
-  "engine/obs-plugins/64bit/image-source.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-plugins/64bit/obs-filters.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-plugins/64bit/obs-ffmpeg.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-plugins/64bit/obs-nvenc.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-plugins/64bit/obs-qsv11.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-plugins/64bit/obs-x264.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-plugins/64bit/win-capture.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-plugins/64bit/win-wasapi.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-plugins/64bit/shadowless-process-audio.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/libobs/default.effect": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/obs-plugins/win-capture/graphics-hook32.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/obs-plugins/win-capture/graphics-hook64.dll": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/obs-plugins/win-capture/inject-helper32.exe": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/obs-plugins/win-capture/inject-helper64.exe": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/obs-plugins/win-capture/get-graphics-offsets32.exe": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/obs-plugins/win-capture/get-graphics-offsets64.exe": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
   "LICENSE": [
     "LICENSE"
   ],
@@ -296,15 +112,6 @@
   "licenses/third-party/mpv/notices/mpv/LICENSE.LGPL": [
     "licenses/third-party/mpv/notices/mpv/LICENSE.LGPL"
   ],
-  "licenses/third-party/obs/README.md": [
-    "licenses/third-party/obs/README.md"
-  ],
-  "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT": [
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT"
-  ],
-  "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT": [
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
   "THIRD_PARTY_NOTICES.md": [
     "THIRD_PARTY_NOTICES.md"
   ],
@@ -320,131 +127,6 @@
     "licenses/third-party/ffmpeg/README.md",
     "licenses/third-party/ffmpeg/BUILD_PROVENANCE-0.4.0.json"
   ],
-  "engine/System.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/System.*.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/Microsoft.*.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/mscorlib.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/msquic.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/WindowsBase.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/mscorrc.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/mscordaccore*.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/mscordbi.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/netstandard.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/clretwrc.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/clrgc.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/clrgcexp.dll": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/createdump.exe": [
-    "licenses/third-party/windows/README.md",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-LICENSE.TXT",
-    "licenses/third-party/windows/dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
-  ],
-  "engine/DiaSymReader.Native.amd64.dll": [
-    "THIRD_PARTY_NOTICES.md"
-  ],
-  "engine/obs-amf-test.exe": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-ffmpeg-mux.exe": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-nvenc-test.exe": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/obs-qsv-test.exe": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/**.effect": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/**.shader": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/**.ini": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/**.json": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/**.txt": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/**.png": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/**.dds": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/**.svg": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
-  "engine/data/obs-plugins/obs-filters/LUTs/*.cube": [
-    "LICENSE",
-    "licenses/third-party/obs/README.md"
-  ],
   "licenses/README.md": [
     "licenses/README.md"
   ],
@@ -454,17 +136,11 @@
   "licenses/third-party/mpv/notices/libiconv/libcharset/COPYING.LIB": [
     "licenses/third-party/mpv/notices/libiconv/libcharset/COPYING.LIB"
   ],
-  "licenses/third-party/obs/w32-pthreads/COPYING.LIB": [
-    "licenses/third-party/obs/w32-pthreads/COPYING.LIB"
-  ],
   "licenses/third-party/ffmpeg/**": [
     "licenses/third-party/ffmpeg/README.md"
   ],
   "licenses/third-party/mpv/**": [
     "licenses/third-party/mpv/README.md"
-  ],
-  "licenses/third-party/obs/**": [
-    "licenses/third-party/obs/README.md"
   ],
   "licenses/third-party/windows/**": [
     "licenses/third-party/windows/README.md"

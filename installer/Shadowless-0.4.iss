@@ -45,6 +45,8 @@ CloseApplications=yes
 RestartApplications=no
 
 [InstallDelete]
+; Remove the obsolete OBS/.NET engine directory when upgrading from an older 0.1.0/0.4.0 build.
+Type: filesandordirs; Name: "{app}\engine"
 ; The 0.3 package put its application executable and dependencies under runtime.
 Type: filesandordirs; Name: "{app}\runtime"; Check: ShouldCleanLegacyArtifacts
 Type: files; Name: "{app}\ExportDiagnostics.cmd"; Check: ShouldCleanLegacyArtifacts
@@ -331,7 +333,8 @@ begin
 
   LegacyExe := ExpandConstant('{app}\{#AppExe}');
   { The 0.4 launcher uses a different command. Restart Manager handles 0.4 reruns. }
-  LegacyLayout := not FileExists(ExpandConstant('{app}\shadowless-core-proto.exe'));
+  LegacyLayout := not FileExists(ExpandConstant('{app}\runtime\shadowless-core.exe')) and
+    not FileExists(ExpandConstant('{app}\shadowless-core-proto.exe'));
   if FileExists(LegacyExe) and LegacyLayout then
     if not Exec(LegacyExe, '--shutdown-existing', ExpandConstant('{app}'),
       SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) or not LegacyStopped(LegacyExe) then

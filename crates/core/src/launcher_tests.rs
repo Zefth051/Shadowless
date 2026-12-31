@@ -30,38 +30,31 @@ fn launch_decisions_prioritize_core_then_legacy_then_cold_start() {
 }
 
 #[test]
-fn windows_bundle_requires_engine_host_and_resolves_paths_beside_launcher() {
+fn windows_bundle_resolves_clean_paths_beside_launcher() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("Shadowless Portable");
     let launcher = root.join("Shadowless.exe");
-    let engine = root.join("engine").join("Shadowless.EngineHost.exe");
-    fs::create_dir_all(&engine).unwrap();
     let error = WindowsBundle::beside(&launcher).unwrap_err();
-    assert!(error.to_string().contains(&engine.display().to_string()));
     assert_eq!(error.kind(), ErrorKind::NotFound);
-    fs::remove_dir(&engine).unwrap();
-    fs::write(&engine, b"fixture").unwrap();
     let runtime = root.join("runtime");
     fs::create_dir_all(&runtime).unwrap();
-    for file in ["shadowless-core-proto.exe", "shadowless-app.exe", "overlay-win.exe"] {
+    for file in ["shadowless-core.exe", "shadowless-app.exe", "shadowless-overlay.exe"] {
         fs::write(runtime.join(file), b"fixture").unwrap();
     }
     let bundle = WindowsBundle::beside(&launcher).unwrap();
-    assert_eq!(bundle.core, runtime.join("shadowless-core-proto.exe"));
+    assert_eq!(bundle.core, runtime.join("shadowless-core.exe"));
     assert_eq!(bundle.app, runtime.join("shadowless-app.exe"));
-    assert_eq!(bundle.overlay, runtime.join("overlay-win.exe"));
-    assert_eq!(bundle.engine, engine);
+    assert_eq!(bundle.overlay, runtime.join("shadowless-overlay.exe"));
 }
 
 #[test]
-fn windows_child_arguments_use_the_control_pipe_engine_host_and_overlay_feed() {
+fn windows_child_arguments_use_the_control_pipe_and_overlay_feed() {
     use std::ffi::OsString;
     let socket = Path::new(r"\\.\pipe\shadowless-S-1-5-21-123-456-789-1001");
     let overlay = Path::new(r"\\.\pipe\shadowless-S-1-5-21-123-456-789-1001-overlay");
-    let engine = Path::new(r"C:\Shadowless Portable\engine\Shadowless.EngineHost.exe");
     assert_eq!(
-        windows_core_args(socket, engine),
-        ["serve".into(), socket.as_os_str().to_owned(), "--engine-host".into(), engine.as_os_str().to_owned()],
+        windows_core_args(socket),
+        ["serve".into(), socket.as_os_str().to_owned()],
     );
     assert_eq!(
         windows_app_args(socket),
