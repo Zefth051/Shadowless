@@ -7,7 +7,7 @@ use contracts::{
 use std::{
     cell::{Cell, RefCell},
     fs::{File, Metadata},
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    os::{fd::AsRawFd, unix::{fs::MetadataExt, process::CommandExt}},
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -81,6 +81,7 @@ impl ProbedRecorder {
 
     fn command(&self, original: &Command) -> Command {
         let mut command = Command::new(&self.executable);
+        command.arg0("shadowless-gsr");
         command.args(original.get_args());
         for (key, value) in original.get_envs() {
             if let Some(value) = value {

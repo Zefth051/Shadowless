@@ -1,0 +1,33 @@
+From 282dc08f96234b4cfae952c94ef5549f8e9966d4 Mon Sep 17 00:00:00 2001
+From: Shadowless <engine@shadowless.invalid>
+Date: Thu, 31 Dec 2026 14:02:51 -0500
+Subject: [PATCH] Set clean process name shadowless-gsr via PR_SET_NAME
+
+---
+ src/cli/main.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/cli/main.c b/src/cli/main.c
+index 491bf08..082ec09 100644
+--- a/src/cli/main.c
++++ b/src/cli/main.c
+@@ -26,6 +26,7 @@
+ #include <stdatomic.h>
+ #include <unistd.h>
+ #include <malloc.h>
++#include <sys/prctl.h>
+ 
+ static atomic_int running = 1;
+ static gsr_recorder *recorder = NULL;
+@@ -700,6 +701,8 @@ static int run(args_parser *arg_parser) {
+ 
+ #include "../../include/shadowless_parent.h"
+ int main(int argc, char **argv) {
++    if(argc > 0 && argv[0] && (strcmp(argv[0], "shadowless-gsr") == 0 || strncmp(argv[0], "/proc/", 6) == 0))
++        prctl(PR_SET_NAME, "shadowless-gsr", 0, 0, 0);
+     /* Only a managed launch (Core sets the variable to its own pid) binds the recorder to its parent. Probes and
+        standalone invocations behave like stock gpu-screen-recorder. */
+     const char *launcher_pid = getenv("SHADOWLESS_GSR_PARENT_PID");
+-- 
+2.98.0
+
