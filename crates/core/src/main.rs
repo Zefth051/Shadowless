@@ -5,7 +5,7 @@ use shadowless_core_proto::request;
 #[cfg(not(unix))]
 use shadowless_core_proto::{serve, MockBackend};
 #[cfg(windows)]
-use shadowless_core_proto::{serve_with_engine_host, EngineHostConfig};
+use shadowless_core_proto::serve_native;
 use std::env;
 #[cfg(windows)]
 use std::ffi::OsString;
@@ -26,11 +26,13 @@ const USAGE: &str = "usage: core <serve|req> <socket> [cmd]\n\
     The socket must be in a private (0700) directory. The overlay connects to <socket>.overlay.";
 #[cfg(windows)]
 const USAGE: &str = r"usage: core <serve|req> <pipe> [cmd]
-    core serve <pipe> --engine-host <exe> [--pipe <engine pipe name>]
+    core serve <pipe> [--clips-dir <dir>] [--mock]
     Shadowless.exe selects the production endpoint \\.\pipe\shadowless-<user SID>.
     The overlay uses the -overlay suffix.";
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    shadowless_engine_win::enable_per_monitor_dpi_awareness();
     // `shadowless-core launch [0.3 options]`: the release launcher behind AppRun.
     #[cfg(unix)]
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("launch")) {
@@ -81,39 +83,30 @@ fn serve_windows(
     backend: Box<MockBackend>,
     args: impl Iterator<Item = OsString>,
 ) -> io::Result<u64> {
-    let args: Vec<_> = args.collect();
-    if args.iter().any(|arg| arg == "--backend") {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "--backend is unsupported on Windows",
-        ));
-    }
-    let mut args = args.into_iter();
-    let Some(flag) = args.next() else {
-        if shadowless_core_proto::paths::Profile::current() == shadowless_core_proto::paths::Profile::Production {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Production Core requires --engine-host <exe>"));
+    let mut args = args.peekable();
+    let mut clips_dir = None;
+    let mut use_mock = false;
+    while let Some(arg) = args.next() {
+        if arg == "--clips-dir" {
+            clips_dir = Some(std::path::PathBuf::from(
+                args.next()
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))?,
+            ));
+        } else if arg == "--mock" {
+            use_mock = true;
+        } else if arg == "--backend" {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "--backend is unsupported on Windows",
+            ));
+        } else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
         }
+    }
+    if use_mock {
         return serve(socket, backend);
-    };
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
-    if flag != "--engine-host" {
-        return Err(invalid());
     }
-    let mut config = EngineHostConfig::new(args.next().ok_or_else(invalid)?);
-    if let Some(flag) = args.next() {
-        if flag != "--pipe" {
-            return Err(invalid());
-        }
-        config.pipe_name = Some(
-            args.next()
-                .and_then(|value| value.into_string().ok())
-                .ok_or_else(invalid)?,
-        );
-    }
-    if args.next().is_some() {
-        return Err(invalid());
-    }
-    serve_with_engine_host(socket, backend, config)
+    serve_native(socket, clips_dir)
 }
 
 #[cfg(all(windows, test))]

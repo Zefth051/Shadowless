@@ -245,7 +245,7 @@ fn start(socket: &Path, control: &[u16], sid: &str) -> io::Result<()> {
     let core_log = logs.join("core.log");
     let mut core = detached(
         Command::new(&bundle.core)
-            .args(windows_core_args(socket, &bundle.engine))
+            .args(windows_core_args(socket))
             .env("SHADOWLESS_GLOBAL_SHORTCUTS", "1"),
         &core_log,
     )?;

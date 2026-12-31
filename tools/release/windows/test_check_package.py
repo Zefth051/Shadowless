@@ -139,7 +139,6 @@ class PackageTests(unittest.TestCase):
             self.assertIn(error, result.stderr)
 
     def test_accepts_complete_tree_and_zip(self):
-        self.put("engine/msquic.dll")
         self.checksums()
         self.check()
         self.zip_package()
@@ -160,21 +159,16 @@ class PackageTests(unittest.TestCase):
                 self.zip_package(prefix)
                 self.check("outside the ZIP payload", package=self.archive)
 
-    def test_requires_launcher_obs_copy_and_playback_dll_at_payload_root(self):
-        for name in ("Shadowless.exe", "runtime/obs.dll", "runtime/libmpv-2.dll"):
+    def test_requires_launcher_and_playback_dll_at_payload_root(self):
+        for name in ("Shadowless.exe", "runtime/libmpv-2.dll"):
             with self.subTest(name=name):
                 (self.package / name).unlink(missing_ok=True)
                 self.checksums()
                 self.check(f"missing required package entries: {name.casefold()}")
                 self.put(name)
 
-    def test_rejects_obs_copy_different_from_engine_runtime(self):
-        self.put("runtime/obs.dll", pe_fixture(version=(14, 44)))
-        self.checksums()
-        self.check("runtime/obs.dll differs from engine/obs.dll")
-
     def test_rejects_missing_required_file_even_with_updated_checksums(self):
-        (self.package / "runtime/shadowless-core-proto.exe").unlink()
+        (self.package / "runtime/shadowless-core.exe").unlink()
         self.checksums()
         self.check("missing required")
 
@@ -208,7 +202,7 @@ class PackageTests(unittest.TestCase):
         for filename in ("vcruntime140_1.dll", "MSVCP140.dll", "concrt140.dll",
                          "vccorlib140.dll", "vc_redist.x64.exe"):
             with self.subTest(filename=filename):
-                name = f"engine/data/libobs/{filename}"
+                name = f"runtime/{filename}"
                 self.put(name)
                 self.checksums()
                 self.check(f"forbidden bundled VC++ runtime: {name}")
@@ -217,13 +211,12 @@ class PackageTests(unittest.TestCase):
                 (self.package / name).unlink()
 
     def test_requires_linker_minimum_only_for_vc_runtime_importers(self):
-        self.put("engine/msquic.dll", pe_fixture((14, 99), b"ucrtbase.dll"))
-        self.put("runtime/shadowless-core-proto.exe", pe_fixture((14, 51), b"VCRUNTIME140.dll"))
+        self.put("runtime/shadowless-core.exe", pe_fixture((14, 51), b"VCRUNTIME140.dll"))
         self.checksums()
         self.check()
-        self.put("runtime/overlay-win.exe", pe_fixture((14, 52), b"Msvcp140.dll", delay=True))
+        self.put("runtime/shadowless-overlay.exe", pe_fixture((14, 52), b"Msvcp140.dll", delay=True))
         self.checksums()
-        self.check("VC++ linker version 14.52 exceeds the declared minimum: runtime/overlay-win.exe")
+        self.check("VC++ linker version 14.52 exceeds the declared minimum: runtime/shadowless-overlay.exe")
 
     def test_rejects_launcher_runtime_import(self):
         self.put("Shadowless.exe", pe_fixture((14, 44), b"VCRUNTIME140.dll", delay=True))
@@ -234,15 +227,15 @@ class PackageTests(unittest.TestCase):
         checker = self.package.parent / CHECKER.name
         checker.write_bytes(CHECKER.read_bytes())
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-        manifest["allowed"].append("engine/new-dependency.dll")
+        manifest["allowed"].append("runtime/new-dependency.dll")
         checker.with_name(MANIFEST.name).write_text(json.dumps(manifest), encoding="utf-8")
         checker.with_name(NOTICE_MAP.name).write_bytes(NOTICE_MAP.read_bytes())
-        self.put("engine/new-dependency.dll")
+        self.put("runtime/new-dependency.dll")
         self.checksums()
-        self.check("no notice mapping for manifest pattern: engine/new-dependency.dll", checker=checker)
+        self.check("no notice mapping for manifest pattern: runtime/new-dependency.dll", checker=checker)
 
     def test_rejects_missing_mapped_notice_with_updated_checksums(self):
-        notice = "licenses/third-party/windows/NAudio-c89fee9-license.txt"
+        notice = "licenses/third-party/ffmpeg/rust/CRATE_NOTICES.txt"
         (self.package / notice).unlink()
         self.checksums()
         self.check(f"missing mapped notice: {notice}")
@@ -260,10 +253,10 @@ class PackageTests(unittest.TestCase):
         self.check(f"missing required package entries: {provenance.casefold()}")
 
     def test_accepts_known_copying_lib_text_but_rejects_import_library(self):
-        self.put("licenses/third-party/obs/w32-pthreads/COPYING.LIB", b"License text\n")
+        self.put("licenses/third-party/mpv/notices/libiconv/COPYING.LIB", b"License text\n")
         self.checksums()
         self.check()
-        self.put("licenses/third-party/obs/w32-pthreads/import.lib")
+        self.put("licenses/third-party/mpv/notices/libiconv/import.lib")
         self.checksums()
         self.check("forbidden")
 
@@ -273,7 +266,7 @@ class PackageTests(unittest.TestCase):
             "clip.mp4", "clip.MKV", "server.key", "id_ed25519",
         ):
             with self.subTest(name=name):
-                name = f"engine/data/libobs/{name}"
+                name = f"licenses/third-party/mpv/{name}"
                 self.put(name)
                 self.checksums()
                 self.check("forbidden")

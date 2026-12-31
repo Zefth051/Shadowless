@@ -108,7 +108,6 @@ pub(crate) struct WindowsBundle {
     pub core: PathBuf,
     pub app: PathBuf,
     pub overlay: PathBuf,
-    pub engine: PathBuf,
 }
 
 #[cfg(any(windows, test))]
@@ -122,13 +121,11 @@ impl WindowsBundle {
             if in_runtime.is_file() { in_runtime } else { root.join(name) }
         };
         let bundle = Self {
-            core: resolve("shadowless-core-proto.exe"),
+            core: resolve("shadowless-core.exe"),
             app: resolve("shadowless-app.exe"),
-            overlay: resolve("overlay-win.exe"),
-            engine: root.join("engine").join("Shadowless.EngineHost.exe"),
+            overlay: resolve("shadowless-overlay.exe"),
         };
         for (name, path) in [
-            ("EngineHost", &bundle.engine),
             ("Core", &bundle.core),
             ("app", &bundle.app),
             ("overlay", &bundle.overlay),
@@ -145,8 +142,8 @@ impl WindowsBundle {
 }
 
 #[cfg(any(windows, test))]
-pub(crate) fn windows_core_args(socket: &Path, engine: &Path) -> [std::ffi::OsString; 4] {
-    ["serve".into(), socket.into(), "--engine-host".into(), engine.into()]
+pub(crate) fn windows_core_args(socket: &Path) -> [std::ffi::OsString; 2] {
+    ["serve".into(), socket.into()]
 }
 
 #[cfg(any(windows, test))]

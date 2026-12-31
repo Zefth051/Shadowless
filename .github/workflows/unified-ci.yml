@@ -38,9 +38,6 @@ jobs:
       overlay: ${{ steps.d.outputs.overlay }}
       app: ${{ steps.d.outputs.app }}
       kit: ${{ steps.d.outputs.kit }}
-      obs: ${{ steps.d.outputs.obs }}
-      engine: ${{ steps.d.outputs.engine }}
-      host: ${{ steps.d.outputs.host }}
       linuxpy: ${{ steps.d.outputs.linuxpy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -62,9 +59,6 @@ jobs:
           echo "overlay=$(hit "^apps/overlay-win/|$ci")" >> "$GITHUB_OUTPUT"
           echo "app=$(hit "^(apps/shadowless-app|crates/(client|core|contracts))/|$ci")" >> "$GITHUB_OUTPUT"
           echo "kit=$(hit "^tools/windows-kit/|$ci")"  >> "$GITHUB_OUTPUT"
-          echo "obs=$(hit "^tools/(AcquireObsRuntime|AddVcRuntime)\.ps1|^tools/check_runtime_dependencies\.py|$ci")" >> "$GITHUB_OUTPUT"
-          echo "engine=$(hit "^(src|native|tools/EngineHostQa|crates/core)/|^Shadowless\.sln|$ci")" >> "$GITHUB_OUTPUT"
-          if ls src/Shadowless.EngineHost/*.csproj >/dev/null 2>&1; then echo "host=true" >> "$GITHUB_OUTPUT"; else echo "host=false" >> "$GITHUB_OUTPUT"; echo "::notice::C# engine host not extracted yet (WINHOST_EXTRACTION.md): engine-host job skipped, not passed"; fi
           echo "linuxpy=$(hit "^tools/(perms-fixtures|portal-lab)/|^linux/|$ci")" >> "$GITHUB_OUTPUT"
 
   safety:
@@ -154,7 +148,7 @@ jobs:
   windows:
     name: Windows - ${{ matrix.os }}
     needs: changes
-    if: (!inputs.package_only) && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.overlay == 'true' || needs.changes.outputs.app == 'true' || needs.changes.outputs.kit == 'true' || needs.changes.outputs.obs == 'true')
+    if: (!inputs.package_only) && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.overlay == 'true' || needs.changes.outputs.app == 'true' || needs.changes.outputs.kit == 'true')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -234,9 +228,6 @@ jobs:
       - name: "[compile + link] prototypes/ui-slint (Slint + libmpv). Not run: hosted runners have no OpenGL 3.3 GPU"
         if: needs.changes.outputs.ui == 'true' && matrix.os == 'windows-2022'
         run: cargo build --release --manifest-path prototypes/ui-slint/Cargo.toml
-      - name: "[ran: load probe] libobs 32.2.2 - dependencies, LoadLibrary, version string (+ experimental startup). Not a capture test"
-        if: needs.changes.outputs.obs == 'true' && matrix.os == 'windows-2022'
-        run: ./tools/ci/Test-ObsLoad.ps1
       - name: "[ran: partial] windows-kit runner in -Ci mode (env capture, overlay build + selftest)"
         if: needs.changes.outputs.kit == 'true' && matrix.os == 'windows-2022'
         run: ./tools/windows-kit/run-kit.ps1 -Ci -SkipUi -Out artifacts/windows-kit
@@ -246,48 +237,8 @@ jobs:
           ### Windows ${{ matrix.os }}
           - ran: unit tests (host), overlay-win --selftest (window-API readback)
           - compile/link only: overlay-win release, ui-slint (windows-2022)
-          - load probe only: libobs (no capture, no encoder)
           - not possible on this runner: GL playback, GPU/NVENC/AMF/QSV, game capture, per-app audio, fullscreen overlay, hotkeys. See docs/migration/CI.md
           "@ | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-
-  engine-host:
-    name: Windows - C# engine host (starts when src/Shadowless.EngineHost exists)
-    needs: changes
-    if: (!inputs.package_only) && (needs.changes.outputs.engine == 'true' && needs.changes.outputs.host == 'true')
-    runs-on: windows-2022
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { persist-credentials: false }
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
-        with: { dotnet-version: 10.0.x }
-      - name: "[compile] WPF-free engine library (linked OBS sources)"
-        shell: pwsh
-        run: dotnet build src/Shadowless.Engine -c Release
-      - name: "[compile] engine host"
-        shell: pwsh
-        run: dotnet build src/Shadowless.EngineHost -c Release
-      - name: "[ran] replay protocol QA against the fake engine (start/save/stop/status, one pending save, request IDs; real OBS replay NOT RUN)"
-        shell: pwsh
-        run: |
-          dotnet src/Shadowless.EngineHost/bin/Release/net10.0-windows/Shadowless.EngineHost.dll --qa-protocol
-          if ($LASTEXITCODE) { throw "replay protocol QA failed" }
-      - name: Stage the pinned OBS runtime for the real-libobs lifecycle QA (stays in the runner)
-        shell: pwsh
-        run: ./tools/ci/Stage-ObsRuntime.ps1
-      - name: "[ran] Rust Core <-> C# host IPC against a fake child (tests live with the host; see WINHOST_EXTRACTION.md step 3-4)"
-        shell: pwsh
-        run: |
-          if (Test-Path tools/EngineHostQa) { dotnet run --project tools/EngineHostQa -c Release -- --obs-runtime $env:SHADOWLESS_OBS_RUNTIME; if ($LASTEXITCODE) { throw "engine host QA failed" } }
-          else { throw "tools/EngineHostQa is required once the host exists" }
-      - name: "[ran] REAL Rust Core supervisor <-> REAL C# host (spawn, hello, kill/restart, no orphans, single instance). Skips itself if the test file does not exist yet"
-        shell: pwsh
-        run: |
-          if (-not (Test-Path crates/core/tests/host_real.rs)) { Write-Host "::notice::crates/core/tests/host_real.rs not present: NOT RUN"; exit 0 }
-          $env:SHADOWLESS_ENGINE_HOST_DLL = (Resolve-Path src/Shadowless.EngineHost/bin/Release/net10.0-windows/Shadowless.EngineHost.dll).Path
-          $env:SHADOWLESS_SETTINGS = Join-Path $env:RUNNER_TEMP "shadowless-host-real-$PID.settings"
-          cargo test -p shadowless-core-proto --test host_real -- --nocapture
-          if ($LASTEXITCODE) { throw "real host e2e failed" }
 
   package-dev:
     name: Dev package (first-party binaries only)
@@ -337,9 +288,6 @@ jobs:
       - name: "[ran: checkout] Fetch the CI snapshot"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - name: "[ran: toolchain setup] Install .NET 10"
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
-        with: { dotnet-version: 10.0.x }
       - name: "[ran: compiler setup] Install pinned Inno Setup 7.1"
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
@@ -539,9 +487,6 @@ jobs:
           path: ${{ runner.temp }}/shadowless-diagnostics-listing.txt
           if-no-files-found: error
           retention-days: 3
-      - name: "[ran: OBS load probe] Check dependencies, DLL loading and version"
-        if: inputs.windows_smoke
-        run: ./tools/ci/Test-ObsLoad.ps1
       - name: "[ran: private artifact upload] Retain Windows packages for three days"
         if: github.event.repository.private == true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

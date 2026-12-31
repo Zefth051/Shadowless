@@ -1,14 +1,13 @@
 use super::core::{attach_io, request_io, Core, Feed, Inbox, Message};
 use super::overlay_socket_path;
 use crate::win_security::{current_user_sid, owned, verify_private, wide, PrivateAcl};
-use crate::EngineHostConfig;
 use contracts::{AudioPlan, CaptureBackend};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
@@ -46,24 +45,10 @@ pub fn serve_with_audio(
     serve_inner(socket, backend, audio, None, None)
 }
 
-/// Serve Core IPC using the configured EngineHost as the capture backend.
-/// The legacy backend parameter keeps the current CLI call site compatible.
-pub fn serve_with_engine_host(
-    socket: &Path,
-    _backend: Box<dyn CaptureBackend>,
-    config: EngineHostConfig,
-) -> io::Result<u64> {
-    // Save outcomes and teardown errors are independently delivered. The
-    // generic supervisor stops accepting capture callbacks during teardown
-    // and interprets any Failed callback as a failing graph.
-    let (outcomes, events) = mpsc::channel();
-    let (backend, clips) = crate::engine_host::replay_backend(
-        config,
-        Arc::new(move |event| {
-            let _ = outcomes.send(event);
-        }),
-    )?;
-    serve_inner(socket, backend, AudioPlan::Mixed, Some(events), Some(clips))
+/// Serve Core IPC using the native Rust Windows capture engine (`shadowless-engine-win`).
+pub fn serve_native(socket: &Path, clips_dir: Option<PathBuf>) -> io::Result<u64> {
+    let backend = crate::native_win::WindowsNativeBackend::new(clips_dir.clone());
+    serve_inner(socket, Box::new(backend), AudioPlan::Mixed, None, clips_dir)
 }
 
 fn game_catalog_path() -> Option<PathBuf> {
@@ -77,7 +62,7 @@ fn serve_inner(
     socket: &Path,
     backend: Box<dyn CaptureBackend>,
     audio: AudioPlan,
-    outcomes: Option<mpsc::Receiver<contracts::Event>>,
+    outcomes: Option<std::sync::mpsc::Receiver<contracts::Event>>,
     clips: Option<PathBuf>,
 ) -> io::Result<u64> {
     let settings_override = std::env::var_os("SHADOWLESS_SETTINGS").map(PathBuf::from);

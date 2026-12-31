@@ -439,6 +439,10 @@ pub trait CaptureBackend: Send + 'static {
     }
     /// Saves a replay clip. Report completion through `Event::ClipSaved`.
     fn save_clip(&mut self) -> Result<(), BackendError>;
+    /// Updates the live replay buffer window in seconds (pruning immediately if active).
+    fn set_replay_secs(&mut self, _secs: u32) -> Result<(), BackendError> {
+        Ok(())
+    }
     /// Start or stop the regular recording inside `CaptureMode::RecordingWithReplay`.
     /// The outcome is reported with `Event::RecordingChanged`.
     fn set_recording(&mut self, _on: bool) -> Result<(), BackendError> {
@@ -513,6 +517,10 @@ impl<B: CaptureBackend + ?Sized> CaptureBackend for Box<B> {
 
     fn save_clip(&mut self) -> Result<(), BackendError> {
         (**self).save_clip()
+    }
+
+    fn set_replay_secs(&mut self, secs: u32) -> Result<(), BackendError> {
+        (**self).set_replay_secs(secs)
     }
 
     fn recording_position(&mut self) -> Result<Option<RecordingPosition>, BackendError> {

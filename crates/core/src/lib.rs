@@ -7,8 +7,8 @@ mod audio_watch;
 mod autostart;
 #[cfg(target_os = "linux")]
 pub use autostart::reconcile_disabled as reconcile_autostart_disabled;
-#[cfg(any(windows, test))]
-mod engine_host;
+#[cfg(windows)]
+mod native_win;
 mod engine_log;
 pub mod game_detection;
 pub mod game_folders;
@@ -78,11 +78,11 @@ pub use contracts::{
     AudioPlan, BackendError, Capabilities, CaptureBackend, EngineHostState, Event, State,
 };
 #[cfg(windows)]
-pub use engine_host::{EngineHostConfig, EngineHostSupervisor};
-#[cfg(windows)]
 pub use game_windows::foreground_game;
 #[cfg(windows)]
-pub use ipc::serve_with_engine_host;
+pub use ipc::serve_native;
+#[cfg(windows)]
+pub use native_win::WindowsNativeBackend;
 pub use ipc::{overlay_socket_path, request, serve, serve_with_audio};
 #[cfg(unix)]
 pub use ipc::{serve_full, serve_with_library};

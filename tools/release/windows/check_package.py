@@ -310,9 +310,6 @@ def validate(path):
     for name, digest in hashes.items():
         if sums[name] != digest:
             raise ValueError(f"hash mismatch: {name}")
-    canonical_hashes = {name.casefold(): digest for name, digest in hashes.items()}
-    if canonical_hashes["runtime/obs.dll"] != canonical_hashes["engine/obs.dll"]:
-        raise ValueError("runtime/obs.dll differs from engine/obs.dll")
     minimum = vc_minimum()
     if vc_versions:
         highest = max(vc_versions.values())

@@ -80,6 +80,7 @@ enum Message {
     Start(CaptureMode, AudioPlan, Option<Box<CaptureConfig>>, bool, Reply),
     DialogRecovery(u64, bool, Reply),
     SaveClip(Reply),
+    SetReplaySecs(u32, Reply),
     CaptureState(Reply<CaptureState>),
     RecordingPosition(Reply<Option<RecordingPosition>>),
     Control(Control, Reply),
@@ -229,6 +230,11 @@ impl Supervisor {
         self.request(Message::SaveClip)
     }
 
+    /// Updates the active replay buffer length without restarting capture.
+    pub fn set_replay_secs(&self, secs: u32) -> Result<(), BackendError> {
+        self.request(|reply| Message::SetReplaySecs(secs, reply))
+    }
+
     /// Start or stop the regular recording of a `RecordingWithReplay` session.
     pub fn set_recording(&self, on: bool) -> Result<(), BackendError> {
         self.control(Control::Recording(on))
@@ -355,6 +361,17 @@ impl<B: CaptureBackend> Worker<B> {
                 }
                 Ok(Message::SaveClip(reply)) => {
                     let _ = reply.send(self.save_clip());
+                }
+                Ok(Message::SetReplaySecs(secs, reply)) => {
+                    if let Some(config) = self.session.as_mut().and_then(|s| s.config.as_mut()) {
+                        config.replay_secs = Some(secs);
+                    }
+                    let result = if self.state().is_capturing() {
+                        self.backend.set_replay_secs(secs)
+                    } else {
+                        Ok(())
+                    };
+                    let _ = reply.send(result);
                 }
                 Ok(Message::Control(control, reply)) => {
                     let _ = reply.send(self.control(control));

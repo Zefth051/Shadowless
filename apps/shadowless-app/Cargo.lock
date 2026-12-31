@@ -3672,6 +3672,7 @@ dependencies = [
  "serde_json",
  "shadowless-capture-contracts",
  "shadowless-diagnostics",
+ "shadowless-engine-win",
  "shadowless-game-identity",
  "shadowless-input",
  "shadowless-media",
@@ -3684,6 +3685,16 @@ dependencies = [
 [[package]]
 name = "shadowless-diagnostics"
 version = "0.0.1"
+
+[[package]]
+name = "shadowless-engine-win"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shadowless-game-identity",
+ "windows",
+]
 
 [[package]]
 name = "shadowless-game-identity"

@@ -29,16 +29,6 @@ def copy_file(src: pathlib.Path, dst: pathlib.Path) -> None:
     shutil.copy2(src, dst)
 
 
-def resolve_dotnet_bin() -> str:
-    env_bin = os.environ.get("DOTNET_BIN")
-    if env_bin:
-        return env_bin
-    found = shutil.which("dotnet")
-    if found:
-        return found
-    return str(pathlib.Path.home() / ".dotnet" / "dotnet")
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -95,12 +85,12 @@ def main() -> None:
             stage / "runtime/shadowless-app.exe",
         ),
         (
-            src / "target/x86_64-pc-windows-msvc/release/shadowless-core-proto.exe",
-            stage / "runtime/shadowless-core-proto.exe",
+            src / "target/x86_64-pc-windows-msvc/release/shadowless-core.exe",
+            stage / "runtime/shadowless-core.exe",
         ),
         (
-            src / "apps/overlay-win/target/x86_64-pc-windows-msvc/release/overlay-win.exe",
-            stage / "runtime/overlay-win.exe",
+            src / "apps/overlay-win/target/x86_64-pc-windows-msvc/release/shadowless-overlay.exe",
+            stage / "runtime/shadowless-overlay.exe",
         ),
     ]
     for bin_src, bin_dst in rust_bins:
@@ -132,10 +122,9 @@ def main() -> None:
     shutil.copytree(licenses_src, licenses_dst, ignore=ignore_licenses)
 
     # 3. Generate BUILD.txt
-    rustc_ver = run_out(["rustc", "--version"])
+    rustc_ver = run_out(["rustc", "+stable", "--version"])
     clang_ver = run_out(["clang-cl", "--version"])
     lld_ver = run_out(["lld-link", "--version"])
-    dotnet_ver = run_out([resolve_dotnet_bin(), "--version"])
 
     build_txt = "\n".join(
         [
@@ -148,11 +137,7 @@ def main() -> None:
             f"rust={rustc_ver}",
             f"clang_cl={clang_ver}",
             f"lld_link={lld_ver}",
-            f"dotnet_sdk={dotnet_ver}",
-            "engine_host_runtime=Microsoft.NETCore.App 10.0.15 (self-contained win-x64)",
-            "obs=32.2.2",
-            "obs_archive_sha256=4d6e40e3ab155f56b30de517380566a206d74b63cdf5ad49aa596924768f97e1",
-            "obs_sdk_source_sha256=f15f001f1fa526405318835f44f9910046502f496ebc3a30d5296a5018b831aa",
+            "engine=native-rust (WGC/DXGI + D3D11 + Media Foundation + WASAPI)",
             "ffmpeg=n9.1-12-g79619c55e3 (shared; autobuild-2026-12-07-13-42)",
             "ffmpeg_commit=79619c55e3882426a7e511c5e41186c4ba3b2e12",
             "ffmpeg_archive=ffmpeg-n9.1-12-g79619c55e3-win64-lgpl-shared-9.1.zip",

@@ -1,0 +1,498 @@
+//! Compressed replay ring buffer with disk-backed segments (default) and RAM mode.
+//!
+//! Guarantees:
+//! - Temporary disk segments are created with `FILE_FLAG_DELETE_ON_CLOSE | FILE_ATTRIBUTE_HIDDEN |
+//!   FILE_ATTRIBUTE_TEMPORARY` on Windows so crashes leave zero orphan files.
+//! - Live `set_replay_secs(new_secs)` immediately prunes excess video GOPs (always keeping a
+//!   leading keyframe) and excess audio chunks.
+//! - `snapshot()` returns a keyframe-aligned slice strictly bounded to `replay_secs`.
+
+use crate::{ReplayStorage, SECOND};
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Target duration of each temporary disk segment file.
+pub const SEGMENT_SECONDS: i64 = 5;
+const TEMP_PREFIX: &str = "shadowless-replay-";
+
+#[derive(Clone)]
+pub struct VideoPacket {
+    pub pts: i64,
+    pub dts: i64,
+    pub key: bool,
+    pub data: Arc<[u8]>,
+}
+
+#[derive(Clone)]
+pub struct AudioPacket {
+    pub pts: i64,
+    pub data: Arc<[u8]>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VideoFormat {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_bps: u32,
+    pub hevc: bool,
+    /// Annex-B parameter sets (SPS+PPS for H.264, VPS+SPS+PPS for HEVC).
+    pub header: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct DiskPlace {
+    file: Arc<Mutex<File>>,
+    offset: u64,
+    len: usize,
+}
+
+impl DiskPlace {
+    fn read(&self) -> io::Result<Arc<[u8]>> {
+        let mut guard = self.file.lock().unwrap();
+        guard.seek(SeekFrom::Start(self.offset))?;
+        let mut buf = vec![0u8; self.len];
+        guard.read_exact(&mut buf)?;
+        Ok(buf.into())
+    }
+}
+
+#[derive(Clone)]
+enum FramePayload {
+    Memory(Arc<[u8]>),
+    Disk(DiskPlace),
+}
+
+#[derive(Clone)]
+pub struct BufferedFrame {
+    pub pts: i64,
+    pub dts: i64,
+    pub key: bool,
+    payload: FramePayload,
+}
+
+impl BufferedFrame {
+    pub fn load(&self) -> io::Result<VideoPacket> {
+        let data = match &self.payload {
+            FramePayload::Memory(d) => d.clone(),
+            FramePayload::Disk(p) => p.read()?,
+        };
+        Ok(VideoPacket {
+            pts: self.pts,
+            dts: self.dts,
+            key: self.key,
+            data,
+        })
+    }
+}
+
+struct DiskSegment {
+    file: Arc<Mutex<File>>,
+    start_pts: i64,
+    size: u64,
+}
+
+struct DiskWriter {
+    dir: PathBuf,
+    segments: Vec<DiskSegment>,
+    counter: u64,
+}
+
+impl DiskWriter {
+    fn new(dir: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        // Best-effort sweep of stale files from power loss.
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with(TEMP_PREFIX) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+            segments: Vec::new(),
+            counter: 0,
+        })
+    }
+
+    fn open_segment(&mut self, start_pts: i64) -> io::Result<()> {
+        let path = self.dir.join(format!(
+            "{TEMP_PREFIX}{}-{}.tmp",
+            std::process::id(),
+            self.counter
+        ));
+        self.counter += 1;
+
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create_new(true);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::{
+                FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE,
+            };
+            opts.share_mode(0)
+                .attributes(FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_TEMPORARY.0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0);
+        }
+
+        let file = opts.open(&path)?;
+
+        // On Unix, immediately unlink so crashes never leave orphan files.
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+
+        self.segments.push(DiskSegment {
+            file: Arc::new(Mutex::new(file)),
+            start_pts,
+            size: 0,
+        });
+        Ok(())
+    }
+
+    fn write(&mut self, pts: i64, data: &[u8]) -> io::Result<DiskPlace> {
+        let need_new = self
+            .segments
+            .last()
+            .is_none_or(|s| pts.saturating_sub(s.start_pts) >= SEGMENT_SECONDS * SECOND);
+        if need_new {
+            self.open_segment(pts)?;
+        }
+        let seg = self.segments.last_mut().unwrap();
+        let offset = seg.size;
+        {
+            let mut guard = seg.file.lock().unwrap();
+            guard.seek(SeekFrom::Start(offset))?;
+            guard.write_all(data)?;
+        }
+        seg.size += data.len() as u64;
+        Ok(DiskPlace {
+            file: seg.file.clone(),
+            offset,
+            len: data.len(),
+        })
+    }
+
+    fn drop_unused(&mut self) {
+        let last = self.segments.len().saturating_sub(1);
+        let mut idx = 0usize;
+        self.segments.retain(|seg| {
+            let keep = idx == last || Arc::strong_count(&seg.file) > 1;
+            idx += 1;
+            keep
+        });
+    }
+}
+
+pub struct Snapshot {
+    pub format: Arc<VideoFormat>,
+    pub video: Vec<BufferedFrame>,
+    /// One chronological packet list per audio track (0 = system, 1 = mic, ...).
+    pub audio_tracks: Vec<Vec<AudioPacket>>,
+}
+
+pub struct ReplayRing {
+    storage: ReplayStorage,
+    keep_ticks: i64,
+    format: Option<Arc<VideoFormat>>,
+    video: VecDeque<BufferedFrame>,
+    audio_tracks: Vec<VecDeque<AudioPacket>>,
+    disk: Option<DiskWriter>,
+}
+
+impl ReplayRing {
+    pub fn new(
+        storage: ReplayStorage,
+        replay_secs: u32,
+        num_audio_tracks: usize,
+        temp_dir: &Path,
+    ) -> io::Result<Self> {
+        let disk = match storage {
+            ReplayStorage::Disk => Some(DiskWriter::new(temp_dir)?),
+            ReplayStorage::Ram => None,
+        };
+        Ok(Self {
+            storage,
+            keep_ticks: replay_secs.max(1) as i64 * SECOND,
+            format: None,
+            video: VecDeque::new(),
+            audio_tracks: (0..num_audio_tracks).map(|_| VecDeque::new()).collect(),
+            disk,
+        })
+    }
+
+    pub fn replay_secs(&self) -> u32 {
+        (self.keep_ticks / SECOND).max(1) as u32
+    }
+
+    /// Changes the retained replay duration live and immediately prunes excess GOPs and audio.
+    pub fn set_replay_secs(&mut self, new_secs: u32) {
+        self.keep_ticks = new_secs.max(1) as i64 * SECOND;
+        self.prune_video();
+        self.prune_audio();
+        if let Some(d) = &mut self.disk {
+            d.drop_unused();
+        }
+    }
+
+    pub fn set_format(&mut self, format: VideoFormat) {
+        self.video.clear();
+        for track in &mut self.audio_tracks {
+            track.clear();
+        }
+        if let Some(d) = &mut self.disk {
+            d.drop_unused();
+        }
+        self.format = Some(Arc::new(format));
+    }
+
+    pub fn format(&self) -> Option<Arc<VideoFormat>> {
+        self.format.clone()
+    }
+
+    pub fn push_video(&mut self, packet: VideoPacket) {
+        let payload = if self.storage == ReplayStorage::Disk {
+            if let Some(disk) = &mut self.disk {
+                match disk.write(packet.pts, &packet.data) {
+                    Ok(place) => FramePayload::Disk(place),
+                    Err(_) => FramePayload::Memory(packet.data),
+                }
+            } else {
+                FramePayload::Memory(packet.data)
+            }
+        } else {
+            FramePayload::Memory(packet.data)
+        };
+
+        let is_key = packet.key;
+        self.video.push_back(BufferedFrame {
+            pts: packet.pts,
+            dts: packet.dts,
+            key: is_key,
+            payload,
+        });
+
+        if is_key {
+            self.prune_video();
+            if let Some(d) = &mut self.disk {
+                d.drop_unused();
+            }
+        }
+    }
+
+    pub fn push_audio(&mut self, track_index: usize, packet: AudioPacket) {
+        if let Some(track) = self.audio_tracks.get_mut(track_index) {
+            track.push_back(packet);
+            self.prune_audio_track(track_index);
+        }
+    }
+
+    /// Approximate compressed bytes currently held in RAM (excludes disk-offloaded video).
+    pub fn memory_bytes(&self) -> usize {
+        let video_bytes: usize = self
+            .video
+            .iter()
+            .map(|f| match &f.payload {
+                FramePayload::Memory(d) => d.len(),
+                FramePayload::Disk(_) => 0,
+            })
+            .sum();
+        let audio_bytes: usize = self
+            .audio_tracks
+            .iter()
+            .flat_map(|t| t.iter())
+            .map(|a| a.data.len())
+            .sum();
+        video_bytes + audio_bytes
+    }
+
+    /// Active disk segment file count.
+    pub fn disk_segment_count(&self) -> usize {
+        self.disk.as_ref().map_or(0, |d| d.segments.len())
+    }
+
+    pub fn buffered_duration_secs(&self) -> f64 {
+        match (self.video.front(), self.video.back()) {
+            (Some(first), Some(last)) => (last.pts - first.pts).max(0) as f64 / SECOND as f64,
+            _ => 0.0,
+        }
+    }
+
+    /// Returns a keyframe-aligned snapshot covering at most `replay_secs` (plus up to 1 GOP margin).
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        let format = self.format.clone()?;
+        let last = self.video.back()?;
+        let cutoff = last.pts - self.keep_ticks;
+
+        // Find the latest keyframe <= cutoff, or fallback to the earliest keyframe in buffer.
+        let mut start_idx = self.video.iter().position(|f| f.key)?;
+        for (i, f) in self.video.iter().enumerate() {
+            if f.key && f.pts <= cutoff {
+                start_idx = i;
+            } else if f.pts > cutoff {
+                break;
+            }
+        }
+        let start_pts = self.video[start_idx].pts;
+        let video: Vec<BufferedFrame> = self.video.iter().skip(start_idx).cloned().collect();
+        let audio_tracks = self
+            .audio_tracks
+            .iter()
+            .map(|t| {
+                t.iter()
+                    .filter(|a| a.pts >= start_pts - SECOND / 5)
+                    .cloned()
+                    .collect()
+            })
+            .collect();
+
+        Some(Snapshot {
+            format,
+            video,
+            audio_tracks,
+        })
+    }
+
+    fn prune_video(&mut self) {
+        let Some(newest) = self.video.back().map(|f| f.pts) else {
+            return;
+        };
+        let oldest_wanted = newest - self.keep_ticks;
+        // Playback must begin at a keyframe, so drop whole GOPs only.
+        while let Some(next_key_idx) = self.video.iter().skip(1).position(|f| f.key) {
+            let next_key_pos = next_key_idx + 1;
+            if self.video[next_key_pos].pts > oldest_wanted {
+                break;
+            }
+            self.video.drain(..next_key_pos);
+        }
+    }
+
+    fn prune_audio(&mut self) {
+        for i in 0..self.audio_tracks.len() {
+            self.prune_audio_track(i);
+        }
+    }
+
+    fn prune_audio_track(&mut self, track_index: usize) {
+        let oldest_video = self.video.front().map(|v| v.pts);
+        let newest_audio = self.audio_tracks[track_index].back().map(|a| a.pts);
+        let cutoff = match (oldest_video, newest_audio) {
+            (Some(v), _) => v - SECOND,
+            (None, Some(a)) => a - self.keep_ticks - SECOND,
+            (None, None) => return,
+        };
+        let track = &mut self.audio_tracks[track_index];
+        while track.front().is_some_and(|a| a.pts < cutoff) {
+            track.pop_front();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_format() -> VideoFormat {
+        VideoFormat {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_bps: 20_000_000,
+            hevc: false,
+            header: vec![0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3],
+        }
+    }
+
+    fn push_synthetic(ring: &mut ReplayRing, total_secs: u32, payload_len: usize) {
+        let payload: Arc<[u8]> = vec![0xAB; payload_len].into();
+        for s in 0..total_secs {
+            let pts = s as i64 * SECOND;
+            ring.push_video(VideoPacket {
+                pts,
+                dts: pts,
+                key: true, // 1 s GOP
+                data: payload.clone(),
+            });
+            ring.push_audio(
+                0,
+                AudioPacket {
+                    pts,
+                    data: Arc::from(vec![1u8; 480].as_slice()),
+                },
+            );
+            ring.push_audio(
+                1,
+                AudioPacket {
+                    pts,
+                    data: Arc::from(vec![2u8; 480].as_slice()),
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn disk_mode_keeps_ram_minimal_and_reads_back_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ring = ReplayRing::new(ReplayStorage::Disk, 300, 2, tmp.path()).unwrap();
+        ring.set_format(test_format());
+        push_synthetic(&mut ring, 60, 4096);
+
+        assert!(ring.disk_segment_count() >= 10);
+        // Video payload (60 * 4096 = 245 KB) must be offloaded to disk, not in RAM.
+        assert!(ring.memory_bytes() < 64 * 1024, "unexpected RAM bytes: {}", ring.memory_bytes());
+
+        let snap = ring.snapshot().unwrap();
+        assert!(snap.video[0].key);
+        let first = snap.video[0].load().unwrap();
+        assert_eq!(first.data.len(), 4096);
+        assert_eq!(first.data[0], 0xAB);
+        assert_eq!(snap.audio_tracks.len(), 2);
+        assert_eq!(snap.audio_tracks[0].len(), snap.audio_tracks[1].len());
+    }
+
+    #[test]
+    fn live_shrink_replay_secs_prunes_immediately_and_bounds_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ring = ReplayRing::new(ReplayStorage::Disk, 300, 2, tmp.path()).unwrap();
+        ring.set_format(test_format());
+        push_synthetic(&mut ring, 120, 2048);
+
+        assert!((ring.buffered_duration_secs() - 119.0).abs() < 0.01);
+
+        // Shrink live from 300 s -> 10 s: excess GOPs and disk segments must vanish immediately.
+        ring.set_replay_secs(10);
+        let dur = ring.buffered_duration_secs();
+        assert!((10.0..=12.0).contains(&dur), "expected ~10-12s after shrink, got {dur}");
+        assert!(ring.disk_segment_count() <= 4, "stale segments kept: {}", ring.disk_segment_count());
+
+        let snap = ring.snapshot().unwrap();
+        let snap_dur = (snap.video.last().unwrap().pts - snap.video[0].pts) as f64 / SECOND as f64;
+        assert!((10.0..=12.0).contains(&snap_dur), "snapshot duration out of bounds: {snap_dur}");
+        assert!(snap.video[0].key);
+    }
+
+    #[test]
+    fn ram_mode_shrink_30_to_10_seconds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ring = ReplayRing::new(ReplayStorage::Ram, 30, 2, tmp.path()).unwrap();
+        ring.set_format(test_format());
+        push_synthetic(&mut ring, 35, 1024);
+
+        let before = ring.buffered_duration_secs();
+        assert!((30.0..=32.0).contains(&before), "got {before}");
+
+        ring.set_replay_secs(10);
+        let after = ring.buffered_duration_secs();
+        assert!((10.0..=12.0).contains(&after), "got {after}");
+        assert_eq!(ring.disk_segment_count(), 0);
+    }
+}

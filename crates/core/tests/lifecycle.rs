@@ -171,7 +171,7 @@ while [ "$#" -gt 0 ]; do
         -r) [ "$2" = 17 ]; replay="$2" ;;
         # 0.4.0 device Dual (PC + Microphone) or the gated per-app plan.
         -a) case "$2" in "name:Track 1|app:Firefox"|"name:PC|default_output"|"name:Microphone|default_input") ;; *) exit 1 ;; esac; audio="$2" ;;
-        -f|-k|-c|-ac|-ab|-restart-replay-on-save|-fallback-cpu-encoding) ;;
+        -f|-k|-c|-ac|-ab|-replay-storage|-keyint|-bm|-q|-restart-replay-on-save|-fallback-cpu-encoding) ;;
         *) exit 1 ;;
     esac
     shift 2
@@ -221,7 +221,7 @@ fn core_serve_gsr_persists_tokens_and_broadcasts_saved_clips() {
     fs::set_permissions(&executable, Permissions::from_mode(0o700)).unwrap();
 
     let launch = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_shadowless-core-proto"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_shadowless-core"));
         command
             .env_clear()
             .env("SHADOWLESS_FAKE_GSR_TEST", std::env::current_exe().unwrap())
@@ -293,7 +293,7 @@ fn core_serve_gsr_persists_tokens_and_broadcasts_saved_clips() {
     }
 
     client.save().unwrap();
-    let clip = clips.join("clip \"🚀\".mp4");
+    let clip = clips.join("Desktop/clip \"🚀\".mp4");
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let event = events

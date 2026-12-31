@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 pub use unix::{request, serve_full, serve_with_audio, serve_with_library};
 #[cfg(windows)]
-pub use windows::{request, serve_with_audio, serve_with_engine_host};
+pub use windows::{request, serve_native, serve_with_audio};
 
 /// The overlay reads immediately on connect, while control clients send a command first.
 /// The overlay endpoint appends `.overlay` on Unix and `-overlay` on Windows.
