@@ -1340,6 +1340,9 @@ impl Core {
                 Ok("ok".into())
             })(),
             other if other.starts_with("clip-game ") => (|| -> Result<String, contracts::BackendError> {
+                if self.media.editing() {
+                    return Err(contracts::BackendError::Transient("Wait for the current export or restore before moving a clip.".into()));
+                }
                 let body = other["clip-game ".len()..].trim();
                 let parsed: serde_json::Value = serde_json::from_str(body)
                     .map_err(|_| contracts::BackendError::Transient("usage: clip-game {\"clip\":...,\"game\":...}".into()))?;
@@ -2893,6 +2896,9 @@ mod layout_tests {
         ]).arg(&clip).status().unwrap().success());
         let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
         let mut core = core.with_clips_dir(root.clone());
+        // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+        core.settings.game_folders = Some(false);
+        core.advanced_app_audio = true;
         core.chapters = Some(markers::ChapterWorker::start(
             tools.clone(), core.sender.clone(), Arc::clone(&core.marked_recordings), Arc::clone(&core.finalizing_layouts),
         ).unwrap());
@@ -2981,6 +2987,9 @@ mod layout_tests {
             )
             .unwrap();
             let mut core = core.with_clips_dir(root.clone());
+            // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+            core.settings.game_folders = Some(false);
+            core.advanced_app_audio = true;
             let mut worker_tools = tools.clone();
             if tool_failure {
                 worker_tools.ffmpeg = "false".into();
@@ -3104,6 +3113,9 @@ mod layout_tests {
             ]).arg(&clip).status().unwrap().success());
             let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
             let mut core = core.with_clips_dir(root.clone());
+            // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+            core.settings.game_folders = Some(false);
+            core.advanced_app_audio = true;
             core.chapters = Some(markers::ChapterWorker::start(
                 tools.clone(), core.sender.clone(), Arc::clone(&core.marked_recordings), Arc::clone(&core.finalizing_layouts),
             ).unwrap());
@@ -3162,6 +3174,9 @@ mod layout_tests {
         ]).arg(&clip).status().unwrap().success());
         let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
         let mut core = core.with_clips_dir(root.clone());
+        // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+        core.settings.game_folders = Some(false);
+        core.advanced_app_audio = true;
         core.chapters = Some(markers::ChapterWorker::start(
             tools.clone(), core.sender.clone(), Arc::clone(&core.marked_recordings), Arc::clone(&core.finalizing_layouts),
         ).unwrap());
@@ -3220,6 +3235,9 @@ mod layout_tests {
         std::fs::copy(&clip, &degraded).unwrap();
         let (core, _) = Core::new(Box::new(crate::MockBackend::new(root.clone())), AudioPlan::Mixed).unwrap();
         let mut core = core.with_clips_dir(root.clone());
+        // Audio-layout fixtures keep a fixed output path; game-folder moves are tested separately.
+        core.settings.game_folders = Some(false);
+        core.advanced_app_audio = true;
         core.advanced_app_audio = true;
         let tools = shadowless_media::ToolPaths::default();
         let service = shadowless_media::MediaService::new(&root, tools.clone()).unwrap();

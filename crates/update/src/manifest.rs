@@ -131,7 +131,8 @@ pub fn trusted_asset_url(url: &str) -> bool {
 
 /// Validates a relative install path inside a Windows bundle (no traversal, no drive letters, no absolute paths).
 pub fn safe_rel_path(raw: &str) -> Option<PathBuf> {
-    if raw.is_empty() || raw.contains('\\') || raw.contains(':') || raw.starts_with('/') {
+    if raw.is_empty() || raw.contains('\\') || raw.contains(':') || raw.starts_with('/')
+        || raw.split('/').any(|part| part.is_empty() || matches!(part, "." | "..")) {
         return None;
     }
     let path = Path::new(raw);
@@ -139,7 +140,13 @@ pub fn safe_rel_path(raw: &str) -> Option<PathBuf> {
     for comp in path.components() {
         match comp {
             Component::Normal(part) => {
-                if part.is_empty() {
+                let text = part.to_str()?;
+                let stem = text.split('.').next()?.trim_end().to_ascii_uppercase();
+                let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+                if part.is_empty() || text.ends_with(['.', ' '])
+                    || text.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+                    || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+                    || matches!(port, Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")) {
                     return None;
                 }
                 out.push(part);
@@ -148,6 +155,16 @@ pub fn safe_rel_path(raw: &str) -> Option<PathBuf> {
         }
     }
     (!out.as_os_str().is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+#[test]
+fn windows_update_paths_reject_aliases_and_device_names_on_every_platform() {
+    for path in ["runtime//core.exe", "runtime/./core.exe", "runtime/core.exe.", "runtime/core.exe ",
+        "runtime/NUL.txt", "COM1", "runtime/CONOUT$", "runtime/file?", "runtime/line\n.exe", "runtime/file\0"] {
+        assert!(safe_rel_path(path).is_none(), "{path:?}");
+    }
+    assert_eq!(safe_rel_path("runtime/core.exe"), Some(PathBuf::from("runtime/core.exe")));
 }
 
 fn valid_asset(a: &AssetSpec) -> bool {

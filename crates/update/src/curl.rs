@@ -49,7 +49,7 @@ impl Transport for CurlTransport {
 /// API calls are small and get a short total limit. The AppImage download is large: a fixed short limit would make it
 /// fail on every slow connection, so it gets a long ceiling and is aborted only when it stalls (< 4 KiB/s for 60 s).
 fn args(max_bytes: usize, accept_json: bool, user_agent: &str) -> Vec<String> {
-    let mut args: Vec<String> = ["--silent", "--show-error", "--proto", "=https", "--max-redirs", "0", "--connect-timeout", "15"]
+    let mut args: Vec<String> = ["--silent", "--show-error", "--suppress-connect-headers", "--proto", "=https", "--max-redirs", "0", "--connect-timeout", "15"]
         .map(String::from).to_vec();
     if accept_json {
         args.extend(["--max-time", "120", "--header", "Accept: application/vnd.github+json", "--header", "X-GitHub-Api-Version: 2022-11-28"].map(String::from));
@@ -70,7 +70,7 @@ fn downloads_are_bounded_by_stall_not_by_a_short_total_time() {
     assert!(download.contains("--max-filesize 200000000") && !download.contains("--max-time 120"));
 }
 
-/// Splits `--dump-header -` output (headers, blank line, body); the last header block wins.
+/// Splits `--dump-header -` output, skipping informational responses and proxy CONNECT headers.
 pub fn parse_response(raw: &[u8]) -> Result<Response, FetchError> {
     let mut rest = raw;
     loop {
@@ -78,7 +78,10 @@ pub fn parse_response(raw: &[u8]) -> Result<Response, FetchError> {
         let head = String::from_utf8_lossy(&rest[..end]).into_owned();
         let body = &rest[end + 4..];
         let status: u16 = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).ok_or_else(|| FetchError::Other("malformed HTTP status".into()))?;
-        if (100..200).contains(&status) {
+        let connect = status == 200 && head.lines().next().is_some_and(|line| {
+            line.splitn(3, ' ').nth(2).is_some_and(|reason| reason.trim().eq_ignore_ascii_case("connection established"))
+        });
+        if (100..200).contains(&status) || connect {
             rest = body;
             continue;
         }
@@ -94,4 +97,17 @@ pub fn parse_response(raw: &[u8]) -> Result<Response, FetchError> {
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+#[test]
+fn proxy_headers_do_not_hide_the_origin_response() {
+    let response = parse_response(b"HTTP/1.1 200 Connection established\r\nProxy-Agent: fixture\r\n\r\nHTTP/2 103 Early Hints\r\n\r\nHTTP/2 302 Found\r\nLocation: https://github.com/file\r\n\r\nbody").unwrap();
+    assert_eq!(response.status, 302);
+    assert_eq!(response.redirect.as_deref(), Some("https://github.com/file"));
+    assert_eq!(response.body, b"body");
+    assert!(args(100, true, "fixture").iter().any(|arg| arg == "--suppress-connect-headers"));
+    let body = b"HTTP/1.1 200 OK\r\n\r\nHTTP/1.1 500 this is body data";
+    assert_eq!(parse_response(body).unwrap().body, b"HTTP/1.1 500 this is body data");
+    assert!(parse_response(b"HTTP/1.1 200 Connection established\r\n\r\n").is_err());
 }

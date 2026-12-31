@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 import warnings
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 
 CHECKER = Path(__file__).with_name("check_package.py")
@@ -307,7 +307,11 @@ class PackageTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.zip_package()
                 with ZipFile(self.archive, "a") as archive:
-                    archive.writestr(f"{PAYLOAD_DIR}/{name}", "bad")
+                    # Passing a string normalizes backslashes on Windows before the validator sees them.
+                    # Keep the raw central-directory name in this intentionally malformed ZIP fixture.
+                    entry = ZipInfo(f"{PAYLOAD_DIR}/{name}")
+                    entry.filename = entry.orig_filename = f"{PAYLOAD_DIR}/{name}"
+                    archive.writestr(entry, "bad")
                 self.check("unsafe path", package=self.archive)
 
     def test_rejects_duplicate_zip_entries(self):

@@ -2100,6 +2100,7 @@ fn resume_session(window: &MainWindow) -> bool {
     let current = ALL_CLIPS.with(|all| all.borrow().iter().find(|c| c.name == parked.name).map(clip_identity));
     match editor_session::decide(&parked, current.as_deref()) {
         editor_session::Resume::Keep { playhead_ms } => {
+            #[cfg(feature = "mpv")]
             player::RESUME_AT.with(|r| r.set(Some(playhead_ms as f64 / 1000.0)));
             // The released player reported its initial 0 while hidden; the saved position is the truth.
             window.set_editor_playhead_ms(playhead_ms as f32);

@@ -137,17 +137,30 @@ pub fn file_into_game_folder(
 }
 
 /// Manually recategorize an existing clip (from root or another game folder) into `<clips>/<game>/`
-/// or back to `<clips>/` root when `game` is empty or `"Desktop"`. Moves marker sidecar alongside.
+/// or back to `<clips>/` root when `game` is empty or `"Desktop"`. Moves markers and input events alongside.
 /// Returns the new clip relative name (e.g. `"Roblox/Clip.mp4"` or `"Clip.mp4"`).
 pub fn recategorize_clip(clips: &Path, clip_rel: &str, game: &str) -> io::Result<String> {
+    recategorize_with(clips, clip_rel, game, |_, _| Ok(()))
+}
+
+fn recategorize_with(
+    clips: &Path,
+    clip_rel: &str,
+    game: &str,
+    mut before_move: impl FnMut(usize, &Path) -> io::Result<()>,
+) -> io::Result<String> {
     let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
-    let source_path = crate::library::resolve_clip(clips, clip_rel)
+    let meta = fs::symlink_metadata(clips)?;
+    if !meta.is_dir() || crate::library::is_link(&meta) {
+        return Err(invalid("Clips root must be a directory"));
+    }
+    let root = fs::canonicalize(clips)?;
+    let source_path = crate::library::resolve_clip(&root, clip_rel)
         .map_err(|_| invalid("Clip not found or invalid clip name"))?;
     let source_name = source_path
         .file_name()
         .ok_or_else(|| invalid("Missing clip filename"))?
         .to_os_string();
-    let root = fs::canonicalize(clips)?;
 
     let trimmed = game.trim();
     let target_folder = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("desktop") {
@@ -156,22 +169,33 @@ pub fn recategorize_clip(clips: &Path, clip_rel: &str, game: &str) -> io::Result
         Some(folder_name(trimmed).ok_or_else(|| invalid("Invalid game folder name"))?)
     };
 
-    let dest_dir = match &target_folder {
-        Some(folder) => {
-            let d = root.join(folder);
-            fs::create_dir_all(&d)?;
-            d
-        }
-        None => root.clone(),
+    let mut target = match &target_folder {
+        Some(folder) => open_folder(&root, folder)?,
+        None => root_folder(&root)?,
     };
+    let dest_dir = target_folder.as_ref().map_or_else(|| root.clone(), |folder| root.join(folder));
 
     // No-op if already in the requested folder.
     if source_path.parent().and_then(|p| fs::canonicalize(p).ok()).as_deref() == Some(dest_dir.as_path()) {
         return Ok(clip_rel.to_owned());
     }
 
-    let sidecar_src = shadowless_media::marker_sidecar_path(&source_path);
-    let has_markers = fs::symlink_metadata(&sidecar_src).is_ok_and(|m| m.is_file() && !crate::library::is_link(&m));
+    target.set_source(source_path.parent().ok_or_else(|| invalid("Missing source folder"))?, &root)?;
+    let companions = |path: &Path| [
+        shadowless_media::marker_sidecar_path(path),
+        shadowless_input::sidecar_path(path),
+    ];
+    let mut sources = Vec::new();
+    for path in companions(&source_path) {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && !crate::library::is_link(&meta) => sources.push(path),
+            Ok(_) => return Err(invalid("Clip companion must be a regular file")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error),
+        }
+    }
+    // Publish the video last. On failure, move the already-transferred companions back without overwriting.
+    sources.push(source_path.clone());
 
     for index in 0u32..1000 {
         let candidate_name = if index == 0 {
@@ -187,16 +211,29 @@ pub fn recategorize_clip(clips: &Path, clip_rel: &str, game: &str) -> io::Result
             n
         };
         let dest_path = dest_dir.join(&candidate_name);
-        let sidecar_dst = shadowless_media::marker_sidecar_path(&dest_path);
-        if dest_path.symlink_metadata().is_ok() || sidecar_dst.symlink_metadata().is_ok() {
+        if std::iter::once(dest_path.clone()).chain(companions(&dest_path)).any(|path| path.symlink_metadata().is_ok()) {
             continue;
         }
-        fs::rename(&source_path, &dest_path)?;
-        if has_markers {
-            if let Err(err) = fs::rename(&sidecar_src, &sidecar_dst) {
-                let _ = fs::rename(&dest_path, &source_path);
-                return Err(err);
+        let destinations = [companions(&dest_path).to_vec(), vec![dest_path.clone()]].concat();
+        let mut moved: Vec<(&Path, &Path)> = Vec::new();
+        let result: io::Result<()> = (|| {
+            for (index, source) in sources.iter().enumerate() {
+                let destination = if source == &source_path { &dest_path } else if source == &companions(&source_path)[0] {
+                    &destinations[0]
+                } else { &destinations[1] };
+                before_move(index, destination)?;
+                target.move_file(source.file_name().unwrap(), destination.file_name().unwrap())?;
+                moved.push((source, destination));
             }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for (source, destination) in moved.into_iter().rev() {
+                target.move_back(destination.file_name().unwrap(), source.file_name().unwrap())
+                    .map_err(|rollback| io::Error::other(format!("Clip move failed: {error}; rollback failed: {rollback}")))?;
+            }
+            if error.kind() == io::ErrorKind::AlreadyExists { continue; }
+            return Err(error);
         }
         let rel = match target_folder {
             Some(folder) => format!("{folder}/{}", candidate_name.to_string_lossy()),
@@ -244,6 +281,19 @@ fn open_folder(root: &Path, name: &str) -> io::Result<GameFolder> {
 
 #[cfg(target_os = "linux")]
 impl GameFolder {
+    fn set_source(&mut self, source: &Path, root: &Path) -> io::Result<()> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+        let relative = source.strip_prefix(root).map_err(io::Error::other)?;
+        let relative = if relative.as_os_str().is_empty() { Path::new(".") } else { relative };
+        let name = std::ffi::CString::new(relative.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        // SAFETY: resolve the validated single game-folder component against the pinned clips root.
+        let fd = unsafe { libc::openat(self.root.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        if fd < 0 { return Err(io::Error::last_os_error()); }
+        self.root = unsafe { fs::File::from_raw_fd(fd) };
+        Ok(())
+    }
+
     fn move_file(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         use std::os::fd::AsRawFd;
         rename_noreplace_at(self.root.as_raw_fd(), from, self.target.as_raw_fd(), to)
@@ -253,6 +303,14 @@ impl GameFolder {
         use std::os::fd::AsRawFd;
         rename_noreplace_at(self.target.as_raw_fd(), from, self.root.as_raw_fd(), to)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn root_folder(root: &Path) -> io::Result<GameFolder> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let root = fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(root)?;
+    Ok(GameFolder { target: root.try_clone()?, root })
 }
 
 #[cfg(target_os = "linux")]
@@ -288,10 +346,13 @@ pub(crate) fn rename_noreplace_at(
 struct GameFolder {
     root: PathBuf,
     target: PathBuf,
+    #[cfg(windows)]
+    _guards: Vec<fs::File>,
 }
 
 #[cfg(not(target_os = "linux"))]
 fn open_folder(root: &Path, name: &str) -> io::Result<GameFolder> {
+    let mut folder = root_folder(root)?;
     let target = root.join(name);
     #[cfg(unix)]
     let created = {
@@ -319,14 +380,48 @@ fn open_folder(root: &Path, name: &str) -> io::Result<GameFolder> {
             "Game folder leaves the clips directory",
         ));
     }
+    #[cfg(windows)]
+    folder._guards.extend(pin_directories(&target)?);
+    folder.target = target;
+    Ok(folder)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn root_folder(root: &Path) -> io::Result<GameFolder> {
     Ok(GameFolder {
-        root: root.to_owned(),
-        target,
+        root: root.to_owned(), target: root.to_owned(),
+        #[cfg(windows)] _guards: pin_directories(root)?,
     })
+}
+
+#[cfg(windows)]
+fn pin_directories(path: &Path) -> io::Result<Vec<fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    let mut guards = Vec::new();
+    // Pin ancestors first: no directory can be exchanged for a junction after it was checked.
+    for directory in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let file = fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(directory)?;
+        let meta = file.metadata()?;
+        if !meta.is_dir() || crate::library::is_link(&meta) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Clip directory must not be a link or reparse point"));
+        }
+        guards.push(file);
+    }
+    Ok(guards)
 }
 
 #[cfg(not(target_os = "linux"))]
 impl GameFolder {
+    fn set_source(&mut self, source: &Path, _root: &Path) -> io::Result<()> {
+        #[cfg(windows)] self._guards.extend(pin_directories(source)?);
+        self.root = source.to_owned();
+        Ok(())
+    }
+
     fn move_file(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let from = self.root.join(from);
         let to = self.target.join(to);
@@ -507,20 +602,102 @@ mod tests {
         let sidecar = shadowless_media::marker_sidecar_path(&clip);
         fs::write(&clip, b"video").unwrap();
         fs::write(&sidecar, b"[]").unwrap();
+        fs::write(shadowless_input::sidecar_path(&clip), b"input events").unwrap();
 
         let moved1 = recategorize_clip(&clips, "Replay_1.mp4", "Roblox").unwrap();
         assert_eq!(moved1, "Roblox/Replay_1.mp4");
         assert!(clips.join("Roblox/Replay_1.mp4").is_file());
         assert!(shadowless_media::marker_sidecar_path(&clips.join("Roblox/Replay_1.mp4")).is_file());
+        assert_eq!(fs::read(shadowless_input::sidecar_path(&clips.join(&moved1))).unwrap(), b"input events");
+        assert!(!shadowless_input::sidecar_path(&clip).exists());
 
         let moved2 = recategorize_clip(&clips, &moved1, "Counter-Strike 2").unwrap();
         assert_eq!(moved2, "Counter-Strike 2/Replay_1.mp4");
         assert!(clips.join("Counter-Strike 2/Replay_1.mp4").is_file());
+        assert_eq!(fs::read(shadowless_input::sidecar_path(&clips.join(&moved2))).unwrap(), b"input events");
+        assert!(!shadowless_input::sidecar_path(&clips.join(&moved1)).exists());
 
         let moved3 = recategorize_clip(&clips, &moved2, "Desktop").unwrap();
         assert_eq!(moved3, "Replay_1.mp4");
         assert!(clips.join("Replay_1.mp4").is_file());
         assert!(shadowless_media::marker_sidecar_path(&clips.join("Replay_1.mp4")).is_file());
+        assert_eq!(fs::read(shadowless_input::sidecar_path(&clip)).unwrap(), b"input events");
+    }
+
+    #[test]
+    fn recategorize_preserves_companions_and_video_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clip = tmp.path().join("Replay_1.mp4");
+        fs::write(&clip, b"video").unwrap();
+        let markers = shadowless_media::marker_sidecar_path(&clip);
+        let inputs = shadowless_input::sidecar_path(&clip);
+        fs::write(&markers, b"markers").unwrap();
+        fs::write(&inputs, b"events").unwrap();
+        for fail_at in [1, 2] {
+            let result = recategorize_with(tmp.path(), "Replay_1.mp4", "Arcade", |index, _| {
+                if index == fail_at { Err(io::Error::other("injected failure")) } else { Ok(()) }
+            });
+            assert!(result.unwrap_err().to_string().contains("injected failure"));
+            assert_eq!(fs::read(&clip).unwrap(), b"video");
+            assert_eq!(fs::read(&markers).unwrap(), b"markers");
+            assert_eq!(fs::read(&inputs).unwrap(), b"events");
+            assert_eq!(fs::read_dir(tmp.path().join("Arcade")).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn recategorize_does_not_overwrite_orphan_inputs_or_racing_collisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clip = tmp.path().join("Replay_1.mp4");
+        fs::write(&clip, b"video").unwrap();
+        fs::write(shadowless_input::sidecar_path(&clip), b"events").unwrap();
+        fs::create_dir(tmp.path().join("Arcade")).unwrap();
+        let orphan = tmp.path().join("Arcade/Replay_1.mp4.inputs.json");
+        fs::write(&orphan, b"orphan").unwrap();
+        let mut collide = true;
+        let moved = recategorize_with(tmp.path(), "Replay_1.mp4", "Arcade", |index, destination| {
+            if index == 1 && collide { fs::write(destination, b"collision")?; collide = false; }
+            Ok(())
+        }).unwrap();
+        assert_eq!(moved, "Arcade/Replay_1-2.mp4");
+        assert_eq!(fs::read(orphan).unwrap(), b"orphan");
+        assert_eq!(fs::read(tmp.path().join("Arcade/Replay_1-1.mp4")).unwrap(), b"collision");
+        assert_eq!(fs::read(shadowless_input::sidecar_path(&tmp.path().join(moved))).unwrap(), b"events");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recategorize_rejects_linked_destination_and_companions() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let clip = tmp.path().join("Replay_1.mp4");
+        fs::write(&clip, b"video").unwrap();
+        symlink(outside.path(), tmp.path().join("Arcade")).unwrap();
+        assert!(recategorize_clip(tmp.path(), "Replay_1.mp4", "Arcade").is_err());
+        assert!(clip.exists());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+        fs::remove_file(tmp.path().join("Arcade")).unwrap();
+        symlink(&clip, shadowless_input::sidecar_path(&clip)).unwrap();
+        assert!(recategorize_clip(tmp.path(), "Replay_1.mp4", "Other").is_err());
+        assert_eq!(fs::read(clip).unwrap(), b"video");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recategorize_rejects_junction_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("Replay_1.mp4"), b"video").unwrap();
+        let link = tmp.path().join("Arcade");
+        let status = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command",
+            "New-Item -ItemType Junction -Path $env:SHADOWLESS_TEST_LINK -Target $env:SHADOWLESS_TEST_TARGET -ErrorAction Stop | Out-Null"])
+            .env("SHADOWLESS_TEST_LINK", &link).env("SHADOWLESS_TEST_TARGET", outside.path()).status().unwrap();
+        assert!(status.success());
+        assert!(recategorize_clip(tmp.path(), "Replay_1.mp4", "Arcade").is_err());
+        assert!(tmp.path().join("Replay_1.mp4").exists());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+        fs::remove_dir(link).unwrap();
     }
 
     mod pbt {

@@ -405,7 +405,7 @@ mod settle_tests {
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("Recording_b.mp4");
         assert!(std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=12", "-t", "3", "-c:v", "libx264", "-y"])
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=12", "-t", "3", "-c:v", "mpeg4", "-y"])
             .arg(&clip).status().unwrap().success());
         journal(&clip, 1.0);
         settle_journal(&clip, &Mutex::new(HashSet::new()), &ToolPaths::default(), &CancellationToken::new()).unwrap();

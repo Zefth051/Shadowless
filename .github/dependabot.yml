@@ -1,5 +1,17 @@
 version: 2
 updates:
+  - package-ecosystem: cargo
+    directories:
+      - /
+      - /apps/shadowless-app
+      - /apps/overlay-win
+      - /apps/overlay-layer
+    schedule:
+      interval: weekly
+    groups:
+      rust-compatible:
+        update-types: [minor, patch]
+
   - package-ecosystem: nuget
     directory: /
     schedule:

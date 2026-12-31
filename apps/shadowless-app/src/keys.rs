@@ -140,7 +140,8 @@ mod tests {
             }
         });
         assert!(!stage_shortcut(&window, "marker", Ok("Alt+Z".into())));
-        assert_eq!(window.global::<crate::Rebind>().get_error(), super::CONFLICT);
+        let conflict = window.global::<crate::Tr>().invoke_message(super::CONFLICT.into(), "".into(), "".into());
+        assert_eq!(window.global::<crate::Rebind>().get_error(), conflict);
         assert_eq!(window.get_pending_count(), 0);
         begin(&ui);
         press(&ui, Key::F7);

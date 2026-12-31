@@ -703,7 +703,7 @@ fn end_to_end_sanitized_0_3_and_rc9_upgrade_preserves_settings_and_clips() {
          [startup]\n\
          launchAtLogin=true\n\
          startReplayOnLaunch=true\n",
-        clips.display()
+        clips.to_string_lossy().replace('\\', "/")
     );
     std::fs::write(&legacy, &conf).unwrap();
 

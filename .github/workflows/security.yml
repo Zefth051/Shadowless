@@ -1,12 +1,22 @@
 name: Repository safety
 on:
   push:
-    branches: [linux, windows]
+    branches: [main, linux, windows]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  rust-dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: Test dependency review policy
+        run: python3 -m unittest discover -s tools/ci -p test_check_rust_advisories.py
+      - name: Check all application lockfiles against OSV
+        run: python3 tools/ci/check_rust_advisories.py
   secrets:
     runs-on: ubuntu-24.04
     steps:

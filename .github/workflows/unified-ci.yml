@@ -1,10 +1,13 @@
-name: Unified CI (ci/0.4.0-unified)
+name: Unified CI
 # Cross-platform validation for the unified 0.4.0 trunk. Standard hosted runners only, read-only token, no secrets, no tags/releases/pushes,
 # no remote-access tools. Existing workflows are reused, not copied: `Build` (ci.yml) also runs on this branch for the full .NET build + QA suite.
 # Every step name says what level it reaches: [typecheck] [compile] [ran: ...]. A compiled component is NOT a passed behavioural test.
 on:
   push:
-    branches: ['ci/0.4.0-unified']
+    branches: [main, 'ci/0.4.0-unified']
+    paths-ignore: ['docs/**', '**/*.md']
+  pull_request:
+    branches: [main]
     paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
     inputs:
@@ -55,7 +58,7 @@ jobs:
           hit() { [[ "$files" == "ALL" ]] || echo "$files" | grep -Eq "$1" && echo true || echo false; }
           ci='^(\.github/workflows/unified-ci\.yml|tools/ci/|Cargo\.(toml|lock))'
           echo "rust=$(hit "^crates/|$ci")"           >> "$GITHUB_OUTPUT"
-          echo "ui=$(hit "^prototypes/ui-slint/|$ci")" >> "$GITHUB_OUTPUT"
+          if [[ -f prototypes/ui-slint/Cargo.toml ]]; then echo "ui=$(hit "^prototypes/ui-slint/|$ci")" >> "$GITHUB_OUTPUT"; else echo 'ui=false' >> "$GITHUB_OUTPUT"; fi
           echo "overlay=$(hit "^apps/overlay-win/|$ci")" >> "$GITHUB_OUTPUT"
           echo "app=$(hit "^(apps/shadowless-app|crates/(client|core|contracts))/|$ci")" >> "$GITHUB_OUTPUT"
           echo "kit=$(hit "^tools/windows-kit/|$ci")"  >> "$GITHUB_OUTPUT"
@@ -86,30 +89,43 @@ jobs:
     needs: changes
     if: (!inputs.package_only) && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.linuxpy == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - name: "[ran: setup] pinned FFmpeg n9.1 (same commit as tools/deps/ffmpeg.lock.json; GPL variant like the bundled Arch 9.1, fixtures use libx264; test-only, never shipped"
+      - name: "[ran: setup] build test FFmpeg from the pinned source commit (pruned binary URLs are not used)"
         run: |
           set -euo pipefail
-          a=ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1
-          curl -fsSL -o "$RUNNER_TEMP/$a.tar.xz" "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/$a.tar.xz"
-          echo "1457804afa34a9fd0b68b1736ca6c76d0c36cb91748e3128e53d32adb2ed4a11  $RUNNER_TEMP/$a.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/$a.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$a/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/$a/bin/ffmpeg" -version | head -1
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libx264-dev libx265-dev libopus-dev
+          commit=79619c55e3882426a7e511c5e41186c4ba3b2e12
+          source="$RUNNER_TEMP/test-ffmpeg-source"
+          git init "$source"
+          git -C "$source" remote add origin https://github.com/FFmpeg/FFmpeg.git
+          git -C "$source" fetch --depth 1 origin "$commit"
+          git -C "$source" checkout --detach FETCH_HEAD
+          test "$(git -C "$source" rev-parse HEAD)" = "$commit"
+          cd "$source"
+          ./configure --prefix="$RUNNER_TEMP/test-ffmpeg" --disable-doc --disable-debug --disable-network --disable-autodetect --disable-x86asm --enable-gpl --enable-libx264 --enable-libx265 --enable-libopus
+          make -j2
+          make install
+          echo "$RUNNER_TEMP/test-ffmpeg/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/test-ffmpeg/bin/ffmpeg" -version | head -1
       - name: "[ran: unit/fault-injection/IPC tests] cargo test --workspace (contracts, Core IPC + token store, GSR adapter against a fake)"
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: "[ran] permissions fixtures (negative tests; present only where the fixtures are published)"
         if: hashFiles('tools/perms-fixtures/**') != ''
         run: python3 -I -m unittest discover -s tools/perms-fixtures
-      - name: "[ran] shadowless-app unit tests + --selftest against the in-process Core (headless, software path; experimental: system libs may be missing)"
+      - name: Install Linux application build dependencies
         if: needs.changes.outputs.app == 'true'
-        continue-on-error: true
         run: |
-          cargo test --manifest-path apps/shadowless-app/Cargo.toml
-          cargo run --manifest-path apps/shadowless-app/Cargo.toml -- --selftest
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libegl1-mesa-dev libasound2-dev
+      - name: "[ran] shadowless-app unit tests + --selftest against the in-process Core (headless, software path)"
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          cargo test --locked --manifest-path apps/shadowless-app/Cargo.toml
+          cargo run --locked --manifest-path apps/shadowless-app/Cargo.toml -- --selftest
       - name: "[ran] restore-token store reference model"
         run: python3 -I tools/portal-lab/test_tokenstore.py
       - name: "[typecheck] shared crates still build for Windows (fast portability guard)"
@@ -157,9 +173,21 @@ jobs:
             target
           key: cargo-${{ matrix.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-${{ matrix.os }}-
-      - name: "[ran: unit tests] cargo test --workspace (Windows host)"
+      - name: Stage pinned FFmpeg for Windows media fixtures
         if: needs.changes.outputs.rust == 'true'
-        run: cargo test --workspace
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'test-ffmpeg'
+          ./tools/ci/Get-TestFfmpeg.ps1 -Destination $fixture
+          $fixture >> $env:GITHUB_PATH
+      - name: "[ran: unit tests] Windows workspace and native media-process tests"
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          # Standalone media fixtures using libx264 run in the Linux GPL test build.
+          # The Windows fixture is the actual shipped LGPL FFmpeg; Core media/recovery tests still run here.
+          cargo test --locked --workspace --exclude shadowless-media
+          if ($LASTEXITCODE) { throw "Windows workspace tests failed" }
+          cargo test --locked -p shadowless-media --lib process::
+          if ($LASTEXITCODE) { throw "Native media process tests failed" }
       - name: "[compile] overlay-win (Win32 layered window) - release link"
         if: needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true'
         run: cargo build --release --manifest-path apps/overlay-win/Cargo.toml

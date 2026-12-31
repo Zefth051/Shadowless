@@ -19,11 +19,42 @@ enum State {
     UpToDate,
     Available(OfferedUpdate),
     Busy(Phase, OfferedUpdate),
+    #[cfg(windows)]
+    Prepared(String, String),
+    #[cfg(windows)]
+    Completed(String, String),
     Installed(String, String),
     Failed(String),
 }
 
 type MakeTransport = Arc<dyn Fn() -> Box<dyn Transport> + Send + Sync>;
+
+fn initial_state() -> State {
+    #[cfg(windows)]
+    if let Some(result) = windows_install_dir().and_then(|dir| shadowless_update::windows_patch::read_update_result(&dir)) {
+        if !result.applied { return State::Failed(format!("The previous update failed: {}", result.message)); }
+        if result.version == CURRENT_VERSION && result.build == CURRENT_BUILD {
+            return State::Completed(result.version, result.message);
+        }
+    }
+    State::Idle
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn prepared_is_not_reported_as_installed_and_completed_can_check_again() {
+    let mut service = UpdateService::production();
+    service.enabled = true;
+    service.curl_seen.store(true, Ordering::Relaxed);
+    UpdateService::set(&service.state, State::Prepared("9.9.9".into(), "Close Shadowless to apply.".into()));
+    let status = service.status_json();
+    assert_eq!(status["state"], "prepared");
+    assert_eq!(status["version"], "9.9.9");
+    assert!(service.admit().unwrap_err().contains("prepared"));
+    UpdateService::set(&service.state, State::Completed(CURRENT_VERSION.into(), "Applied".into()));
+    assert_eq!(service.status_json()["state"], "installed");
+    assert!(service.admit().is_ok());
+}
 
 pub(super) struct UpdateService {
     enabled: bool,
@@ -92,9 +123,12 @@ fn install_windows_offered(
     scratch: &std::path::Path,
     state: &Mutex<State>,
 ) -> State {
+    if let Err(reason) = shadowless_update::windows_patch::require_unelevated_update() {
+        return State::Failed(reason);
+    }
     let finish_full = |path: PathBuf| match kind {
         shadowless_update::WindowsPackageKind::Setup => match std::process::Command::new(&path).spawn() {
-            Ok(_) => State::Installed(
+            Ok(_) => State::Prepared(
                 offered.version.clone(),
                 format!("Installer launched for Shadowless {}. Close Shadowless if prompted to finish upgrading.", offered.version),
             ),
@@ -107,7 +141,7 @@ fn install_windows_offered(
             let _ = std::process::Command::new("explorer.exe")
                 .arg(format!("/select,{}", path.display()))
                 .spawn();
-            State::Installed(
+            State::Prepared(
                 offered.version.clone(),
                 format!(
                     "Shadowless {} downloaded and verified ({}). Close Shadowless and replace your Portable folder with the ZIP contents.",
@@ -120,8 +154,9 @@ fn install_windows_offered(
 
     match &offered.payload {
         UpdatePayload::WindowsManifest(u) => {
-            if let Some(install_dir) = windows_install_dir() {
-                let stage_dir = scratch.join("Shadowless-Update").join(format!("stage-{}", u.build));
+            if let (Some(install_dir), Ok(staging)) = (windows_install_dir(),
+                tempfile::Builder::new().prefix("Shadowless-Update-").tempdir_in(scratch)) {
+                let stage_dir = staging.path().join("stage");
                 let launcher_src = install_dir.join("Shadowless.exe");
                 if launcher_src.is_file() {
                     let outcome = shadowless_update::windows_patch::stage_windows_update(
@@ -149,7 +184,8 @@ fn install_windows_offered(
                                     .spawn()
                                     .is_ok()
                                 {
-                                    return State::Installed(
+                                    let _ = staging.keep();
+                                    return State::Prepared(
                                         offered.version.clone(),
                                         format!(
                                             "Shadowless {} (build {}) verified and staged. Close Shadowless to apply the update and relaunch automatically.",
@@ -219,7 +255,7 @@ impl UpdateService {
             transport: Arc::new(|| {
                 Box::new(shadowless_update::curl::CurlTransport { user_agent: format!("Shadowless/{CURRENT_VERSION}") })
             }),
-            state: Arc::new(Mutex::new(State::Idle)),
+            state: Arc::new(Mutex::new(initial_state())),
             curl_seen: AtomicBool::new(false),
         }
     }
@@ -266,6 +302,10 @@ impl UpdateService {
             State::Busy(Phase::Verifying, r) => ("verifying", Some(r), None),
             State::Busy(Phase::Installing, r) => ("installing", Some(r), None),
             State::Installed(_, m) => ("installed", None, Some(m.clone())),
+            #[cfg(windows)]
+            State::Prepared(_, m) => ("prepared", None, Some(m.clone())),
+            #[cfg(windows)]
+            State::Completed(_, m) => ("installed", None, Some(m.clone())),
             State::Failed(m) => ("failed", None, Some(m.clone())),
         };
         json!({
@@ -276,7 +316,11 @@ impl UpdateService {
             "current_build": CURRENT_BUILD,
             "git_hash": GIT_SHORT_HASH,
             "state": name,
-            "version": offered.map(|r| r.version.clone()).or(match &state { State::Installed(v, _) => Some(v.clone()), _ => None }),
+            "version": offered.map(|r| r.version.clone()).or(match &state {
+                State::Installed(v, _) => Some(v.clone()),
+                #[cfg(windows)] State::Prepared(v, _) => Some(v.clone()),
+                #[cfg(windows)] State::Completed(v, _) => Some(v.clone()),
+                _ => None }),
             "build": offered.map(|r| r.build).filter(|&b| b > 0),
             "download_kind": offered.map(|r| r.kind.as_str()),
             "size": offered.map(|r| r.size),
@@ -292,6 +336,8 @@ impl UpdateService {
             State::Checking | State::Busy(..) => return Err("An update check or install is already running.".into()),
             // The running binary is still the old version: a new check would offer the same release again.
             State::Installed(_, _) => return Err("An update is already installed. Restart Shadowless to use it.".into()),
+            #[cfg(windows)]
+            State::Prepared(_, _) => return Err("An update is prepared. Close Shadowless to finish it.".into()),
             _ => {}
         }
         if !self.has_curl() {
@@ -397,7 +443,7 @@ impl UpdateService {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use shadowless_update::{sha256_hex, FetchError, Response};
