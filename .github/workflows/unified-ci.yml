@@ -267,7 +267,7 @@ jobs:
           their redistribution obligations have not been reviewed yet.
           "@ | Set-Content "$d/README-DEV.txt"
           Get-ChildItem $d -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content "$d/SHA256SUMS.txt"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: shadowless-dev-first-party-${{ github.sha }}
           path: artifacts/dev-package/*
@@ -481,7 +481,7 @@ jobs:
           ./tools/release/windows/Test-InstalledRelease04.ps1 -Setup artifacts/release/0.4.0/windows/Shadowless-0.4.0-Setup-win-x64.exe -BeforeUninstall $quickEditor -AfterQuit $diagnostics
       - name: "[ran: private artifact upload] Retain the diagnostics listing for three days"
         if: inputs.windows_smoke
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Shadowless-diagnostics-listing
           path: ${{ runner.temp }}/shadowless-diagnostics-listing.txt
@@ -489,7 +489,7 @@ jobs:
           retention-days: 3
       - name: "[ran: private artifact upload] Retain Windows packages for three days"
         if: github.event.repository.private == true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Shadowless-0.4.0-windows-test-${{ github.sha }}
           path: |
