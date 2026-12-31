@@ -29,6 +29,22 @@ pub mod encode;
 #[cfg(windows)]
 pub mod mux;
 
+/// Enables `PER_MONITOR_AWARE_V2` DPI awareness for the current process so monitor
+/// enumeration and DXGI coordinates reflect native physical pixels.
+#[cfg(windows)]
+pub fn enable_per_monitor_dpi_awareness() {
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// No-op on non-Windows hosts.
+#[cfg(not(windows))]
+pub fn enable_per_monitor_dpi_awareness() {}
+
 /// Common monotonic clock unit: 100 ns ticks (10_000_000 ticks = 1 second).
 pub const SECOND: i64 = 10_000_000;
 

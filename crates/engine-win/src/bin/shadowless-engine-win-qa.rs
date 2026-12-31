@@ -77,6 +77,7 @@ fn run() {
         WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
     };
 
+    shadowless_engine_win::enable_per_monitor_dpi_awareness();
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--list-monitors") {
         let monitors = display::list_monitors();
@@ -169,6 +170,7 @@ fn run() {
     }
 
     let (hmonitor, monitor) = display::find_monitor("");
+    let t_d3d = Instant::now();
     let (device, context, adapter_name) = match create_d3d11_device_for_monitor(hmonitor) {
         Ok(v) => v,
         Err(e) => {
@@ -176,7 +178,9 @@ fn run() {
             return;
         }
     };
+    let d3d_ms = t_d3d.elapsed().as_secs_f64() * 1000.0;
 
+    let t_cap = Instant::now();
     let mut source = match CaptureSource::open(&device, &context, hmonitor, fps, true, method) {
         Ok(s) => s,
         Err(e) => {
@@ -184,6 +188,7 @@ fn run() {
             return;
         }
     };
+    let capture_ms = t_cap.elapsed().as_secs_f64() * 1000.0;
     let capture_backend = source.backend_name().to_owned();
     let (src_w, src_h) = source.size();
     let (dst_w, dst_h) = (src_w & !1, src_h & !1);
@@ -195,6 +200,7 @@ fn run() {
             return;
         }
     };
+    let t_enc = Instant::now();
     let mut encoder = match VideoEncoder::new(
         &device,
         EncoderSettings {
@@ -211,6 +217,7 @@ fn run() {
             return;
         }
     };
+    let encoder_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
 
     let ring = match ReplayRing::new(storage, replay_secs, 2, &temp_dir) {
         Ok(r) => Arc::new(Mutex::new(r)),
@@ -312,6 +319,9 @@ fn run() {
                 });
                 have_format = true;
                 first_frame_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+                eprintln!(
+                    "startup_ms: d3d={d3d_ms:.1} capture={capture_ms:.1} encoder={encoder_ms:.1} first_frame={first_frame_ms:.1}"
+                );
             }
             guard.push_video(pkt);
             encoded += 1;

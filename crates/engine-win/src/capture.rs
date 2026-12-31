@@ -17,7 +17,7 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{E_NOTIMPL, E_POINTER, HMODULE, POINT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOTIMPL, E_POINTER, HMODULE, POINT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
@@ -28,12 +28,16 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5,
     IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS,
+    DESKTOP_CONTROL_FLAGS,
+};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -310,6 +314,35 @@ pub struct DxgiCapture {
     with_cursor: bool,
 }
 
+/// Attaches the calling thread to the active input desktop so DXGI Desktop Duplication
+/// succeeds even when launched from a different desktop context. Non-fatal if it fails
+/// (for example when the thread already owns a window or hook).
+fn attach_input_desktop() {
+    unsafe {
+        // DESKTOP_READOBJECTS (0x0001) | DESKTOP_SWITCHDESKTOP (0x0100)
+        if let Ok(hdesk) =
+            OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0x0101))
+        {
+            let _ = SetThreadDesktop(hdesk);
+            let _ = CloseDesktop(hdesk);
+        }
+    }
+}
+
+/// Prefers `IDXGIOutput5::DuplicateOutput1` (explicit BGRA8 format list) and falls back to
+/// `IDXGIOutput1::DuplicateOutput`.
+fn duplicate_output(output: &IDXGIOutput1, device: &ID3D11Device) -> Result<IDXGIOutputDuplication> {
+    unsafe {
+        if let Ok(output5) = output.cast::<IDXGIOutput5>() {
+            let formats = [DXGI_FORMAT_B8G8R8A8_UNORM];
+            if let Ok(dup) = output5.DuplicateOutput1(device, 0, &formats) {
+                return Ok(dup);
+            }
+        }
+        output.DuplicateOutput(device)
+    }
+}
+
 impl DxgiCapture {
     fn new(
         device: &ID3D11Device,
@@ -319,15 +352,65 @@ impl DxgiCapture {
     ) -> Result<Self> {
         unsafe {
             let adapter = device.cast::<IDXGIDevice>()?.GetAdapter()?;
+            let adapter_name = adapter
+                .GetDesc()
+                .map(|d| {
+                    let len = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+                    String::from_utf16_lossy(&d.Description[..len])
+                })
+                .unwrap_or_else(|_| "unknown-adapter".into());
             let mut idx = 0u32;
-            let output = loop {
+            let (output, output_name) = loop {
                 let out = adapter.EnumOutputs(idx)?;
-                if out.GetDesc()?.Monitor == monitor {
-                    break out.cast::<IDXGIOutput1>()?;
+                let desc = out.GetDesc()?;
+                if desc.Monitor == monitor {
+                    let len = desc
+                        .DeviceName
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(desc.DeviceName.len());
+                    let name = String::from_utf16_lossy(&desc.DeviceName[..len]);
+                    break (out.cast::<IDXGIOutput1>()?, name);
                 }
                 idx += 1;
             };
-            let dup = output.DuplicateOutput(device)?;
+
+            let mut last_err = None;
+            let mut dup = None;
+            for attempt in 0..3 {
+                attach_input_desktop();
+                match duplicate_output(&output, device) {
+                    Ok(d) => {
+                        dup = Some(d);
+                        break;
+                    }
+                    Err(e) if e.code() == E_ACCESSDENIED || e.code() == DXGI_ERROR_ACCESS_LOST => {
+                        eprintln!(
+                            "dxgi: DuplicateOutput attempt {}/3 failed on '{}' ({}): {e}",
+                            attempt + 1,
+                            adapter_name,
+                            output_name
+                        );
+                        last_err = Some(e);
+                        if attempt < 2 {
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            let Some(dup) = dup else {
+                let e = last_err.unwrap();
+                let hint = if e.code() == E_ACCESSDENIED {
+                    " (E_ACCESSDENIED: secure desktop/UAC, lock screen, or duplicator limit reached)"
+                } else {
+                    " (DXGI_ERROR_ACCESS_LOST)"
+                };
+                return Err(Error::new(
+                    e.code(),
+                    format!("DuplicateOutput failed on '{adapter_name}' ({output_name}): {e}{hint}"),
+                ));
+            };
             let desc = dup.GetDesc();
             if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY
                 && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED
@@ -359,7 +442,8 @@ impl DxgiCapture {
             let Some(dup) = self.duplication.clone() else {
                 self.retries += 1;
                 if self.retries % 15 == 0 {
-                    if let Ok(new_dup) = self.output.DuplicateOutput(&self.device) {
+                    attach_input_desktop();
+                    if let Ok(new_dup) = duplicate_output(&self.output, &self.device) {
                         let desc = new_dup.GetDesc();
                         if (desc.ModeDesc.Width, desc.ModeDesc.Height) != (self.width, self.height) {
                             return Ok(NextFrame::Changed);
