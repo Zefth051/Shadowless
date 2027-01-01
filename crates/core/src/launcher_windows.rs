@@ -120,7 +120,7 @@ fn message(text: &str) {
     unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
-/// A running Core can be busy for a while answering a request: EngineHost allows 36 s for replay-start, and capture
+/// A running Core can be busy for a while answering a request: capture
 /// readiness waits up to 5 s per method. A launch sent then must wait, not report that Shadowless did not answer.
 /// An absent Core still fails at once (no pipe).
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(40);

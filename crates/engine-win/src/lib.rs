@@ -8,15 +8,13 @@
 //!   (H.264/HEVC on NVIDIA, AMD, Intel) with software MFT fallback.
 //! - `ring`: compressed replay buffer in temporary disk segments (default, low RAM) or RAM, with
 //!   immediate `set_replay_secs` pruning on live changes.
-//! - `audio`: WASAPI loopback (system) + microphone capture on the shared QPC clock, structured for
-//!   future `PROCESS_LOOPBACK` stems and `crates/dfn-capi` (`DeepFilterNet3`).
+//! - `audio`: WASAPI loopback (system) + microphone capture on the shared QPC clock.
 //! - `mux`: `IMFSinkWriter` MP4 writer with direct video stream-copy and independent AAC tracks.
 //! - `recorder`: recordings, written to fragmented MP4 while they happen.
 //!
 //! Certain WinRT/Media Foundation/DXGI HLSL cursor patterns are adapted from `kleo6647/Crust` (MIT).
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 pub mod display;
 pub mod recovery;
@@ -110,56 +108,4 @@ pub enum VideoCodec {
     #[default]
     H264,
     Hevc,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EngineConfig {
-    /// Persistent monitor ID from `display::list_monitors()`, or empty for primary monitor.
-    pub monitor_id: String,
-    pub method: CaptureMethod,
-    pub codec: VideoCodec,
-    pub fps: u32,
-    pub bitrate_kbps: u32,
-    pub replay_secs: u32,
-    pub storage: ReplayStorage,
-    pub cursor: bool,
-    pub system_audio: bool,
-    pub mic_audio: bool,
-    pub output_dir: PathBuf,
-    pub temp_dir: PathBuf,
-}
-
-impl Default for EngineConfig {
-    fn default() -> Self {
-        let base = std::env::temp_dir().join("shadowless-engine-win");
-        Self {
-            monitor_id: String::new(),
-            method: CaptureMethod::Auto,
-            codec: VideoCodec::H264,
-            fps: 60,
-            bitrate_kbps: 20_000,
-            replay_secs: 120,
-            storage: ReplayStorage::Disk,
-            cursor: true,
-            system_audio: true,
-            mic_audio: true,
-            output_dir: base.clone(),
-            temp_dir: base,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct EngineStats {
-    pub capture_backend: String,
-    pub encoder_name: String,
-    pub encoder_hardware: bool,
-    pub codec_actual: String,
-    pub monitor: display::MonitorInfo,
-    pub first_frame_ms: f64,
-    pub frames_encoded: u64,
-    pub frames_dropped: u64,
-    pub working_set_mb: f64,
-    pub private_bytes_mb: f64,
-    pub cpu_percent_total: f64,
 }

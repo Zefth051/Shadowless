@@ -75,7 +75,7 @@ pub fn recorder_engine_info(binary: &std::path::Path) -> contracts::EngineInfo {
 
 
 pub use contracts::{
-    AudioPlan, BackendError, Capabilities, CaptureBackend, EngineHostState, Event, State,
+    AudioPlan, BackendError, Capabilities, CaptureBackend, Event, State,
 };
 #[cfg(windows)]
 pub use game_windows::foreground_game;

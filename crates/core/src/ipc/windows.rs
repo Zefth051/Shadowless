@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, HANDLE, WAIT_FAILED,
+    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_FAILED,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
@@ -23,7 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT,
 };
@@ -359,31 +359,6 @@ pub(crate) fn open_client(name: &[u16], access: u32) -> io::Result<OwnedHandle> 
     }
 }
 
-pub(crate) fn connect_to_child(name: &[u16], child_pid: u32) -> io::Result<PipeStream> {
-    // PeekNamedPipe requires GENERIC_READ. Keep the write grant to data only.
-    let pipe = open_client(name, GENERIC_READ | FILE_WRITE_DATA).map_err(|err| {
-        if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) {
-            io::Error::new(ErrorKind::WouldBlock, err)
-        } else {
-            err
-        }
-    })?;
-    // EngineHost uses a current-user DACL. Authenticate the launched
-    // process using the kernel's server PID before sending any protocol data.
-    let mut server_pid = 0;
-    // SAFETY: the pipe handle and output pointer are valid for the call.
-    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server_pid) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if server_pid != child_pid {
-        return Err(io::Error::new(
-            ErrorKind::PermissionDenied,
-            "EngineHost pipe belongs to a different process",
-        ));
-    }
-    Ok(PipeStream::new(pipe))
-}
-
 fn listen(
     name: &[u16],
     mut pipe: OwnedHandle,
@@ -483,34 +458,6 @@ impl PipeStream {
         }
     }
 
-    pub(crate) fn pending_bytes(&self) -> io::Result<u32> {
-        let mut available = 0;
-        // SAFETY: the overlapped pipe handle is live and only available bytes are requested.
-        if unsafe {
-            PeekNamedPipe(
-                self.pipe.as_raw_handle(),
-                null_mut(),
-                0,
-                null_mut(),
-                &mut available,
-                null_mut(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(available)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn drain_fixture(&self) -> io::Result<()> {
-        use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
-        // SAFETY: the server handle is live. The fixture's owning job bounds the wait.
-        if unsafe { FlushFileBuffers(self.pipe.as_raw_handle()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
 }
 
 pub(crate) fn millis_until(deadline: Instant) -> u32 {
@@ -637,25 +584,6 @@ fn io_operation(
         GetOverlappedResult(handle, operation, &mut count, 1);
         Err(err)
     }
-}
-
-#[cfg(test)]
-pub(crate) fn accept_engine_fixture(name: &str, deadline: Instant) -> io::Result<PipeStream> {
-    let endpoint = pipe_name(Path::new(&format!("{PIPE_PREFIX}{name}")))?;
-    let acl = PrivateAcl::new(&current_user_sid()?)?;
-    let pipe = create_pipe(&endpoint, &acl, true)?;
-    let connected = io_operation(&pipe, None, millis_until(deadline), |handle, op| {
-        // SAFETY: the pipe and operation remain live through completion.
-        unsafe { ConnectNamedPipe(handle, op) }
-    });
-    if let Err(err) = connected {
-        if err.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
-            return Err(err);
-        }
-    }
-    let mut pipe = PipeStream::new(pipe);
-    pipe.set_deadline(deadline);
-    Ok(pipe)
 }
 
 #[cfg(test)]

@@ -2,8 +2,6 @@
 //!
 //! Track 0: System loopback (`eRender` + `AUDCLNT_STREAMFLAGS_LOOPBACK`).
 //! Track 1: Microphone (`eCapture`).
-//! Interfaces are intentionally shaped to add `ProcessLoopback(pid)` (Game/Chat/Music stems)
-//! and an optional `MicProcessor` (`crates/dfn-capi` DeepFilterNet3) in `v0.1.1`.
 
 use crate::ring::{AudioPacket, ReplayRing};
 use crate::{qpc_now, SECOND};
@@ -21,21 +19,6 @@ pub const CHANNELS: u16 = 2;
 pub const BLOCK_ALIGN: i64 = 4; // stereo S16LE
 
 const DRIFT_TOLERANCE: i64 = SECOND / 25; // 40 ms
-
-/// Describes the capture source for one independent audio track.
-#[derive(Debug, Clone)]
-pub enum AudioTrackSource {
-    DefaultSystemLoopback,
-    DefaultMicrophone,
-    /// Reserved for `v0.1.1` per-app stems (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`).
-    #[allow(dead_code)]
-    ProcessLoopback(u32),
-}
-
-/// Optional in-place microphone processor hook (e.g. `DeepFilterNet3` from `crates/dfn-capi`).
-pub trait MicProcessor: Send {
-    fn process_s16le_stereo(&mut self, pcm: &mut [u8]);
-}
 
 #[derive(Default)]
 struct TimestampOffset(i64);
