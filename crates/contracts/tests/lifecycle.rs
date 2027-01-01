@@ -258,3 +258,32 @@ fn combined_mode_starts_by_enabling_replay() {
     assert_eq!(supervisor.save_clip(), Ok(()));
     assert!(matches!(next(&events), Event::ClipSaved { .. }));
 }
+
+/// What the native Windows engine does when its capture thread gives up or panics.
+#[test]
+fn a_final_engine_error_leaves_replay_at_once_and_save_says_not_running() {
+    struct Engine(mpsc::Sender<EventSink>);
+    impl CaptureBackend for Engine {
+        fn capabilities(&self) -> Capabilities { Capabilities::default() }
+        fn start(&mut self, _: CaptureMode, _: &AudioPlan) -> Result<(), BackendError> { Ok(()) }
+        fn save_clip(&mut self) -> Result<(), BackendError> { Ok(()) }
+        fn stop(&mut self) {}
+        fn events(&mut self, sink: EventSink) { let _ = self.0.send(sink); }
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let supervisor = Supervisor::new(Engine(tx), policy(3));
+    let events = supervisor.subscribe();
+    state(&events, State::Stopped);
+    assert_eq!(supervisor.start(CaptureMode::Replay, AudioPlan::Mixed), Ok(()));
+    state(&events, State::Starting);
+    state(&events, State::Replaying);
+
+    let sink = rx.recv_timeout(EXPECT_EVENT_WITHIN).unwrap();
+    let error = BackendError::Transient("capture thread panicked: test".into());
+    sink(Event::Failed(error.clone()));
+    state(&events, State::Failed);
+    assert_eq!(next(&events), Event::Failed(error));
+    assert!(!supervisor.capture_state().unwrap().replay_active);
+    assert_eq!(supervisor.save_clip(), Err(BackendError::NotRunning));
+}

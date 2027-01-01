@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub mod display;
+pub mod recovery;
 pub mod ring;
 
 #[cfg(windows)]

@@ -6,7 +6,7 @@ use contracts::{
     CaptureCapabilities, CaptureConfig, CaptureMode, EffectiveCapture, Event, EventSink, Monitor,
     Range, Resolution, WindowsCaptureCapabilities,
 };
-use shadowless_engine_win::session::{CaptureSession, SessionConfig};
+use shadowless_engine_win::session::{CaptureSession, SaveError, SessionConfig};
 use shadowless_engine_win::{display, CaptureMethod, ReplayStorage, VideoCodec};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -158,6 +158,14 @@ impl WindowsNativeBackend {
     }
 }
 
+/// `NotRunning` makes the supervisor leave the capturing state, so Core and the overlay follow.
+fn save_error(error: SaveError) -> BackendError {
+    match error {
+        SaveError::NotRunning => BackendError::NotRunning,
+        SaveError::Failed(reason) => BackendError::Transient(reason),
+    }
+}
+
 fn resolve_audio_flags(audio: &AudioConfig) -> (bool, bool) {
     let mic = audio.mic_enabled.unwrap_or(true);
     (true, mic)
@@ -247,7 +255,7 @@ impl CaptureBackend for WindowsNativeBackend {
     fn save_clip(&mut self) -> Result<(), BackendError> {
         let session = self.session.as_ref().ok_or(BackendError::NotRunning)?;
         let path = self.next_clip_path("Shadowless");
-        let saved = session.save_clip(path).map_err(BackendError::Transient)?;
+        let saved = session.save_clip(path).map_err(save_error)?;
         if let Some(sink) = &self.events {
             sink(Event::ClipSaved {
                 path: saved,
@@ -282,7 +290,7 @@ impl CaptureBackend for WindowsNativeBackend {
                 }),
                 Err(e) => {
                     session.stop();
-                    return Err(BackendError::Transient(e));
+                    return Err(save_error(e));
                 }
             }
         }

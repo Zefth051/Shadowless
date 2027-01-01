@@ -29,7 +29,7 @@ mod win {
     use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR,
-        MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY, VREFRESH,
+        MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, VREFRESH,
     };
 
     struct EnumEntry {
@@ -170,6 +170,13 @@ mod win {
         monitors
     }
 
+    /// The monitor with exactly this id, or `None` while it is not connected.
+    pub fn find_monitor_by_id(id: &str) -> Option<(HMONITOR, MonitorInfo)> {
+        let m = list_monitors().into_iter().find(|m| m.id == id)?;
+        let hm = unsafe { MonitorFromPoint(POINT { x: m.left, y: m.top }, MONITOR_DEFAULTTONULL) };
+        (!hm.is_invalid()).then_some((hm, m))
+    }
+
     pub fn find_monitor(wanted_id: &str) -> (HMONITOR, MonitorInfo) {
         let all = list_monitors();
         if !wanted_id.is_empty() {
@@ -219,7 +226,7 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{find_monitor, list_monitors};
+pub use win::{find_monitor, find_monitor_by_id, list_monitors};
 
 #[cfg(not(windows))]
 pub fn list_monitors() -> Vec<MonitorInfo> {

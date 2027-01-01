@@ -49,6 +49,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 pub enum NextFrame {
     New,
     Same,
+    /// The display mode changed or access was lost: the source must be reopened.
     Changed,
 }
 
@@ -128,7 +129,7 @@ pub enum CaptureSource {
 /// How long a start may wait for Windows (or the user) to answer the borderless request.
 const BORDERLESS_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn describe(e: &Error) -> String {
+pub(crate) fn describe(e: &Error) -> String {
     format!("{:#010x} {}", e.code().0 as u32, e.message())
 }
 
@@ -197,7 +198,22 @@ impl CaptureSource {
         method: CaptureMethod,
         log: &dyn Fn(String),
     ) -> Result<Self> {
-        let dxgi = || DxgiCapture::new(device, context, monitor, cursor).map(Self::Dxgi);
+        Self::open_with(device, context, monitor, fps, cursor, method, 3, log)
+    }
+
+    /// `dxgi_attempts`: 1 when the caller has its own retry loop and must not block.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        monitor: HMONITOR,
+        fps: u32,
+        cursor: bool,
+        method: CaptureMethod,
+        dxgi_attempts: u32,
+        log: &dyn Fn(String),
+    ) -> Result<Self> {
+        let dxgi = || DxgiCapture::new(device, context, monitor, cursor, dxgi_attempts).map(Self::Dxgi);
         let wgc = || {
             let wgc = WgcCapture::new(device, monitor, fps, cursor, log)?;
             wgc.start()?;
@@ -215,6 +231,13 @@ impl CaptureSource {
             Self::Wgc(w) if w.borderless => "wgc-borderless",
             Self::Wgc(_) => "wgc-bordered",
             Self::Dxgi(_) => "dxgi",
+        }
+    }
+
+    pub fn method(&self) -> CaptureMethod {
+        match self {
+            Self::Wgc(_) => CaptureMethod::Wgc,
+            Self::Dxgi(_) => CaptureMethod::Dxgi,
         }
     }
 
@@ -300,8 +323,11 @@ impl WgcCapture {
         let mut status = NextFrame::Same;
         let mut latest_tex = None;
         for _ in 0..3 {
-            let Ok(frame) = self.pool.TryGetNextFrame() else {
-                break;
+            let frame = match self.pool.TryGetNextFrame() {
+                Ok(frame) => frame,
+                // "No frame yet" arrives as an error with a success code.
+                Err(e) if e.code().is_ok() => break,
+                Err(e) => return Err(e),
             };
             if frame.ContentSize()? != self.size {
                 return Ok((NextFrame::Changed, None));
@@ -375,9 +401,8 @@ fn compile_hlsl(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
 pub struct DxgiCapture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    output: IDXGIOutput1,
-    duplication: Option<IDXGIOutputDuplication>,
-    retries: u32,
+    duplication: IDXGIOutputDuplication,
+    delivered: bool,
     pub width: u32,
     pub height: u32,
     pub picture: ID3D11Texture2D,
@@ -421,6 +446,7 @@ impl DxgiCapture {
         context: &ID3D11DeviceContext,
         monitor: HMONITOR,
         with_cursor: bool,
+        attempts: u32,
     ) -> Result<Self> {
         unsafe {
             let adapter = device.cast::<IDXGIDevice>()?.GetAdapter()?;
@@ -449,7 +475,7 @@ impl DxgiCapture {
 
             let mut last_err = None;
             let mut dup = None;
-            for attempt in 0..3 {
+            for attempt in 0..attempts {
                 attach_input_desktop();
                 match duplicate_output(&output, device) {
                     Ok(d) => {
@@ -457,14 +483,17 @@ impl DxgiCapture {
                         break;
                     }
                     Err(e) if e.code() == E_ACCESSDENIED || e.code() == DXGI_ERROR_ACCESS_LOST => {
-                        eprintln!(
-                            "dxgi: DuplicateOutput attempt {}/3 failed on '{}' ({}): {e}",
-                            attempt + 1,
-                            adapter_name,
-                            output_name
-                        );
+                        // A caller that retries on its own also logs on its own.
+                        if attempts > 1 {
+                            eprintln!(
+                                "dxgi: DuplicateOutput attempt {}/{attempts} failed on '{}' ({}): {e}",
+                                attempt + 1,
+                                adapter_name,
+                                output_name
+                            );
+                        }
                         last_err = Some(e);
-                        if attempt < 2 {
+                        if attempt + 1 < attempts {
                             std::thread::sleep(std::time::Duration::from_millis(150));
                         }
                     }
@@ -496,9 +525,8 @@ impl DxgiCapture {
             Ok(Self {
                 device: device.clone(),
                 context: context.clone(),
-                output,
-                duplication: Some(dup),
-                retries: 0,
+                duplication: dup,
+                delivered: false,
                 width,
                 height,
                 picture,
@@ -511,29 +539,12 @@ impl DxgiCapture {
 
     fn next(&mut self) -> Result<NextFrame> {
         unsafe {
-            let Some(dup) = self.duplication.clone() else {
-                self.retries += 1;
-                if self.retries % 15 == 0 {
-                    attach_input_desktop();
-                    if let Ok(new_dup) = duplicate_output(&self.output, &self.device) {
-                        let desc = new_dup.GetDesc();
-                        if (desc.ModeDesc.Width, desc.ModeDesc.Height) != (self.width, self.height) {
-                            return Ok(NextFrame::Changed);
-                        }
-                        self.duplication = Some(new_dup);
-                    }
-                }
-                return Ok(NextFrame::Same);
-            };
+            let dup = self.duplication.clone();
             let (mut info, mut resource) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
             match dup.AcquireNextFrame(0, &mut info, &mut resource) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(NextFrame::Same),
-                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                    self.duplication = None;
-                    self.retries = 14;
-                    return Ok(NextFrame::Same);
-                }
+                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Ok(NextFrame::Changed),
                 Err(e) => return Err(e),
             }
             let result = self.copy_frame(&dup, &info, resource);
@@ -563,8 +574,10 @@ impl DxgiCapture {
             if self.with_cursor && self.cursor.visible {
                 self.cursor.draw(&self.context, &self.target);
             }
+            // The first image counts even on a still desktop: recovery waits for it.
+            let first = !std::mem::replace(&mut self.delivered, true);
             Ok(
-                if info.LastPresentTime != 0 || info.LastMouseUpdateTime != 0 {
+                if first || info.LastPresentTime != 0 || info.LastMouseUpdateTime != 0 {
                     NextFrame::New
                 } else {
                     NextFrame::Same

@@ -499,7 +499,10 @@ impl VideoEncoder {
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         unsafe {
-            let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+            // A lost device never reports the end of the drain.
+            if self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).is_err() {
+                return;
+            }
             while Instant::now() < deadline {
                 match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
                     Ok(ev) => match MF_EVENT_TYPE(ev.GetType().unwrap_or(0) as i32) {
@@ -667,6 +670,17 @@ fn take_output(transform: &IMFTransform, alloc_size: Option<u32>) -> Result<Opti
     }
 }
 
+/// True when an Annex-B access unit holds an IDR slice (any random access picture for HEVC).
+pub fn is_idr(data: &[u8], hevc: bool) -> bool {
+    data.windows(4).filter(|w| w[..3] == [0, 0, 1]).any(|w| {
+        if hevc {
+            matches!((w[3] >> 1) & 63, 16..=21)
+        } else {
+            w[3] & 31 == 5
+        }
+    })
+}
+
 /// Extracts SPS/PPS (and VPS for HEVC) Annex-B NAL units from an encoded keyframe.
 pub fn extract_parameter_sets(data: &[u8], hevc: bool) -> Vec<u8> {
     let starts: Vec<usize> = (0..data.len().saturating_sub(3))
@@ -690,4 +704,20 @@ pub fn extract_parameter_sets(data: &[u8], hevc: bool) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idr_is_told_apart_from_parameter_sets_and_p_slices() {
+        let sps_pps = [0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2];
+        let with = |nal: u8| [&sps_pps[..], &[0, 0, 1, nal, 9]].concat();
+        assert!(is_idr(&with(0x65), false));
+        assert!(!is_idr(&with(0x41), false));
+        assert!(!is_idr(&sps_pps, false));
+        assert!(is_idr(&[0, 0, 1, 19 << 1, 1], true));
+        assert!(!is_idr(&[0, 0, 1, 1 << 1, 1], true));
+    }
 }

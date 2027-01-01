@@ -2,22 +2,28 @@
 //!
 //! Keeps all COM / Media Foundation / D3D11 / Win32 calls inside `shadowless-engine-win` so
 //! `shadowless-core` stays free of duplicated platform glue.
+//!
+//! A display mode change or a lost GPU device does not end the session: see `recovery`. The output keeps
+//! the resolution it started with, so the buffered replay stays valid.
 
 use crate::audio;
-use crate::capture::{create_d3d11_device_for_monitor, CaptureSource, NextFrame};
+use crate::capture::{create_d3d11_device_for_monitor, describe, CaptureSource, NextFrame};
 use crate::display::{self, MonitorInfo};
-use crate::encode::{extract_parameter_sets, EncoderSettings, GpuConverter, VideoEncoder};
+use crate::encode::{extract_parameter_sets, is_idr, EncoderSettings, GpuConverter, VideoEncoder};
 use crate::mux;
+use crate::recovery::{Failure, Level, Recovery, Step};
 use crate::ring::{ReplayRing, VideoFormat};
 use crate::{qpc_now, CaptureMethod, ReplayStorage, VideoCodec, SECOND};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_FULL, MF_VERSION};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoIncrementMTAUsage, CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
     CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
@@ -48,14 +54,29 @@ pub struct SessionInfo {
     pub monitor: MonitorInfo,
 }
 
-pub enum SessionCommand {
+/// Why `save_clip` wrote no file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// The capture thread has ended, so there is no buffer left to save.
+    NotRunning,
+    Failed(String),
+}
+
+enum SessionCommand {
     SaveClip {
         path: PathBuf,
         reply: mpsc::Sender<Result<PathBuf, String>>,
     },
     SetReplaySecs(u32),
     Stop,
+    #[cfg(test)]
+    Inject(Level),
+    #[cfg(test)]
+    Panic,
 }
+
+type Callback = Arc<dyn Fn(String) + Send + Sync>;
+type Ready = mpsc::Sender<Result<(SessionInfo, Arc<Mutex<ReplayRing>>), String>>;
 
 pub struct CaptureSession {
     pub info: SessionInfo,
@@ -72,15 +93,19 @@ impl CaptureSession {
         on_error: impl Fn(String) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         crate::enable_per_monitor_dpi_awareness();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(SessionInfo, Arc<Mutex<ReplayRing>>), String>>();
+        let (ready_tx, ready_rx): (Ready, _) = mpsc::channel();
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
+        let (on_diag, on_error): (Callback, Callback) = (Arc::new(on_diag), Arc::new(on_error));
 
         let worker = thread::Builder::new()
             .name("engine-win-capture".into())
             .spawn(move || {
-                run_session(config, ready_tx, cmd_rx, stop_flag, Arc::new(on_diag), Arc::new(on_error));
+                let started = AtomicBool::new(false);
+                report_panic(&started, &stop_flag, &on_error, || {
+                    run_session(config, ready_tx, cmd_rx, &started, &stop_flag, &on_diag, &on_error)
+                });
             })
             .map_err(|e| format!("failed to spawn capture thread: {e}"))?;
 
@@ -98,18 +123,22 @@ impl CaptureSession {
     }
 
     pub fn set_replay_secs(&self, secs: u32) {
-        self.ring.lock().unwrap().set_replay_secs(secs);
+        // Poisoned only if the capture thread panicked, which is reported through `on_error`.
+        if let Ok(mut ring) = self.ring.lock() {
+            ring.set_replay_secs(secs);
+        }
         let _ = self.commands.send(SessionCommand::SetReplaySecs(secs));
     }
 
-    pub fn save_clip(&self, path: PathBuf) -> Result<PathBuf, String> {
+    pub fn save_clip(&self, path: PathBuf) -> Result<PathBuf, SaveError> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.commands
             .send(SessionCommand::SaveClip { path, reply: reply_tx })
-            .map_err(|_| "capture session is not running".to_owned())?;
+            .map_err(|_| SaveError::NotRunning)?;
         reply_rx
             .recv()
-            .map_err(|_| "capture session stopped while saving clip".to_owned())?
+            .map_err(|_| SaveError::NotRunning)?
+            .map_err(SaveError::Failed)
     }
 
     pub fn stop(mut self) {
@@ -144,114 +173,228 @@ fn save_from_ring(ring: &Arc<Mutex<ReplayRing>>, path: &Path) -> Result<PathBuf,
     Ok(path.to_path_buf())
 }
 
-fn run_session(
-    config: SessionConfig,
-    ready_tx: mpsc::Sender<Result<(SessionInfo, Arc<Mutex<ReplayRing>>), String>>,
-    cmd_rx: mpsc::Receiver<SessionCommand>,
-    stop: Arc<AtomicBool>,
-    on_diag: Arc<dyn Fn(String) + Send + Sync>,
-    on_error: Arc<dyn Fn(String) + Send + Sync>,
-) {
-    let t_start = Instant::now();
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
-            let _ = ready_tx.send(Err(format!("MFStartup failed: {e}")));
-            CoUninitialize();
-            return;
+/// Runs the capture thread body. A panic is reported like any other fatal error, so Core and the overlay
+/// never keep showing a replay that no longer exists. Before `started`, `start` itself returns the error.
+fn report_panic(started: &AtomicBool, stop: &AtomicBool, on_error: &Callback, body: impl FnOnce()) {
+    if let Err(panic) = catch_unwind(AssertUnwindSafe(body)) {
+        stop.store(true, Ordering::Relaxed);
+        if started.load(Ordering::Relaxed) {
+            let text = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown panic");
+            on_error(format!("capture thread panicked: {text}"));
         }
     }
+}
 
-    let (hmonitor, monitor) = display::find_monitor(&config.monitor_id);
-    let t_d3d = Instant::now();
-    let (device, context, adapter_name) = match create_d3d11_device_for_monitor(hmonitor) {
+/// COM and Media Foundation for the current thread. Declared first so it is released last.
+struct MediaRuntime;
+
+impl MediaRuntime {
+    fn start() -> Result<Self, String> {
+        // Without this, the last `CoUninitialize` unloads GraphicsCapture.dll while WGC's own threads are
+        // still leaving it, and the process crashes. Kept for the life of the process on purpose.
+        static KEEP_MTA: Once = Once::new();
+        KEEP_MTA.call_once(|| {
+            let _ = unsafe { CoIncrementMTAUsage() };
+        });
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+                CoUninitialize();
+                return Err(format!("MFStartup failed: {e}"));
+            }
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for MediaRuntime {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MFShutdown();
+            CoUninitialize();
+        }
+    }
+}
+
+/// Stops and joins the audio thread, also while unwinding.
+struct AudioThread<'a> {
+    stop: &'a AtomicBool,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for AudioThread<'_> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct Timer(HANDLE);
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Fixed for the whole session, whatever the display does.
+struct Output {
+    width: u32,
+    height: u32,
+    fps: u32,
+}
+
+/// Fields drop in order: everything that uses the device goes before it.
+struct Video {
+    /// `None` after the encoder or its device was lost.
+    encoder: Option<VideoEncoder>,
+    converter: GpuConverter,
+    /// `None` while capture is lost.
+    source: Option<CaptureSource>,
+    context: ID3D11DeviceContext,
+    device: ID3D11Device,
+}
+
+fn open_encoder(device: &ID3D11Device, config: &SessionConfig, out: &Output) -> windows::core::Result<VideoEncoder> {
+    VideoEncoder::new(
+        device,
+        EncoderSettings {
+            width: out.width,
+            height: out.height,
+            fps: out.fps,
+            bitrate_bps: config.bitrate_kbps.max(1_000) * 1000,
+            codec: config.codec,
+        },
+    )
+}
+
+impl Video {
+    /// One attempt to capture `monitor_id` again. On error the lost parts stay `None`.
+    fn reopen(
+        &mut self,
+        level: Level,
+        method: CaptureMethod,
+        monitor_id: &str,
+        config: &SessionConfig,
+        out: &Output,
+        on_diag: &Callback,
+    ) -> Result<(), (Failure, String)> {
+        let fail = |what: &str, e: windows::core::Error| {
+            let kind = if e.code() == E_ACCESSDENIED { Failure::Denied } else { Failure::Other };
+            (kind, format!("{what} failed: {}", describe(&e)))
+        };
+        // Never the primary monitor instead: that would record a screen nobody chose.
+        let (hmonitor, _) = display::find_monitor_by_id(monitor_id)
+            .ok_or_else(|| (Failure::MonitorMissing, "the monitor is not connected".to_owned()))?;
+        let (device, context) = match level {
+            Level::Capture => (self.device.clone(), self.context.clone()),
+            Level::Device => create_d3d11_device_for_monitor(hmonitor)
+                .map(|(device, context, _)| (device, context))
+                .map_err(|e| fail("D3D11CreateDevice", e))?,
+        };
+        let log = |msg: String| on_diag(msg);
+        let source = CaptureSource::open_with(&device, &context, hmonitor, out.fps, config.cursor, method, 1, &log)
+            .map_err(|e| fail("reopening capture", e))?;
+        let (src_w, src_h) = source.size();
+        let converter = GpuConverter::new(&device, &context, src_w, src_h, out.width, out.height, out.fps)
+            .map_err(|e| fail("GpuConverter::new", e))?;
+        if level == Level::Device {
+            // Released first: hardware encoders allow few sessions at once.
+            self.encoder = None;
+            self.encoder = Some(open_encoder(&device, config, out).map_err(|e| fail("VideoEncoder::new", e))?);
+        }
+        self.converter = converter;
+        self.source = Some(source);
+        self.context = context;
+        self.device = device;
+        Ok(())
+    }
+
+    /// The level needed after `error`, which a lost device can surface anywhere.
+    fn level_for(&self, error: &windows::core::Error, at_least: Level) -> (Level, String) {
+        match unsafe { self.device.GetDeviceRemovedReason() } {
+            Ok(()) => (at_least, describe(error)),
+            Err(reason) => (Level::Device, describe(&reason)),
+        }
+    }
+}
+
+fn run_session(
+    config: SessionConfig,
+    ready_tx: Ready,
+    cmd_rx: mpsc::Receiver<SessionCommand>,
+    started: &AtomicBool,
+    stop: &Arc<AtomicBool>,
+    on_diag: &Callback,
+    on_error: &Callback,
+) {
+    let t_start = Instant::now();
+    macro_rules! init {
+        ($result:expr, $what:literal) => {
+            match $result {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!(concat!($what, " failed: {}"), e)));
+                    return;
+                }
+            }
+        };
+    }
+    let _runtime = match MediaRuntime::start() {
         Ok(v) => v,
         Err(e) => {
-            let _ = ready_tx.send(Err(format!("D3D11CreateDevice failed: {e}")));
-            unsafe {
-                let _ = MFShutdown();
-                CoUninitialize();
-            }
+            let _ = ready_tx.send(Err(e));
             return;
         }
     };
+
+    let (hmonitor, monitor) = display::find_monitor(&config.monitor_id);
+    let t_d3d = Instant::now();
+    let (device, context, adapter_name) = init!(create_d3d11_device_for_monitor(hmonitor), "D3D11CreateDevice");
     let d3d_ms = t_d3d.elapsed().as_secs_f64() * 1000.0;
 
     let fps = config.fps.max(1);
     let t_cap = Instant::now();
-    let mut source = match CaptureSource::open(&device, &context, hmonitor, fps, config.cursor, config.method, &|msg| on_diag(msg)) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = ready_tx.send(Err(format!("CaptureSource::open failed: {e}")));
-            unsafe {
-                let _ = MFShutdown();
-                CoUninitialize();
-            }
-            return;
-        }
-    };
+    let source = init!(
+        CaptureSource::open(&device, &context, hmonitor, fps, config.cursor, config.method, &|msg| on_diag(msg)),
+        "CaptureSource::open"
+    );
     let capture_ms = t_cap.elapsed().as_secs_f64() * 1000.0;
     let capture_backend = source.backend_name().to_owned();
+    let mut working_method = source.method();
     let (src_w, src_h) = source.size();
-    let (dst_w, dst_h) = (src_w & !1, src_h & !1);
+    let out = Output { width: src_w & !1, height: src_h & !1, fps };
 
-    let mut converter = match GpuConverter::new(&device, &context, src_w, src_h, dst_w, dst_h, fps) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = ready_tx.send(Err(format!("GpuConverter::new failed: {e}")));
-            unsafe {
-                let _ = MFShutdown();
-                CoUninitialize();
-            }
-            return;
-        }
-    };
-
+    let converter = init!(
+        GpuConverter::new(&device, &context, src_w, src_h, out.width, out.height, fps),
+        "GpuConverter::new"
+    );
     let t_enc = Instant::now();
-    let mut encoder = match VideoEncoder::new(
-        &device,
-        EncoderSettings {
-            width: dst_w,
-            height: dst_h,
-            fps,
-            bitrate_bps: config.bitrate_kbps.max(1_000) * 1000,
-            codec: config.codec,
-        },
-    ) {
-        Ok(e) => e,
-        Err(e) => {
-            let _ = ready_tx.send(Err(format!("VideoEncoder::new failed: {e}")));
-            unsafe {
-                let _ = MFShutdown();
-                CoUninitialize();
-            }
-            return;
-        }
-    };
+    let encoder = init!(open_encoder(&device, &config, &out), "VideoEncoder::new");
     let encoder_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
 
-    let ring = match ReplayRing::new(config.storage, config.replay_secs.max(5), 2, &config.temp_dir) {
-        Ok(r) => Arc::new(Mutex::new(r)),
-        Err(e) => {
-            let _ = ready_tx.send(Err(format!("ReplayRing::new failed: {e}")));
-            unsafe {
-                let _ = MFShutdown();
-                CoUninitialize();
-            }
-            return;
-        }
-    };
+    let ring = Arc::new(Mutex::new(init!(
+        ReplayRing::new(config.storage, config.replay_secs.max(5), 2, &config.temp_dir),
+        "ReplayRing::new"
+    )));
 
-    let enc_hevc = encoder.hevc;
-    let enc_bitrate = encoder.bitrate_bps;
     let info = SessionInfo {
         capture_backend: capture_backend.clone(),
         adapter_name: adapter_name.clone(),
         encoder_name: encoder.name.clone(),
         encoder_hardware: encoder.hardware,
-        codec_actual: if enc_hevc { "hevc".into() } else { "h264".into() },
+        codec_actual: if encoder.hevc { "hevc".into() } else { "h264".into() },
         monitor: monitor.clone(),
     };
+    let mut video = Video { encoder: Some(encoder), converter, source: Some(source), context, device };
     on_diag(format!(
         "native-win started: backend={capture_backend} adapter='{adapter_name}' encoder='{}' hw={} \
          monitor='{}' ({}x{}@{}Hz) storage={:?} replay_secs={} d3d={d3d_ms:.1}ms capture={capture_ms:.1}ms encoder={encoder_ms:.1}ms",
@@ -263,24 +406,20 @@ fn run_session(
     let audio_diag = on_diag.clone();
     let sys_audio = config.system_audio;
     let mic_audio = config.mic_audio;
-    let audio_thread = thread::Builder::new()
-        .name("engine-win-audio".into())
-        .spawn(move || {
-            audio::run_audio_capture(audio_ring, sys_audio, mic_audio, audio_stop, move |msg| {
-                audio_diag(format!("audio: {msg}"));
-            });
-        })
-        .ok();
+    let audio = AudioThread {
+        stop,
+        handle: thread::Builder::new()
+            .name("engine-win-audio".into())
+            .spawn(move || {
+                audio::run_audio_capture(audio_ring, sys_audio, mic_audio, audio_stop, move |msg| {
+                    audio_diag(format!("audio: {msg}"));
+                });
+            })
+            .ok(),
+    };
 
+    started.store(true, Ordering::Relaxed);
     if ready_tx.send(Ok((info, ring.clone()))).is_err() {
-        stop.store(true, Ordering::Relaxed);
-        if let Some(t) = audio_thread {
-            let _ = t.join();
-        }
-        unsafe {
-            let _ = MFShutdown();
-            CoUninitialize();
-        }
         return;
     }
 
@@ -292,20 +431,28 @@ fn run_session(
             TIMER_ALL_ACCESS.0,
         )
     }
-    .ok();
+    .ok()
+    .map(Timer);
 
     let wall_start = qpc_now();
     let mut frame_idx = 0i64;
-    let mut have_format = false;
+    let mut recovery: Option<Recovery> = None;
+    // The current encoder's first keyframe is in the ring.
+    let mut in_stream = false;
+    // The current encoder has taken a frame, so it can repeat it without a new input.
+    let mut fed = false;
+    // The converter holds an image the encoder has not taken yet.
     let mut is_new = false;
+    // The encoder has taken an image from the current source.
+    let mut source_fed = false;
     let mut logged_first = false;
 
     while !stop.load(Ordering::Relaxed) {
+        let mut lost: Option<(Level, String)> = None;
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 SessionCommand::SaveClip { path, reply } => {
-                    let ring_ref = ring.clone();
-                    let _ = reply.send(save_from_ring(&ring_ref, &path));
+                    let _ = reply.send(save_from_ring(&ring, &path));
                 }
                 SessionCommand::SetReplaySecs(secs) => {
                     ring.lock().unwrap().set_replay_secs(secs);
@@ -313,16 +460,21 @@ fn run_session(
                 SessionCommand::Stop => {
                     stop.store(true, Ordering::Relaxed);
                 }
+                #[cfg(test)]
+                SessionCommand::Inject(level) => lost = Some((level, "injected".into())),
+                #[cfg(test)]
+                SessionCommand::Panic => panic!("injected"),
             }
         }
         if stop.load(Ordering::Relaxed) {
             break;
         }
 
+        // Always on the wall clock shared with the audio tracks, so a gap in capture never shifts them.
         let next_idx = (frame_idx + 1).max((qpc_now() - wall_start) * fps as i64 / SECOND);
         frame_idx = next_idx;
         let pts = wall_start + frame_idx * SECOND / fps as i64;
-        if let Some(t) = timer {
+        if let Some(Timer(t)) = timer {
             let left = pts - qpc_now();
             if left > 0 {
                 unsafe {
@@ -334,80 +486,252 @@ fn run_session(
             thread::sleep(Duration::from_millis(16));
         }
 
-        match source.next() {
-            Ok((NextFrame::New, Some(tex))) => {
-                if let Err(e) = converter.set_input(&tex) {
-                    on_error(format!("converter.set_input failed: {e}"));
+        if lost.is_none() && video.encoder.is_some() {
+            // WGC simply stops delivering frames when the device is gone.
+            if let Err(e) = unsafe { video.device.GetDeviceRemovedReason() } {
+                lost = Some((Level::Device, describe(&e)));
+            }
+        }
+
+        if let (None, Some(r)) = (&lost, &mut recovery) {
+            match r.step(qpc_now(), video.source.is_some()) {
+                Step::GiveUp => {
+                    on_error(r.final_error());
                     break;
                 }
-                is_new = true;
-            }
-            Ok((NextFrame::Changed, _)) => {
-                on_error("capture-source-lost: display mode or size changed".into());
-                break;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                on_error(format!("capture-source-lost: {e}"));
-                break;
+                Step::Wait => {}
+                Step::Try(level) => {
+                    let method = r.method(config.method, working_method);
+                    match video.reopen(level, method, &monitor.id, &config, &out, on_diag) {
+                        Ok(()) => {
+                            r.opened();
+                            is_new = false;
+                            source_fed = false;
+                            if level == Level::Device {
+                                in_stream = false;
+                                fed = false;
+                            }
+                            // Reopening took a while: the next frame needs a current `pts`.
+                            continue;
+                        }
+                        Err((failure, reason)) => {
+                            if reason != r.reason {
+                                on_diag(format!("recovering: {reason}"));
+                            }
+                            r.failed(failure, qpc_now());
+                            r.reason = reason;
+                        }
+                    }
+                }
             }
         }
 
-        if let Err(e) = encoder.poll(|pkt| {
-            let mut guard = ring.lock().unwrap();
-            if !have_format {
-                let header = extract_parameter_sets(&pkt.data, enc_hevc);
-                if !pkt.key || header.is_empty() {
-                    return;
+        if let (None, Some(source)) = (&lost, &mut video.source) {
+            match source.next() {
+                Ok((NextFrame::New, Some(tex))) => match video.converter.set_input(&tex) {
+                    Ok(()) => is_new = true,
+                    Err(e) => lost = Some(video.level_for(&e, Level::Capture)),
+                },
+                Ok((NextFrame::Changed, _)) => {
+                    lost = Some((Level::Capture, "display mode changed or access lost".into()));
                 }
-                guard.set_format(VideoFormat {
-                    width: dst_w,
-                    height: dst_h,
-                    fps,
-                    bitrate_bps: enc_bitrate,
-                    hevc: enc_hevc,
-                    header,
+                Ok(_) => {}
+                Err(e) => lost = Some(video.level_for(&e, Level::Capture)),
+            }
+        }
+
+        if let Some(encoder) = &mut video.encoder {
+            let (hevc, bitrate_bps) = (encoder.hevc, encoder.bitrate_bps);
+            let mut pushed = false;
+            let mut result = encoder.poll(|pkt| {
+                let mut guard = ring.lock().unwrap();
+                if !in_stream {
+                    // Packets before the first IDR cannot be decoded after the buffered ones.
+                    if !is_idr(&pkt.data, hevc) {
+                        return;
+                    }
+                    let format = VideoFormat {
+                        width: out.width,
+                        height: out.height,
+                        fps,
+                        bitrate_bps,
+                        hevc,
+                        header: extract_parameter_sets(&pkt.data, hevc),
+                    };
+                    let gap = guard.last_video_pts().map(|last| pkt.pts - last);
+                    let Some(kept) = guard.begin_stream(format, &pkt) else {
+                        return;
+                    };
+                    in_stream = true;
+                    if !logged_first {
+                        logged_first = true;
+                        on_diag(format!(
+                            "native-win first keyframe: {:.1}ms",
+                            t_start.elapsed().as_secs_f64() * 1000.0
+                        ));
+                    } else {
+                        on_diag(format!(
+                            "encoder recreated: IDR {:.1}ms after the last buffered frame, replay buffer {}",
+                            gap.unwrap_or(0) as f64 / 10_000.0,
+                            if kept { "kept" } else { "emptied (different stream headers)" }
+                        ));
+                    }
+                }
+                guard.push_video(pkt);
+                pushed = true;
+            });
+            if pushed && source_fed {
+                if let Some(r) = recovery.take() {
+                    if let Some(source) = &video.source {
+                        working_method = source.method();
+                        let (w, h) = source.size();
+                        on_diag(format!(
+                            "capture recovered: {:.0}ms level={:?} backend={} source={w}x{h} output={}x{}",
+                            (qpc_now() - r.started) as f64 / 10_000.0,
+                            r.level,
+                            source.backend_name(),
+                            out.width,
+                            out.height
+                        ));
+                    }
+                }
+            }
+            if result.is_ok() && (fed || video.converter.has_input()) {
+                result = encoder.encode(&video.converter, is_new, pts - SECOND / fps as i64).map(|taken| {
+                    if taken {
+                        fed = true;
+                        source_fed |= is_new;
+                        is_new = false;
+                    }
                 });
-                have_format = true;
-                if !logged_first {
-                    logged_first = true;
-                    on_diag(format!(
-                        "native-win first keyframe: {:.1}ms",
-                        t_start.elapsed().as_secs_f64() * 1000.0
-                    ));
-                }
             }
-            guard.push_video(pkt);
-        }) {
-            on_error(format!("encoder.poll failed: {e}"));
-            break;
+            if let Err(e) = result {
+                lost = Some(video.level_for(&e, Level::Device));
+            }
         }
 
-        if converter.has_input() {
-            if let Err(e) = encoder.encode(&converter, is_new, pts - SECOND / fps as i64) {
-                on_error(format!("encoder.encode failed: {e}"));
-                break;
+        if let Some((level, reason)) = lost {
+            video.source = None;
+            source_fed = false;
+            if level == Level::Device {
+                video.encoder = None;
             }
-            is_new = false;
+            on_diag(format!("capture lost, recovering: level={level:?} {reason}"));
+            match &mut recovery {
+                Some(r) => r.lost_again(level, reason, qpc_now()),
+                None => recovery = Some(Recovery::new(level, reason, qpc_now())),
+            }
         }
     }
 
-    stop.store(true, Ordering::Relaxed);
-    if let Some(t) = audio_thread {
-        let _ = t.join();
-    }
+    drop(audio);
     drop(ring);
-    drop(encoder);
-    drop(converter);
-    drop(source);
-    if let Some(t) = timer {
-        unsafe {
-            let _ = CloseHandle(t);
+    drop(video);
+    let _ = std::fs::remove_dir(&config.temp_dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collector() -> (Callback, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = log.clone();
+        (Arc::new(move |m| sink.lock().unwrap().push(m)), log)
+    }
+
+    #[test]
+    fn a_panic_after_start_is_reported_and_stops_the_session() {
+        for (started, expected) in [(true, vec!["capture thread panicked: boom 1".to_owned()]), (false, vec![])] {
+            let (on_error, log) = collector();
+            let stop = AtomicBool::new(false);
+            report_panic(&AtomicBool::new(started), &stop, &on_error, || panic!("boom {}", 1));
+            assert!(stop.load(Ordering::Relaxed));
+            assert_eq!(*log.lock().unwrap(), expected);
         }
     }
-    let _ = std::fs::remove_dir(&config.temp_dir);
-    unsafe {
-        let _ = MFShutdown();
-        CoUninitialize();
+
+    fn real_session(dir: &Path, method: CaptureMethod) -> (CaptureSession, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+        let config = SessionConfig {
+            monitor_id: String::new(),
+            method,
+            codec: VideoCodec::H264,
+            fps: 60,
+            bitrate_kbps: 8_000,
+            replay_secs: 60,
+            storage: ReplayStorage::Ram,
+            cursor: true,
+            system_audio: true,
+            mic_audio: false,
+            temp_dir: dir.join("ring"),
+        };
+        let ((diag, diags), (error, errors)) = (collector(), collector());
+        let session = CaptureSession::start(config, move |m| diag(m), move |m| error(m)).unwrap();
+        (session, diags, errors)
+    }
+
+    /// Real GPU, encoder and audio devices. Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn real_device_rebuild_keeps_the_buffer_and_continues_with_an_idr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (session, diags, errors) = real_session(tmp.path(), CaptureMethod::Auto);
+        thread::sleep(Duration::from_secs(3));
+        session.commands.send(SessionCommand::Inject(Level::Device)).unwrap();
+        thread::sleep(Duration::from_secs(3));
+        session.commands.send(SessionCommand::Inject(Level::Capture)).unwrap();
+        thread::sleep(Duration::from_secs(2));
+        let snap = session.ring.lock().unwrap().snapshot().unwrap();
+        let clip = session.save_clip(tmp.path().join("clip.mp4")).unwrap();
+        session.stop();
+        let diags = diags.lock().unwrap().join("\n");
+        println!("{diags}");
+        assert_eq!(*errors.lock().unwrap(), Vec::<String>::new());
+        assert!(diags.contains("replay buffer kept"));
+        assert_eq!(diags.matches("capture recovered").count(), 2);
+
+        assert!(snap.video.windows(2).all(|w| w[1].pts > w[0].pts));
+        let gaps: Vec<i64> = snap.video.windows(2).map(|w| w[1].pts - w[0].pts).collect();
+        let cut = (0..gaps.len()).max_by_key(|&i| gaps[i]).unwrap() + 1;
+        println!("cut at frame {cut}/{}, gap {:.1}ms", snap.video.len(), gaps[cut - 1] as f64 / 10_000.0);
+        let first = snap.video[cut].load().unwrap();
+        assert!(first.key && is_idr(&first.data, false));
+        let (start, end) = (snap.video[0].pts, snap.video.last().unwrap().pts);
+        assert!(end - start > 7 * SECOND);
+        for track in &snap.audio_tracks {
+            assert!(track.windows(2).all(|w| w[1].pts > w[0].pts && w[1].pts - w[0].pts < SECOND));
+            assert!((track.last().unwrap().pts - end).abs() < SECOND / 2);
+        }
+        assert!(std::fs::metadata(clip).unwrap().len() > 0);
+    }
+
+    /// Windows used to unload GraphicsCapture.dll under its own threads and crash the whole process.
+    #[test]
+    #[ignore]
+    fn real_wgc_stop_after_a_reopen_does_not_crash() {
+        let tmp = tempfile::tempdir().unwrap();
+        for _ in 0..5 {
+            let (session, diags, errors) = real_session(tmp.path(), CaptureMethod::Wgc);
+            thread::sleep(Duration::from_millis(600));
+            session.commands.send(SessionCommand::Inject(Level::Capture)).unwrap();
+            thread::sleep(Duration::from_millis(600));
+            session.stop();
+            thread::sleep(Duration::from_millis(1000));
+            assert!(errors.lock().unwrap().is_empty());
+            assert!(diags.lock().unwrap().iter().any(|m| m.starts_with("capture recovered")));
+        }
+    }
+
+    /// Real GPU, encoder and audio devices. Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn real_panic_is_reported_at_once_and_save_says_not_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (session, _, errors) = real_session(tmp.path(), CaptureMethod::Auto);
+        session.commands.send(SessionCommand::Panic).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(*errors.lock().unwrap(), vec!["capture thread panicked: injected".to_owned()]);
+        assert_eq!(session.save_clip(tmp.path().join("clip.mp4")), Err(SaveError::NotRunning));
+        session.set_replay_secs(30);
     }
 }

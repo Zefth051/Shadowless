@@ -32,7 +32,7 @@ pub struct AudioPacket {
     pub data: Arc<[u8]>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoFormat {
     pub width: u32,
     pub height: u32,
@@ -252,6 +252,25 @@ impl ReplayRing {
             d.drop_unused();
         }
         self.format = Some(Arc::new(format));
+    }
+
+    pub fn last_video_pts(&self) -> Option<i64> {
+        self.video.back().map(|f| f.pts)
+    }
+
+    /// Accepts the first packet of a new or recreated encoder. It must be a keyframe later than everything
+    /// buffered, otherwise nothing changes and `None` is returned. Returns whether the buffer was kept:
+    /// one MP4 track has one set of parameter sets, so a different format has to start over.
+    pub fn begin_stream(&mut self, format: VideoFormat, first: &VideoPacket) -> Option<bool> {
+        let after_buffer = self.last_video_pts().is_none_or(|last| first.pts > last);
+        if !first.key || format.header.is_empty() || !after_buffer {
+            return None;
+        }
+        let kept = self.format.as_deref() == Some(&format);
+        if !kept {
+            self.set_format(format);
+        }
+        Some(kept)
     }
 
     pub fn format(&self) -> Option<Arc<VideoFormat>> {
@@ -478,6 +497,57 @@ mod tests {
         let snap_dur = (snap.video.last().unwrap().pts - snap.video[0].pts) as f64 / SECOND as f64;
         assert!((10.0..=12.0).contains(&snap_dur), "snapshot duration out of bounds: {snap_dur}");
         assert!(snap.video[0].key);
+    }
+
+    fn packet(pts: i64, key: bool) -> VideoPacket {
+        VideoPacket { pts, dts: pts, key, data: Arc::from([7u8; 64].as_slice()) }
+    }
+
+    #[test]
+    fn recreated_encoder_with_the_same_header_continues_the_buffer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ring = ReplayRing::new(ReplayStorage::Disk, 300, 2, tmp.path()).unwrap();
+        assert_eq!(ring.begin_stream(test_format(), &packet(0, true)), Some(false));
+        push_synthetic(&mut ring, 20, 1024);
+
+        // Not a keyframe, or not later than the buffer: refused and nothing is lost.
+        assert_eq!(ring.begin_stream(test_format(), &packet(22 * SECOND, false)), None);
+        assert_eq!(ring.begin_stream(test_format(), &packet(19 * SECOND, true)), None);
+
+        // Audio never stopped during the 3 s without video.
+        for s in 20..23 {
+            for track in 0..2 {
+                ring.push_audio(track, AudioPacket { pts: s * SECOND, data: Arc::from([1u8; 480].as_slice()) });
+            }
+        }
+        let first = packet(22 * SECOND, true);
+        assert_eq!(ring.begin_stream(test_format(), &first), Some(true));
+        ring.push_video(first);
+        ring.push_video(packet(22 * SECOND + SECOND / 60, false));
+
+        let snap = ring.snapshot().unwrap();
+        assert_eq!(snap.video[0].pts, 0);
+        assert!(snap.video.windows(2).all(|w| w[1].pts > w[0].pts));
+        assert!(snap.video[20].key && snap.video[20].pts == 22 * SECOND);
+        for track in &snap.audio_tracks {
+            assert!(track.windows(2).all(|w| w[1].pts > w[0].pts));
+            assert_eq!((track[0].pts, track.last().unwrap().pts), (0, 22 * SECOND));
+        }
+    }
+
+    #[test]
+    fn recreated_encoder_with_another_header_starts_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ring = ReplayRing::new(ReplayStorage::Ram, 300, 2, tmp.path()).unwrap();
+        ring.set_format(test_format());
+        push_synthetic(&mut ring, 20, 1024);
+        let mut other = test_format();
+        other.header.push(9);
+        let first = packet(22 * SECOND, true);
+        assert_eq!(ring.begin_stream(other, &first), Some(false));
+        ring.push_video(first);
+        let snap = ring.snapshot().unwrap();
+        assert_eq!((snap.video.len(), snap.video[0].pts), (1, 22 * SECOND));
     }
 
     #[test]
