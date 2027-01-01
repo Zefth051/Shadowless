@@ -94,6 +94,10 @@ fn add_clip(clips: &mut Vec<(u64, String, u64)>, entry: &DirEntry, meta: &Metada
     if !meta.is_file() || is_link(meta) || !is_video(Path::new(file)) {
         return;
     }
+    #[cfg(windows)]
+    if being_recorded(&entry.path()) {
+        return;
+    }
     let name = match folder {
         Some(folder) => format!("{folder}/{file}"),
         None => file.to_owned(),
@@ -107,6 +111,17 @@ fn add_clip(clips: &mut Vec<(u64, String, u64)>, entry: &DirEntry, meta: &Metada
         .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     clips.push((secs, name, meta.len()));
+}
+
+/// The engine still has this recording open for writing: until it is closed it has no index, and nothing may open or trim it.
+#[cfg(windows)]
+pub fn being_recorded(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_AND_DELETE: u32 = 1 | 4;
+    const SHARING_VIOLATION: i32 = 32;
+    path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("Shadowless_Rec"))
+        && fs::OpenOptions::new().read(true).share_mode(SHARE_READ_AND_DELETE).open(path)
+            .is_err_and(|error| error.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
 fn is_video(path: &Path) -> bool {
@@ -211,6 +226,20 @@ pub(crate) fn recovery_journal_target(root: &Path, original: &Path) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_recording_is_listed_only_once_it_is_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Shadowless_Rec_1.mp4");
+        let writing = fs::File::create(&path).unwrap();
+        fs::write(temp.path().join("Shadowless_1.mp4"), b"v").unwrap();
+        let total = || page_with_metadata(temp.path(), 0, true).unwrap();
+        assert!(total().starts_with("library total=1 "), "{}", total());
+        drop(writing);
+        let _playing = fs::File::open(&path).unwrap();
+        assert!(total().starts_with("library total=2 "), "{}", total());
+    }
 
     #[test]
     fn library_pages_cover_flat_and_nested_clips() {

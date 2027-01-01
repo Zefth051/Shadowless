@@ -1,7 +1,7 @@
-import { ComboLabels } from "settings-controls.slint";
+import { ComboLabels, HelpCard } from "settings-controls.slint";
 import { Button, ListView, Switch, Slider, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
 import { Chip, Card, Rebind, Heading, Detail, PanelCorners } from "widgets.slint";
-import { Theme, Popups } from "theme.slint";
+import { Theme, Popups, HelpTip } from "theme.slint";
 import { Tr } from "tr.slint";
 import { ShortcutRow, TrackRow, PlayerMixRow, Clip, Action, EditorMarker, RecoveryEntry, EditorAudioRow, LibRow, InputDeviceRow, HudKey } from "types.slint";
 import { DashboardPage } from "pages/dashboard.slint";
@@ -16,7 +16,7 @@ import { ConfirmDialog, NoticeBanner, QuitDialog, QuitBanner } from "popups.slin
 import { OverlaysPage, OverlayLayer } from "pages/overlays.slint";
 import { SavingOverlay } from "player-parts.slint";
 import { RecoveryPanel } from "recovery/recovery-panel.slint";
-export { Tr, Theme, Popups, Rebind, ComboLabels, ShortcutRow, TrackRow, Clip, LibRow, Action, OverlayLayer }
+export { Tr, Theme, Popups, HelpTip, Rebind, ComboLabels, ShortcutRow, TrackRow, Clip, LibRow, Action, OverlayLayer }
 
 export component MainWindow inherits Window {
     title: "Shadowless";
@@ -38,6 +38,7 @@ export component MainWindow inherits Window {
     changed page => {
         if (root.page != "player") { root.player-fullscreen = false; }
         if (root.page != "settings") { Rebind.id = ""; Rebind.error = ""; }
+        HelpTip.shown = false;
         Theme.secondary = root.page != "dashboard";
         if (root.page != "editor") { root.gallery-cancel(); }
         root.capture-overlays-page(root.page == "overlays");
@@ -341,6 +342,7 @@ export component MainWindow inherits Window {
         triggered => { root.refresh-system(); }
     }
     changed settings-category => {
+        HelpTip.shown = false;
         if (root.settings-category != 5) { Rebind.id = ""; Rebind.error = ""; }
         if ((root.input-overlay && root.settings-category == 6) || root.settings-category == 7) { root.refresh-system(); }
         root.audio-settings-active-changed();
@@ -965,5 +967,7 @@ export component MainWindow inherits Window {
         cancel-text: @tr("Cancel quit");
         cancel() => { root.quit-choice("cancel-wait"); }
     }
+
+    HelpCard { window-width: root.width; window-height: root.height; }
 
 }

@@ -220,6 +220,10 @@ fn scan_dir_level(directory: &Path, game: &str, clips: &mut Vec<ClipFile>) -> io
         if !meta.is_file() || !is_video_file(&path) {
             continue;
         }
+        #[cfg(windows)]
+        if shadowless_core_proto::being_recorded(&path) {
+            continue;
+        }
         let name = if game.is_empty() {
             file_name.clone()
         } else {
@@ -252,6 +256,19 @@ mod tests {
     use super::*;
     use std::fs::{File, FileTimes};
     use std::time::{Duration, UNIX_EPOCH};
+
+    #[cfg(windows)]
+    #[test]
+    fn a_recording_is_listed_only_once_it_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let writing = File::create(dir.path().join("Shadowless_Rec_1.mp4")).unwrap();
+        File::create(dir.path().join("Shadowless_1.mp4")).unwrap();
+        let names = || scan_clips(dir.path()).unwrap().into_iter().map(|clip| clip.name).collect::<Vec<_>>();
+        assert_eq!(names(), ["Shadowless_1.mp4"]);
+        drop(writing);
+        let _playing = File::open(dir.path().join("Shadowless_Rec_1.mp4")).unwrap();
+        assert_eq!(names().len(), 2);
+    }
 
     #[test]
     fn recording_actions_follow_backend_caps_and_running_outputs() {

@@ -260,6 +260,18 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     };
     #[cfg(not(feature = "mpv"))]
     playback_unavailable(&window, "Playback is unavailable: this build does not include libmpv.");
+    // The player has its own notifier, which also calls this. The software renderer has none: see `FRAMES_REPORTED`.
+    #[cfg(windows)]
+    {
+        #[cfg(feature = "mpv")]
+        let player = _player.is_some();
+        #[cfg(not(feature = "mpv"))]
+        let player = false;
+        if !player {
+            let weak = window.as_weak();
+            let _ = window.window().set_rendering_notifier(move |state, _| if let Some(w) = weak.upgrade() { on_windows_frame(&w, &state); });
+        }
+    }
     // Resident: the launcher's dashboard (Linux layer surface, Windows window). Hidden until Core's interactive flag
     // turns on; ends with Core.
     let resident = options.resident && (options.layer || cfg!(windows));
@@ -359,8 +371,7 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     }
     #[cfg(windows)]
     {
-        position_windows_overlay(&window);
-        apply_windows_overlay_style(&window, true);
+        show_windows_overlay(&window);
     }
     window.run()?;
     Ok(())
@@ -2560,6 +2571,84 @@ fn windows_overlay_hwnd(window: &MainWindow) -> windows_sys::Win32::Foundation::
     std::ptr::null_mut()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+#[cfg(windows)]
+enum Cloak { Off, UntilStyled, UntilFrame }
+
+#[cfg(windows)]
+thread_local! {
+    static CLOAK: std::cell::Cell<Cloak> = const { std::cell::Cell::new(Cloak::Off) };
+    /// Without reports nothing would say when to uncloak, so the window is not cloaked.
+    static FRAMES_REPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(windows)]
+fn set_cloaked(window: &MainWindow, on: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED};
+    let hwnd = windows_overlay_hwnd(window);
+    if hwnd.is_null() { return; }
+    let set = |attribute: i32, value: i32| unsafe { DwmSetWindowAttribute(hwnd, attribute as u32, (&raw const value).cast(), 4) };
+    if on { set(DWMWA_TRANSITIONS_FORCEDISABLED, 1); }
+    set(DWMWA_CLOAK, on.into());
+}
+
+/// Hides the window from the screen, although Windows treats it as shown, until a frame of the finished overlay is ready.
+#[cfg(windows)]
+fn cloak(window: &MainWindow) {
+    set_cloaked(window, true);
+    CLOAK.with(|c| c.set(Cloak::UntilStyled));
+    // Whatever happens to the frames, the overlay must not stay invisible.
+    let weak = window.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(500), move || if let Some(w) = weak.upgrade() { uncloak(&w); });
+}
+
+#[cfg(windows)]
+fn uncloak(window: &MainWindow) {
+    if CLOAK.with(|c| c.replace(Cloak::Off)) != Cloak::Off { set_cloaked(window, false); }
+}
+
+/// Gives the shown window its final style and place; the next frame is the first one to be seen.
+#[cfg(windows)]
+fn finish_windows_show(window: &MainWindow) {
+    // Not created yet (the first time): `on_windows_frame` comes back here once it is.
+    if !window.window().is_visible() || windows_overlay_hwnd(window).is_null() { return; }
+    apply_windows_overlay_style(window, true);
+    if CLOAK.with(std::cell::Cell::get) == Cloak::UntilStyled { CLOAK.with(|c| c.set(Cloak::UntilFrame)); }
+    window.window().request_redraw();
+}
+
+#[cfg(windows)]
+fn show_windows_overlay(window: &MainWindow) {
+    position_windows_overlay(window);
+    let frames = || FRAMES_REPORTED.with(std::cell::Cell::get);
+    if frames() && !window.window().is_visible() && !windows_overlay_hwnd(window).is_null() { cloak(window); }
+    let _ = window.show();
+    finish_windows_show(window);
+    if !frames() {
+        // The window is created after this returns.
+        let weak = window.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(50), move || if let Some(w) = weak.upgrade() { if !frames() { finish_windows_show(&w); } });
+    }
+}
+
+/// From the rendering notifier. Slint draws the first frame of a new window before it shows it, so that is the moment to cloak it.
+#[cfg(windows)]
+pub(crate) fn on_windows_frame(window: &MainWindow, state: &slint::RenderingState) {
+    FRAMES_REPORTED.with(|f| f.set(true));
+    let weak = window.as_weak();
+    match state {
+        slint::RenderingState::RenderingSetup => {
+            cloak(window);
+            slint::Timer::single_shot(Duration::ZERO, move || if let Some(w) = weak.upgrade() { finish_windows_show(&w); });
+        }
+        // The frame is presented right after this call.
+        slint::RenderingState::AfterRendering if CLOAK.with(std::cell::Cell::get) == Cloak::UntilFrame => {
+            slint::Timer::single_shot(Duration::ZERO, move || if let Some(w) = weak.upgrade() { uncloak(&w); });
+        }
+        _ => {}
+    }
+}
+
 #[cfg(windows)]
 fn apply_windows_overlay_style(window: &MainWindow, take_focus: bool) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -2665,10 +2754,7 @@ pub(crate) fn hide_windows_for_dialog(w: &MainWindow) {
 
 #[cfg(windows)]
 pub(crate) fn restore_windows_after_dialog(w: &MainWindow) {
-    position_windows_overlay(w);
-    apply_windows_overlay_style(w, true);
-    let _ = w.show();
-    apply_windows_overlay_style(w, true);
+    show_windows_overlay(w);
     let input = AUDIO.with(|a| a.borrow().input.clone());
     mic_meter::set_overlay_visible(w, true, &input);
 }
@@ -2790,14 +2876,12 @@ fn apply_overlay_visibility(window: &MainWindow, on: bool) {
         #[cfg(windows)]
         {
             capture_windows_foreground();
-            position_windows_overlay(window);
-            apply_windows_overlay_style(window, true);
+            show_windows_overlay(window);
         }
+        #[cfg(not(windows))]
         let _ = window.show();
         let input = AUDIO.with(|a| a.borrow().input.clone());
         mic_meter::set_overlay_visible(window, true, &input);
-        #[cfg(windows)]
-        apply_windows_overlay_style(window, true);
         match AFTER_SHOW.with(std::cell::Cell::take) {
             Some(AfterShow::Settings) => { leave_guarded(window, Nav::Settings, "editor-settings"); }
             Some(AfterShow::Quit) => quit_stage(window),
@@ -3224,6 +3308,38 @@ mod editor_ui_shots {
         capture_shot(&window, 1280, 900, "settings-video-locked.png");
         window.set_replay(false);
         capture_shot(&window, 1280, 900, "settings-video-idle.png");
+    }
+
+    /// The help card stays while the cursor is anywhere on the icon, and leaves with it.
+    #[cfg(windows)]
+    #[test]
+    fn the_help_card_does_not_take_the_hover() {
+        let _ = slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+            threading: false,
+            renderer_name: Some("software".into()),
+            ..Default::default()
+        })));
+        let window = MainWindow::new().expect("MainWindow::new");
+        window.set_connection("Connected".into());
+        window.set_page("settings".into());
+        window.set_settings_category(3);
+        capture_shot(&window, 1280, 900, "settings-help-closed.png");
+        let hover = |x: f32, y: f32| {
+            window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+            window.global::<HelpTip>().get_shown()
+        };
+        // "Boost": the icon is 16 px wide, centred at (389, 384).
+        for step in 0..25 {
+            assert!(hover(377.0 + step as f32, 384.0), "closed {step} px along the icon");
+        }
+        for _ in 0..20 { assert!(hover(389.0, 384.0), "closed while resting on the icon"); }
+        capture_shot(&window, 1280, 900, "settings-help-open.png");
+        assert!(!hover(460.0, 384.0), "on the card, away from the icon");
+        // An icon that is removed while hovered never says that the cursor left.
+        window.global::<HelpTip>().set_shown(true);
+        for _ in 0..20 { hover(460.0, 384.0); }
+        assert!(!window.global::<HelpTip>().get_shown(), "the card outlived its icon");
     }
 
     #[test]

@@ -22,6 +22,8 @@ mod game_windows;
 mod health;
 mod ipc;
 mod library;
+#[cfg(windows)]
+pub use library::being_recorded;
 #[cfg(any(target_os = "linux", windows))]
 mod legacy_migration;
 #[cfg(any(target_os = "linux", windows))]

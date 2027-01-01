@@ -1241,6 +1241,8 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
             if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
                 GPA.with(|g| g.set(Some(unsafe { std::mem::transmute::<&dyn Fn(&CStr) -> *const c_void, *const dyn Fn(&CStr) -> *const c_void>(get_proc_address) })));
             }
+            #[cfg(windows)]
+            if let Some(ui) = w.upgrade() { crate::on_windows_frame(&ui, &state); }
             match state {
                 slint::RenderingState::RenderingSetup => unsafe { *gl_holder.borrow_mut() = Some(Gl::load()); },
                 slint::RenderingState::BeforeRendering => unsafe {

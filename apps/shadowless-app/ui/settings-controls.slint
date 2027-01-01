@@ -1,6 +1,6 @@
 // Setting rows and controls ported from the original WPF settings (SettingsWindow.xaml 747-1600, Theme.xaml styles:
 // SectionHeaderText, SettingsGroup, RowLabelText, RowDivider, HelpIconButton/HelpToolTip, SegmentStrip/SegmentButton, DarkCombo).
-import { Theme, Popups } from "theme.slint";
+import { Theme, Popups, HelpTip } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import { SettingsGroup, ToggleSwitch } from "controls.slint";
 
@@ -21,19 +21,40 @@ export component HelpIcon inherits Rectangle {
     border-width: 1px;
     border-color: ta.has-hover ? Theme.accent-dim : Theme.border-control;
     Text { text: "?"; font-size: 10px; font-weight: 700; color: ta.has-hover ? Theme.accent : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+    property <Point> at: root.absolute-position;
+    changed at => { if (ta.has-hover) { HelpTip.at = root.at; } }
+    Timer { interval: 100ms; running: ta.has-hover; triggered => { HelpTip.beat += 1; } }
     ta := TouchArea {
-        changed has-hover => { if (self.has-hover && root.body != "") { tip.show(); } else { tip.close(); } }
+        // Larger than the 16 px icon, so that reaching it does not take aim.
+        x: -6px; y: -6px; width: 28px; height: 28px;
+        changed has-hover => {
+            if (self.has-hover && root.body != "") {
+                HelpTip.title = root.title; HelpTip.body = root.body; HelpTip.at = root.at; HelpTip.shown = true;
+            } else if (HelpTip.body == root.body) { HelpTip.shown = false; }
+        }
     }
-    tip := PopupWindow {
-        x: 22px;
-        y: -4px;
-        width: 260px;
-        height: tip-body.preferred-height + tip-title.preferred-height + 26px;
-        close-policy: no-auto-close;
-        Rectangle { background: #151a1d; border-width: 1px; border-color: Theme.border; border-radius: 10px; }
-        tip-title := Text { x: 12px; y: 10px; width: parent.width - 24px; text: root.title; font-size: 11.5px; font-weight: 700; color: Theme.text; wrap: word-wrap; }
-        tip-body := Text { x: 12px; y: 14px + tip-title.preferred-height; width: parent.width - 24px; text: root.body; font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }
-    }
+}
+
+// Has no TouchArea on purpose: it never takes the hover, even under the cursor.
+export component HelpCard inherits Rectangle {
+    in property <length> window-width;
+    in property <length> window-height;
+    x: HelpTip.at.x + 30px + self.width <= root.window-width ? HelpTip.at.x + 30px : max(0px, HelpTip.at.x - self.width - 14px);
+    y: max(0px, min(HelpTip.at.y - 4px, root.window-height - self.height - 8px));
+    width: 260px;
+    height: tip-body.preferred-height + tip-title.preferred-height + 26px;
+    visible: HelpTip.shown;
+    property <int> seen: -1;
+    Timer { interval: 300ms; running: HelpTip.shown; triggered => {
+        if (HelpTip.beat == root.seen) { HelpTip.shown = false; }
+        root.seen = HelpTip.beat;
+    } }
+    background: #151a1d;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 10px;
+    tip-title := Text { x: 12px; y: 10px; width: parent.width - 24px; text: HelpTip.title; font-size: 11.5px; font-weight: 700; color: Theme.text; wrap: word-wrap; }
+    tip-body := Text { x: 12px; y: 14px + tip-title.preferred-height; width: parent.width - 24px; text: HelpTip.body; font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }
 }
 
 // Group row: label (+ help, + secondary hint) on the left, control on the right. 13/11 px padding like the original.

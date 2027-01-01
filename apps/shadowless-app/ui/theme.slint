@@ -6,6 +6,16 @@ export global Popups {
     in-out property <int> close-gen: 0;
 }
 
+// The help card of the "?" icon under the cursor. MainWindow draws it: a PopupWindow takes the hover away from the icon.
+export global HelpTip {
+    in-out property <bool> shown: false;
+    in-out property <string> title;
+    in-out property <string> body;
+    in-out property <Point> at;
+    // Counts while the icon is hovered: an icon removed under the cursor reports nothing, it only stops counting.
+    in-out property <int> beat;
+}
+
 export global Theme {
     // surfaces
     // True only on the layer-shell overlay host: the surface then has an alpha channel and the dashboard background is a

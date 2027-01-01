@@ -348,7 +348,7 @@ mod windows {
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -461,6 +461,7 @@ mod windows {
                 let event = (lp & 0xFFFF) as u32;
                 if event == WM_LBUTTONUP { (s.handler)(TrayAction::Open); }
                 if event == WM_RBUTTONUP {
+                    allow_dark_menus();   // each time: the Windows theme can change while the icon is there
                     let menu = CreatePopupMenu();
                     for (id, text) in [(1usize, &s.labels.open), (2, &s.labels.folder), (3, &s.labels.settings)] { AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr()); }
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -527,6 +528,30 @@ mod windows {
                 tip: tooltip.to_owned(),
             });
             unsafe { PostMessageW(self.hwnd as HWND, WM_TRAY_UPDATE, 0, 0); }
+        }
+    }
+
+    /// Lets the menu follow the Windows dark theme. Win32 has no public call for it: Explorer and others use these two
+    /// exports of uxtheme, known only by number. Without them the menu stays light. Returns the mode set before.
+    unsafe fn allow_dark_menus() -> Option<i32> {
+        const SET_PREFERRED_APP_MODE: usize = 135;
+        const FLUSH_MENU_THEMES: usize = 136;
+        const ALLOW_DARK: i32 = 1;
+        let uxtheme = LoadLibraryExW(wide("uxtheme.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if uxtheme.is_null() { return None; }
+        let set = GetProcAddress(uxtheme, SET_PREFERRED_APP_MODE as *const u8)?;
+        let flush = GetProcAddress(uxtheme, FLUSH_MENU_THEMES as *const u8)?;
+        let before = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(i32) -> i32>(set)(ALLOW_DARK);
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn()>(flush)();
+        Some(before)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn windows_accepts_the_dark_menu_mode() {
+        unsafe {
+            assert!(allow_dark_menus().is_some());
+            assert_eq!(allow_dark_menus(), Some(1), "the first call was not stored");
         }
     }
 
