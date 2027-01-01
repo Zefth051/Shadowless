@@ -256,6 +256,7 @@ export component SettingsPage inherits Rectangle {
                             windows: root.windows;
                             capture-active: root.capture-active;
                             mic-enabled: root.actions-enabled && !root.capture-active;
+                            live-enabled: root.actions-enabled;
                             enabled: root.actions-enabled && !root.windows;
                             mic: root.d-mic;
                             isolate: root.d-isolate;

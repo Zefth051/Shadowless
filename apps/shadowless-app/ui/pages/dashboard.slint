@@ -38,9 +38,16 @@ export component DashboardPage inherits Rectangle {
     in property <string> resolution-text;
     in property <string> folder-full;
     callback open-folder();
-    // The Windows engine records both sources at full level: it has no volume or mute yet.
-    property <bool> audio-levels: Platform.os != OperatingSystemType.windows;
     in property <bool> mic-recorded: true;
+    // On Windows the volume popup also picks the device. Muting a microphone that is not recorded would do nothing.
+    property <bool> windows: Platform.os == OperatingSystemType.windows;
+    property <bool> mic-on: root.mic-recorded || !root.windows;
+    in property <[string]> output-labels;
+    in property <[string]> input-labels;
+    in property <string> output-current;
+    in property <string> input-current;
+    callback audio-device(string, string);    // "output" | "input", label
+    callback refresh-audio-devices();
     in-out property <int> system-volume: 100;
     in-out property <int> mic-volume: 100;
     in-out property <bool> system-muted: false;
@@ -153,21 +160,20 @@ export component DashboardPage inherits Rectangle {
             x: 0px; y: chips-y; width: 238px;
             icon: Icons.speaker;
             label: @tr("System");
-            enabled: root.audio-levels;
-            muted: root.audio-levels && root.system-muted;
-            volume-text: root.audio-levels ? root.system-volume + "%" : "100%";
+            muted: root.system-muted;
+            volume-text: root.system-volume + "%";
             toggle-mute() => { root.audio-mute("system", !root.system-muted); }   // Core echoes the committed state
-            open-volume() => { root.vol-target = "system"; Popups.any = true; vol-popup.show(); }
+            open-volume() => { root.vol-target = "system"; root.refresh-audio-devices(); Popups.any = true; vol-popup.show(); }
         }
         AudioChip {
             x: 250px; y: chips-y; width: 238px;
             icon: Icons.mic;
             label: @tr("Microphone");
-            enabled: root.audio-levels;
-            muted: root.audio-levels ? root.mic-muted : !root.mic-recorded;
-            volume-text: root.audio-levels ? root.mic-volume + "%" : root.mic-recorded ? "100%" : @tr("Off");
+            enabled: root.mic-on;
+            muted: root.mic-muted || !root.mic-on;
+            volume-text: root.mic-on ? root.mic-volume + "%" : @tr("Off");
             toggle-mute() => { root.audio-mute("microphone", !root.mic-muted); }
-            open-volume() => { root.vol-target = "microphone"; Popups.any = true; vol-popup.show(); }
+            open-volume() => { root.vol-target = "microphone"; root.refresh-audio-devices(); Popups.any = true; vol-popup.show(); }
         }
 
         // Clean 0.4.0-style capture metadata & output folder footer (no gray card, no redundant "Save clip" button).
@@ -265,8 +271,11 @@ export component DashboardPage inherits Rectangle {
         vol-popup := PopupWindow {
             // Anchored directly below the chip that opened it (System at x 0, Microphone at x 250; chips are 238 wide, popup 280).
             // This is the RECORDING volume of that source (what ends up in the clip), not playback volume.
-            x: root.vol-target == "system" ? 0px : 208px; y: chips-y + 48px; width: 280px; height: 112px;
+            x: root.vol-target == "system" ? 0px : 208px; y: chips-y + 48px; width: 280px; height: root.windows ? 124px + self.list-height : 112px;
             property <bool> sys: root.vol-target == "system";
+            property <[string]> devices: sys ? root.output-labels : root.input-labels;
+            property <string> device: sys ? root.output-current : root.input-current;
+            property <length> list-height: min(self.devices.length, 5) * 30px;
             property <int> vol: sys ? root.system-volume : root.mic-volume;
             // While dragging, the slider shows its own draft: a settings echo arriving mid-drag cannot move it or be sent.
             property <int> draft: self.vol;
@@ -299,6 +308,18 @@ export component DashboardPage inherits Rectangle {
                 mt := TouchArea { clicked => {
                     root.audio-mute(root.vol-target, root.vol-target == "system" ? !root.system-muted : !root.mic-muted);
                 } }
+            }
+            if root.windows : Flickable {
+                x: 8px; y: 114px; width: parent.width - 16px; height: vol-popup.list-height;
+                viewport-height: vol-popup.devices.length * 30px;
+                for label[i] in vol-popup.devices : Rectangle {
+                    y: i * 30px; height: 30px; border-radius: 7px;
+                    property <bool> chosen: label == vol-popup.device;
+                    background: self.chosen ? Theme.accent-chip-bg : (dt.has-hover ? Theme.chip : transparent);
+                    accessible-role: radio-button; accessible-label: label; accessible-checked: self.chosen;
+                    Text { x: 8px; width: parent.width - 16px; height: parent.height; text: label; font-size: 12px; color: parent.chosen ? Theme.accent : Theme.text; vertical-alignment: center; overflow: elide; }
+                    dt := TouchArea { clicked => { if (!parent.chosen) { root.audio-device(vol-popup.sys ? "output" : "input", label); } } }
+                }
             }
         }
     }

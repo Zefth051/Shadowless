@@ -35,6 +35,10 @@ impl SharedGameDetector {
         let mut resolver = Resolver::default();
         resolver.steam_titles = load_local_steam_titles();
         resolver.catalog = OfflineCatalog::load_with_fallback(catalog_candidates);
+        match resolver.catalog.game_count() {
+            0 => shadowless_diagnostics::notice!("Shadowless: no game catalog was found beside the program; most games will be filed as Desktop"),
+            games => shadowless_diagnostics::notice!("Shadowless: game catalog loaded ({games} games)"),
+        }
         resolver.fnf_profiles = load_fnf_profiles(fnf_profiles_path);
         resolver.sober = SoberAdapter::from_env();
 
@@ -255,6 +259,60 @@ mod tests {
 
         det.clear_manual_overrides();
         assert_eq!(det.detect_display_name().as_deref(), Some("Counter-Strike 2"));
+    }
+
+    /// The shipped catalog, a real Windows process per game and the real process reader. Only the focus is injected.
+    #[cfg(windows)]
+    #[test]
+    fn windows_games_are_named_with_the_shipped_catalog() {
+        use shadowless_game_identity::platform::WindowsProcessProvider;
+        struct Running(std::process::Child, PathBuf);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+                let _ = std::fs::remove_dir_all(&self.1);
+            }
+        }
+        let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/GameCatalog.json");
+        let ping = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe");
+        for (index, (exe, title, expected)) in [
+            ("RocketLeague.exe", "Rocket League", Some("Rocket League")),
+            ("VALORANT-Win64-Shipping.exe", "VALORANT", Some("VALORANT")),
+            ("RobloxPlayerBeta.exe", "Roblox", Some("Roblox")),
+            ("osu!.exe", "osu!", Some("osu!")),
+            ("javaw.exe", "Minecraft 1.21", Some("Minecraft")),
+            ("steamapps/common/Some Game/game.exe", "Some Game", Some("Some Game")),
+            ("chrome.exe", "Chrome", None),
+            ("shadowless-app.exe", "Shadowless", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = std::env::temp_dir().join(format!("shadowless-detect-{}-{index}", std::process::id()));
+            let path = dir.join(exe);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::copy(&ping, &path).unwrap();
+            let child = std::process::Command::new(&path)
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let running = Running(child, dir);
+            let mut resolver = Resolver::default();
+            resolver.catalog = OfflineCatalog::load_with_fallback(&[&catalog]);
+            let detector = SharedGameDetector::with_adapters(
+                resolver,
+                Box::new(StaticWindow(ActiveWindowInfo {
+                    pid: Some(running.0.id()),
+                    address: None,
+                    class: None,
+                    title: Some(title.into()),
+                })),
+                Box::new(WindowsProcessProvider),
+            );
+            assert_eq!(detector.detect_display_name().as_deref(), expected, "{exe}");
+        }
     }
 
     struct DynamicEnv {

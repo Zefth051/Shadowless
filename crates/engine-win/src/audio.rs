@@ -2,6 +2,8 @@
 //!
 //! Track 0: System loopback (`eRender` + `AUDCLNT_STREAMFLAGS_LOOPBACK`).
 //! Track 1: Microphone (`eCapture`).
+//!
+//! Level, mute and device changes reach a running capture through the shared [`AudioSettings`].
 
 use crate::ring::{AudioPacket, ReplayRing};
 use crate::{qpc_now, SECOND};
@@ -9,9 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::Result;
+use windows::core::HSTRING;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
 };
 
 pub const SAMPLE_RATE: i64 = 48_000;
@@ -19,6 +23,113 @@ pub const CHANNELS: u16 = 2;
 pub const BLOCK_ALIGN: i64 = 4; // stereo S16LE
 
 const DRIFT_TOLERANCE: i64 = SECOND / 25; // 40 ms
+const POLL: Duration = Duration::from_millis(20);
+/// Polls between two checks of which device should be open (1 s), and between two attempts to open one (200 ms).
+const DEVICE_CHECK_POLLS: u32 = 50;
+const REOPEN_POLLS: u32 = 10;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackSettings {
+    /// Fixed when the capture starts.
+    pub enabled: bool,
+    /// Endpoint id; `None` follows the Windows default.
+    pub device: Option<String>,
+    /// Linear gain; 0 is muted.
+    pub gain: f32,
+}
+
+impl Default for TrackSettings {
+    fn default() -> Self {
+        Self { enabled: true, device: None, gain: 1.0 }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioSettings {
+    pub system: TrackSettings,
+    pub mic: TrackSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub id: String,
+    /// Unique within its kind.
+    pub name: String,
+    /// An output is recorded through loopback; otherwise it is a microphone or line input.
+    pub output: bool,
+}
+
+/// COM for the current thread.
+struct Com(bool);
+
+impl Com {
+    fn start() -> Self {
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn endpoint_id(device: &IMMDevice) -> Result<String> {
+    unsafe {
+        let id = device.GetId()?;
+        let text = id.to_string();
+        CoTaskMemFree(Some(id.0 as _));
+        Ok(text?)
+    }
+}
+
+/// The connected audio devices, outputs first.
+pub fn list_devices() -> Result<Vec<AudioDevice>> {
+    let _com = Com::start();
+    let mut devices: Vec<AudioDevice> = Vec::new();
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        for (flow, output) in [(eRender, true), (eCapture, false)] {
+            let endpoints = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+            for index in 0..endpoints.GetCount()? {
+                // One device that goes away meanwhile must not hide the others.
+                let Ok(device) = endpoints.Item(index) else { continue };
+                let Ok(id) = endpoint_id(&device) else { continue };
+                let name = device
+                    .OpenPropertyStore(STGM_READ)
+                    .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+                    .map(|name| name.to_string())
+                    .unwrap_or_default();
+                let name = if name.is_empty() { id.clone() } else { name };
+                let taken = |name: &str| devices.iter().any(|d| d.output == output && d.name == name);
+                let unique = std::iter::once(name.clone())
+                    .chain((2..).map(|n| format!("{name} ({n})")))
+                    .find(|name| !taken(name))
+                    .unwrap_or_default();
+                devices.push(AudioDevice { id, name: unique, output });
+            }
+        }
+    }
+    Ok(devices)
+}
+
+/// Applies a gain that moves from `from` to `to` over the packet, so a change does not click.
+fn apply_gain(pcm: &mut [u8], from: f32, to: f32) {
+    if from == 1.0 && to == 1.0 {
+        return;
+    }
+    let frames = (pcm.len() / BLOCK_ALIGN as usize) as f32;
+    for (i, frame) in pcm.chunks_exact_mut(BLOCK_ALIGN as usize).enumerate() {
+        let gain = from + (to - from) * (i + 1) as f32 / frames;
+        for sample in frame.chunks_exact_mut(2) {
+            let value = i16::from_le_bytes([sample[0], sample[1]]) as f32 * gain;
+            // A float cast saturates, so a boost clips instead of wrapping around.
+            sample.copy_from_slice(&(value.round() as i16).to_le_bytes());
+        }
+    }
+}
 
 #[derive(Default)]
 struct TimestampOffset(i64);
@@ -92,23 +203,27 @@ impl Timeline {
 
 struct WasapiTrack {
     flow: EDataFlow,
-    enabled: bool,
+    settings: TrackSettings,
+    /// Gain the last packet ended with.
+    gain: f32,
     timeline: Timeline,
     device: Option<WasapiDevice>,
+    /// The chosen device is not connected, so the Windows default is recorded.
+    fell_back: bool,
     offset: TimestampOffset,
     last_error: String,
     polls: u32,
 }
 
 struct WasapiDevice {
+    id: String,
     client: IAudioClient,
     capture: IAudioCaptureClient,
 }
 
 impl WasapiDevice {
-    fn open(enumerator: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Self> {
+    fn open(dev: &IMMDevice, id: String, flow: EDataFlow) -> Result<Self> {
         unsafe {
-            let dev = enumerator.GetDefaultAudioEndpoint(flow, eConsole)?;
             let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
             let format = WAVEFORMATEX {
                 wFormatTag: 1, // WAVE_FORMAT_PCM
@@ -130,7 +245,7 @@ impl WasapiDevice {
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, SECOND, 0, &format, None)?;
             let capture: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
-            Ok(Self { client, capture })
+            Ok(Self { id, client, capture })
         }
     }
 }
@@ -142,19 +257,29 @@ impl Drop for WasapiDevice {
 }
 
 impl WasapiTrack {
-    fn new(flow: EDataFlow, enabled: bool, start_pts: i64) -> Self {
+    fn new(flow: EDataFlow, settings: TrackSettings, start_pts: i64) -> Self {
         Self {
             flow,
-            enabled,
+            gain: settings.gain,
+            settings,
             timeline: Timeline {
                 start: start_pts,
                 frames: 0,
             },
             device: None,
+            fell_back: false,
             offset: TimestampOffset::default(),
             last_error: String::new(),
             polls: 0,
         }
+    }
+
+    fn set(&mut self, next: &TrackSettings) {
+        if self.settings.device != next.device {
+            self.settings.device.clone_from(&next.device);
+            self.polls = 0; // look for it on this poll
+        }
+        self.settings.gain = next.gain;
     }
 
     fn poll(
@@ -162,7 +287,7 @@ impl WasapiTrack {
         enumerator: Option<&IMMDeviceEnumerator>,
         mut on_packet: impl FnMut(AudioPacket),
     ) -> Option<String> {
-        if !self.enabled {
+        if !self.settings.enabled {
             self.timeline.fill_idle(qpc_now(), &mut on_packet);
             return None;
         }
@@ -177,17 +302,40 @@ impl WasapiTrack {
         Some(err)
     }
 
+    /// Opens the device that should be recorded now, if it is not the open one: another was chosen, the chosen one
+    /// was connected or disconnected, or Windows has a new default.
+    fn sync_device(&mut self, enumerator: &IMMDeviceEnumerator) -> Result<()> {
+        let chosen = self.settings.device.as_deref().and_then(|id| unsafe {
+            let device = enumerator.GetDevice(&HSTRING::from(id)).ok()?;
+            (device.GetState().ok()? == DEVICE_STATE_ACTIVE).then_some(device)
+        });
+        self.fell_back = self.settings.device.is_some() && chosen.is_none();
+        let device = match chosen {
+            Some(device) => device,
+            None => unsafe { enumerator.GetDefaultAudioEndpoint(self.flow, eConsole)? },
+        };
+        let id = endpoint_id(&device)?;
+        if self.device.as_ref().is_some_and(|open| open.id == id) {
+            return Ok(());
+        }
+        self.device = None;
+        self.offset = TimestampOffset::default();
+        self.device = Some(WasapiDevice::open(&device, id, self.flow)?);
+        Ok(())
+    }
+
     fn read(
         &mut self,
         enumerator: Option<&IMMDeviceEnumerator>,
         on_packet: &mut impl FnMut(AudioPacket),
     ) -> Result<()> {
-        if self.device.is_none() && self.polls % 10 == 0 {
-            if let Some(en) = enumerator {
-                self.device = Some(WasapiDevice::open(en, self.flow)?);
+        let polls = self.polls;
+        self.polls = polls.wrapping_add(1);
+        if let Some(enumerator) = enumerator {
+            if polls % if self.device.is_some() { DEVICE_CHECK_POLLS } else { REOPEN_POLLS } == 0 {
+                self.sync_device(enumerator)?;
             }
         }
-        self.polls = self.polls.wrapping_add(1);
         let Some(dev) = &self.device else {
             return Ok(());
         };
@@ -203,13 +351,15 @@ impl WasapiTrack {
                 } else {
                     self.offset.fix(qpc_ts as i64, frames as i64, qpc_now())
                 };
-                if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
-                    let silence = vec![0u8; byte_len];
-                    self.timeline.push(ts, &silence, on_packet);
+                let pcm = if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
+                    vec![0u8; byte_len]
                 } else {
-                    let slice = std::slice::from_raw_parts(ptr, byte_len);
-                    self.timeline.push(ts, slice, on_packet);
-                }
+                    let mut pcm = std::slice::from_raw_parts(ptr, byte_len).to_vec();
+                    apply_gain(&mut pcm, self.gain, self.settings.gain);
+                    pcm
+                };
+                self.gain = self.settings.gain;
+                self.timeline.push(ts, &pcm, on_packet);
                 dev.capture.ReleaseBuffer(frames)?;
             }
         }
@@ -218,47 +368,87 @@ impl WasapiTrack {
 }
 
 /// Runs WASAPI capture for Track 0 (system loopback) and Track 1 (microphone) until `stop` is set.
+/// `warn`: something the user should know, while both tracks go on.
 pub fn run_audio_capture(
     ring: Arc<Mutex<ReplayRing>>,
-    system_enabled: bool,
-    mic_enabled: bool,
+    settings: Arc<Mutex<AudioSettings>>,
     stop: Arc<AtomicBool>,
     log: impl Fn(&str),
+    warn: impl Fn(&str),
 ) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    let _com = Com::start();
     let enumerator: Option<IMMDeviceEnumerator> =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
 
     let start = qpc_now();
-    let mut sys_track = WasapiTrack::new(eRender, system_enabled, start);
-    let mut mic_track = WasapiTrack::new(eCapture, mic_enabled, start);
+    let initial = settings.lock().unwrap().clone();
+    let mut tracks = [
+        (WasapiTrack::new(eRender, initial.system, start), "system", "The chosen audio output is not connected. Recording the Windows default output."),
+        (WasapiTrack::new(eCapture, initial.mic, start), "mic", "The chosen microphone is not connected. Recording the Windows default microphone."),
+    ];
 
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(20));
-        let mut sys_pkts = Vec::new();
-        let mut mic_pkts = Vec::new();
-        if let Some(err) = sys_track.poll(enumerator.as_ref(), |p| sys_pkts.push(p)) {
-            log(&format!("WASAPI system audio: {err}"));
-        }
-        if let Some(err) = mic_track.poll(enumerator.as_ref(), |p| mic_pkts.push(p)) {
-            log(&format!("WASAPI mic audio: {err}"));
-        }
-        if !sys_pkts.is_empty() || !mic_pkts.is_empty() {
-            let mut guard = ring.lock().unwrap();
-            for p in sys_pkts {
-                guard.push_audio(0, p);
+        std::thread::sleep(POLL);
+        let wanted = settings.lock().unwrap().clone();
+        let mut packets = Vec::new();
+        for (index, (track, name, missing)) in tracks.iter_mut().enumerate() {
+            track.set(if index == 0 { &wanted.system } else { &wanted.mic });
+            let (fell_back, open) = (track.fell_back, track.device.as_ref().map(|d| d.id.clone()));
+            if let Some(err) = track.poll(enumerator.as_ref(), |p| packets.push((index, p))) {
+                log(&format!("WASAPI {name} audio: {err}"));
             }
-            for p in mic_pkts {
-                guard.push_audio(1, p);
+            if track.fell_back && !fell_back {
+                warn(missing);
+            }
+            match &track.device {
+                Some(device) if open.as_ref() != Some(&device.id) => log(&format!("WASAPI {name} audio: recording {}", device.id)),
+                _ => {}
+            }
+        }
+        if !packets.is_empty() {
+            let mut guard = ring.lock().unwrap();
+            for (index, packet) in packets {
+                guard.push_audio(index, packet);
             }
         }
     }
+}
 
-    drop(sys_track);
-    drop(mic_track);
-    unsafe {
-        CoUninitialize();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pcm(samples: &[i16]) -> Vec<u8> {
+        samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn gain_scales_mutes_and_clips_without_wrapping() {
+        for (gain, expected) in [(1.0, [1000, -1000]), (0.5, [500, -500]), (0.0, [0, 0]), (40.0, [i16::MAX, i16::MIN])] {
+            let mut data = pcm(&[1000, -1000]);
+            apply_gain(&mut data, gain, gain);
+            assert_eq!(data, pcm(&expected), "gain {gain}");
+        }
+    }
+
+    #[test]
+    fn a_gain_change_is_a_ramp_that_ends_at_the_new_gain() {
+        let mut data = pcm(&[1000; 8]);
+        apply_gain(&mut data, 1.0, 0.0);
+        assert_eq!(data, pcm(&[750, 750, 500, 500, 250, 250, 0, 0]));
+    }
+
+    /// Real devices. Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn real_devices_are_listed_with_unique_names() {
+        let devices = list_devices().unwrap();
+        for device in &devices {
+            println!("{device:?}");
+            assert!(!device.name.is_empty());
+            assert_eq!(devices.iter().filter(|d| (d.output, &d.name) == (device.output, &device.name)).count(), 1);
+            assert_eq!(device.id.starts_with("{0.0.0."), device.output);
+        }
+        assert!(devices.iter().any(|d| d.output));
     }
 }

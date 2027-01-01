@@ -34,6 +34,7 @@ export component MainWindow inherits Window {
     callback capture-overlays-page(bool);
     in-out property <float> mic-live-db: -60.0;
     callback audio-settings-active-changed();
+    callback refresh-audio-devices();
     changed page => {
         if (root.page != "player") { root.player-fullscreen = false; }
         if (root.page != "settings") { Rebind.id = ""; Rebind.error = ""; }
@@ -463,6 +464,12 @@ export component MainWindow inherits Window {
         resolution-text: root.dash-resolution;
         open-folder() => { root.open-folder(); }
         mic-recorded: root.setting-mic;
+        output-labels: root.audio-output-labels;
+        input-labels: root.audio-input-labels;
+        output-current: root.audio-output-current;
+        input-current: root.audio-input-current;
+        audio-device(kind, label) => { root.change-audio(kind, label); }
+        refresh-audio-devices() => { root.refresh-audio-devices(); }
         system-volume <=> root.dash-system-volume;
         mic-volume <=> root.dash-mic-volume;
         system-muted <=> root.dash-system-muted;

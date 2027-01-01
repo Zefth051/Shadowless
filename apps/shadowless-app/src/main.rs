@@ -1569,7 +1569,12 @@ fn bind_actions(window: &MainWindow, actions: SyncSender<Command>) {
         if let Some(window) = weak.upgrade() {
             let input = AUDIO.with(|a| a.borrow().input.clone());
             mic_meter::sync(&window, &input);
+            if window.get_page() == "settings" && window.get_settings_category() == 3 { window.invoke_refresh_audio_devices(); }
         }
+    });
+    window.on_refresh_audio_devices(|| {
+        #[cfg(windows)]
+        if let Some(actions) = staging::current_actions() { let _ = actions.try_send(Command::RefreshAudioDevices); }
     });
     let weak = window.as_weak();
     window.on_discard_settings(move || {
@@ -3188,6 +3193,16 @@ mod editor_ui_shots {
         window.set_replay(true);
         window.set_page("dashboard".into());
         capture_shot(&window, 1280, 900, "dashboard-windows.png");
+        // The volume popup of a chip, with its device list.
+        window.set_setting_mic(true);
+        let names = |list: &[&str]| ModelRc::new(VecModel::from(list.iter().map(|n| slint::SharedString::from(*n)).collect::<Vec<_>>()));
+        window.set_audio_output_labels(names(&["Windows default", "Speakers (Headset)", "HDMI (Monitor)"]));
+        window.set_audio_output_current("Speakers (Headset)".into());
+        let click = slint::LogicalPosition::new(340.0, 556.0);
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: click, button: slint::platform::PointerEventButton::Left });
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: click, button: slint::platform::PointerEventButton::Left });
+        capture_shot(&window, 1280, 900, "dashboard-windows-volume.png");
+        window.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
         window.set_page("settings".into());
         window.set_settings_category(3);
         capture_shot(&window, 1280, 900, "settings-audio-windows.png");

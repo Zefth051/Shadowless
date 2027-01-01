@@ -2,10 +2,11 @@
 //! (WGC / DXGI + D3D11 + Media Foundation + WASAPI). Zero `.NET`, zero `libobs`.
 
 use contracts::{
-    AudioCapabilities, AudioConfig, AudioPlan, BackendError, Capabilities, CaptureBackend,
-    CaptureCapabilities, CaptureConfig, CaptureMode, EffectiveCapture, Event, EventSink, Monitor,
+    AudioCapabilities, AudioConfig, AudioEntry, AudioEntryKind, AudioPlan, BackendError, Capabilities, CaptureBackend,
+    CaptureCapabilities, CaptureConfig, CaptureMode, EffectiveCapture, Event, EventSink, LiveGainRoles, Monitor,
     Range, Resolution, WindowsCaptureCapabilities,
 };
+use shadowless_engine_win::audio::{self, AudioSettings, TrackSettings};
 use shadowless_engine_win::session::{CaptureSession, SaveError, SessionConfig};
 use shadowless_engine_win::{display, CaptureMethod, ReplayStorage, VideoCodec};
 use std::path::PathBuf;
@@ -78,10 +79,7 @@ impl WindowsNativeBackend {
             .and_then(|c| c.video_bitrate_kbps)
             .filter(|&v| v > 0)
             .unwrap_or(20_000);
-        let (system_audio, mic_audio) = config
-            .and_then(|c| c.audio.as_ref())
-            .map(resolve_audio_flags)
-            .unwrap_or((true, true));
+        let audio = config.and_then(|c| c.audio.as_ref()).map(audio_settings).unwrap_or_default();
         let temp_dir = self.temp_root.join(format!("pid-{}", std::process::id()));
         SessionConfig {
             monitor_id,
@@ -92,8 +90,7 @@ impl WindowsNativeBackend {
             replay_secs,
             storage,
             cursor: true,
-            system_audio,
-            mic_audio,
+            audio,
             temp_dir,
             record_to: (mode == CaptureMode::Recording).then(|| self.next_clip_path("Shadowless_Rec")),
         }
@@ -191,9 +188,23 @@ fn save_error(error: SaveError) -> BackendError {
     }
 }
 
-fn resolve_audio_flags(audio: &AudioConfig) -> (bool, bool) {
-    let mic = audio.mic_enabled.unwrap_or(true);
-    (true, mic)
+fn audio_settings(audio: &AudioConfig) -> AudioSettings {
+    let track = |enabled, device: &Option<String>, percent: Option<u8>, mute: Option<bool>, boost_db: u8| TrackSettings {
+        enabled,
+        device: device.clone().filter(|id| !id.is_empty()),
+        gain: if mute == Some(true) { 0.0 } else { f32::from(percent.unwrap_or(100)) / 100.0 * 10f32.powf(f32::from(boost_db) / 20.0) },
+    };
+    let levels = &audio.levels;
+    AudioSettings {
+        system: track(true, &audio.output_device, levels.system_gain, levels.system_mute, 0),
+        mic: track(
+            audio.mic_enabled.unwrap_or(true),
+            &audio.input_device,
+            levels.mic_gain,
+            levels.mic_mute,
+            levels.mic_boost_db.unwrap_or(0),
+        ),
+    }
 }
 
 impl CaptureBackend for WindowsNativeBackend {
@@ -261,7 +272,35 @@ impl CaptureBackend for WindowsNativeBackend {
     }
 
     fn audio_capabilities(&self) -> Result<AudioCapabilities, BackendError> {
-        Ok(self.capabilities().into())
+        Ok(AudioCapabilities {
+            endpoints: true,
+            live_levels: true,
+            live_devices: true,
+            live_gain_roles: Some(LiveGainRoles { system: true, mic: true, game: false, music: false }),
+            ..self.capabilities().into()
+        })
+    }
+
+    fn audio_catalog(&self) -> Result<Vec<AudioEntry>, BackendError> {
+        let devices = audio::list_devices()
+            .map_err(|e| BackendError::Transient(format!("could not list the audio devices: {}", e.message())))?;
+        Ok(devices
+            .into_iter()
+            .map(|device| AudioEntry {
+                kind: if device.output { AudioEntryKind::Output } else { AudioEntryKind::Input },
+                id: device.id,
+                label: device.name,
+                is_default: false,
+            })
+            .collect())
+    }
+
+    fn update_audio(&mut self, _previous: &AudioConfig, candidate: &AudioConfig) -> Result<(), BackendError> {
+        // Without a session the supervisor is between two attempts, and the next one starts with these settings.
+        if let Some(session) = &self.session {
+            session.set_audio(audio_settings(candidate));
+        }
+        Ok(())
     }
 
     fn start(&mut self, mode: CaptureMode, _audio: &AudioPlan) -> Result<(), BackendError> {
@@ -342,6 +381,25 @@ mod tests {
         assert!(recording.record_to.unwrap().starts_with("clips"));
         let replay = backend.build_session_config(CaptureMode::Replay, Some(&config));
         assert_eq!((replay.codec, replay.record_to), (VideoCodec::Hevc, None));
+    }
+
+    #[test]
+    fn stored_levels_and_devices_reach_the_engine() {
+        let mut settings = crate::Settings::default();
+        let used = |settings: &crate::Settings| audio_settings(&settings.capture_audio(&AudioPlan::Mixed, false));
+        assert_eq!(used(&settings), AudioSettings::default(), "nothing stored: both defaults at full level");
+        for (key, value) in [
+            ("system_gain", "50"), ("output_device", "%7B0.0.0.00000000%7D.%7Babc%7D"),
+            ("mic_gain", "50"), ("mic_boost_db", "20"), ("input_device", "default"),
+        ] {
+            settings.set(key, value).unwrap();
+        }
+        let audio = used(&settings);
+        assert_eq!((audio.system.gain, audio.system.device.as_deref()), (0.5, Some("{0.0.0.00000000}.{abc}")));
+        assert_eq!((audio.mic.gain, audio.mic.device), (5.0, None));
+        settings.set("mic_mute", "on").unwrap();
+        let audio = used(&settings);
+        assert_eq!((audio.system.gain, audio.mic.gain, audio.mic.enabled), (0.5, 0.0, true), "a muted track is still written");
     }
 
     #[test]

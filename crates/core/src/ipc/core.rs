@@ -257,6 +257,9 @@ pub(super) struct Core {
     clients: HashMap<ClientId, Client>,
     #[cfg(target_os = "linux")]
     audio_watch: Option<AudioWatch>,
+    /// When to look for the game again (see `poll_game`).
+    #[cfg(windows)]
+    game_poll: Option<Instant>,
     media: media::Workers,
     chapters: Option<markers::ChapterWorker>,
     /// Replay saves the backend accepted whose clip Core has not filed yet (terminal = `ClipSaved`/`Failed`).
@@ -404,6 +407,8 @@ impl Core {
                 audio_watch: crate::audio_devices::recorder().map(|binary| {
                     AudioWatch::new(move || crate::audio_devices::discover_catalog(binary, true))
                 }),
+                #[cfg(windows)]
+                game_poll: None,
                 media: media::Workers::default(),
                 chapters: None,
                 saves_in_flight: 0,
@@ -813,6 +818,25 @@ impl Core {
         None
     }
 
+    /// Keeps the detector aware of the game in front while capturing, so a clip saved from the dashboard or after
+    /// Alt+Tab is still filed under it. Returns when to look again.
+    #[cfg(windows)]
+    pub(super) fn poll_game(&mut self, now: Instant) -> Option<Instant> {
+        if !self.native_engine || self.settings.game_folders == Some(false)
+            || matches!(self.supervisor.state(), State::Stopped | State::Failed)
+        {
+            self.game_poll = None;
+            return None;
+        }
+        if self.game_poll.is_none_or(|due| due <= now) {
+            if let Some(detect) = &self.game_detector {
+                detect();
+            }
+            self.game_poll = Some(now + Duration::from_secs(5));
+        }
+        self.game_poll
+    }
+
     fn receive(&mut self, shutdown: Option<&AtomicBool>) -> io::Result<Option<ClientId>> {
         while !shutdown_requested(shutdown) {
             if let Some(id) = self.settle_quit() { return Ok(Some(id)); }
@@ -845,6 +869,8 @@ impl Core {
             let deadline = self.overlay.toast_until;
             #[cfg(target_os = "linux")]
             let deadline = deadline.into_iter().chain(self.audio_poll_deadline(now)).min();
+            #[cfg(windows)]
+            let deadline = deadline.into_iter().chain(self.poll_game(now)).min();
             // OS handlers only set an atomic flag. Keep idle receive interruptible.
             let deadline = deadline
                 .into_iter()
@@ -1053,17 +1079,15 @@ impl Core {
                 self.set_interactive(!self.overlay.interactive);
                 Ok(())
             }
-            "toggle-mic" if self.native_engine => {
-                // The engine has no mute yet: never say "muted" about a microphone that is being recorded.
-                self.overlay_toast("error", "Microphone mute is not available yet", "The microphone is still recorded.");
+            "toggle-mic" if self.native_engine && self.settings.mic == Some(false) => {
+                // Neither "muted" nor "active" would be true.
+                self.overlay_toast("device", "The microphone is not being recorded", "Turn it on in Settings > Audio.");
                 Ok(())
             }
             "toggle-mic" => {
                 let next_muted = !self.settings.audio.levels.mic_mute.unwrap_or(false);
                 let res = self.change_setting("mic_mute", if next_muted { "on" } else { "off" }).map(drop);
                 if res.is_ok() {
-                    let config = self.overlay_config();
-                    self.broadcast(Feed::Overlay, &config);
                     self.overlay_toast(
                         "device",
                         if next_muted { "Microphone muted" } else { "Microphone active" },
@@ -1751,7 +1775,7 @@ impl Core {
         self.broadcast(Feed::Overlay, &frame);
     }
 
-    fn overlay_config(&self) -> String {
+    pub(super) fn overlay_config(&self) -> String {
         let look = |key: &str, default: &str| self.settings.look.get(key).cloned().unwrap_or_else(|| default.to_owned());
         let on = |key: &str, default: &str| look(key, default) == "on";
         format!(
@@ -1767,7 +1791,7 @@ impl Core {
             self.settings.replay_secs_or_default(),
             look("size_limit_mb", "0"),
             self.paused,
-            !self.native_engine && self.settings.audio.levels.mic_mute.unwrap_or(false),
+            self.settings.audio.levels.mic_mute.unwrap_or(false),
             self.input_hud_fields(),
         )
     }

@@ -6,7 +6,7 @@
 //! A display mode change or a lost GPU device does not end the session: see `recovery`. The output keeps
 //! the resolution it started with, so the buffered replay stays valid.
 
-use crate::audio;
+use crate::audio::{self, AudioSettings};
 use crate::capture::{create_d3d11_device_for_monitor, describe, CaptureSource, NextFrame};
 use crate::display::{self, MonitorInfo};
 use crate::encode::{extract_parameter_sets, is_idr, output_size, EncoderSettings, GpuConverter, VideoEncoder};
@@ -40,8 +40,8 @@ pub struct SessionConfig {
     pub replay_secs: u32,
     pub storage: ReplayStorage,
     pub cursor: bool,
-    pub system_audio: bool,
-    pub mic_audio: bool,
+    /// What the capture starts with; `CaptureSession::set_audio` changes it.
+    pub audio: AudioSettings,
     pub temp_dir: PathBuf,
     /// Write everything to this MP4 as it happens, instead of keeping a replay to save.
     pub record_to: Option<PathBuf>,
@@ -89,6 +89,7 @@ type Ready = mpsc::Sender<Result<(SessionInfo, Arc<Mutex<ReplayRing>>), String>>
 pub struct CaptureSession {
     pub info: SessionInfo,
     ring: Arc<Mutex<ReplayRing>>,
+    audio: Arc<Mutex<AudioSettings>>,
     commands: mpsc::Sender<SessionCommand>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -134,13 +135,15 @@ impl CaptureSession {
             on_error(reason);
         });
         let slot = recorder.clone();
+        let audio = Arc::new(Mutex::new(config.audio.clone()));
+        let live_audio = audio.clone();
 
         let worker = thread::Builder::new()
             .name("engine-win-capture".into())
             .spawn(move || {
                 let started = AtomicBool::new(false);
                 report_panic(&started, &stop_flag, &on_error, || {
-                    run_session(config, ready_tx, cmd_rx, &started, &stop_flag, &slot, &on_diag, &on_warning, &on_error)
+                    run_session(config, live_audio, ready_tx, cmd_rx, &started, &stop_flag, &slot, &on_diag, &on_warning, &on_error)
                 });
             })
             .map_err(|e| format!("failed to spawn capture thread: {e}"))?;
@@ -152,6 +155,7 @@ impl CaptureSession {
         Ok(Self {
             info,
             ring,
+            audio,
             commands: cmd_tx,
             stop,
             worker: Some(worker),
@@ -166,6 +170,11 @@ impl CaptureSession {
             ring.set_replay_secs(secs);
         }
         let _ = self.commands.send(SessionCommand::SetReplaySecs(secs));
+    }
+
+    /// Levels, mute and devices of the running capture, from the next packet on. `enabled` stays as it started.
+    pub fn set_audio(&self, audio: AudioSettings) {
+        *self.audio.lock().unwrap_or_else(|e| e.into_inner()) = audio;
     }
 
     pub fn save_clip(&self, path: PathBuf) -> Result<PathBuf, SaveError> {
@@ -374,6 +383,7 @@ impl Video {
 #[allow(clippy::too_many_arguments)]
 fn run_session(
     config: SessionConfig,
+    live_audio: Arc<Mutex<AudioSettings>>,
     ready_tx: Ready,
     cmd_rx: mpsc::Receiver<SessionCommand>,
     started: &AtomicBool,
@@ -470,16 +480,19 @@ fn run_session(
     let audio_ring = ring.clone();
     let audio_stop = stop.clone();
     let audio_diag = on_diag.clone();
-    let sys_audio = config.system_audio;
-    let mic_audio = config.mic_audio;
+    let audio_warning = on_warning.clone();
     let audio = AudioThread {
         stop,
         handle: thread::Builder::new()
             .name("engine-win-audio".into())
             .spawn(move || {
-                audio::run_audio_capture(audio_ring, sys_audio, mic_audio, audio_stop, move |msg| {
-                    audio_diag(format!("audio: {msg}"));
-                });
+                audio::run_audio_capture(
+                    audio_ring,
+                    live_audio,
+                    audio_stop,
+                    move |msg| audio_diag(format!("audio: {msg}")),
+                    move |msg| audio_warning(msg.into()),
+                );
             })
             .ok(),
     };
@@ -719,6 +732,7 @@ fn run_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::TrackSettings;
 
     fn collector() -> (Callback, Arc<Mutex<Vec<String>>>) {
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -747,8 +761,7 @@ mod tests {
             replay_secs: 60,
             storage: ReplayStorage::Ram,
             cursor: true,
-            system_audio: true,
-            mic_audio: false,
+            audio: AudioSettings { mic: TrackSettings { enabled: false, ..Default::default() }, ..Default::default() },
             temp_dir: dir.join("ring"),
             record_to,
         };

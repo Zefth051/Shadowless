@@ -182,6 +182,9 @@ pub enum Command {
     Merge(Vec<String>),
     CancelTrim,
     RefreshLibrary,
+    /// Devices may have been plugged in or out since they were listed.
+    #[cfg(windows)]
+    RefreshAudioDevices,
     RefreshShortcuts,
     /// Re-read update/input/device state for Settings → Input and About.
     RefreshSystem,
@@ -1097,6 +1100,14 @@ impl Session {
                                 return Ok(());
                             }
                             ("refresh clips", Ok(()))
+                        }
+                        #[cfg(windows)]
+                        Command::RefreshAudioDevices => {
+                            let devices = self.load_audio_devices();
+                            if !publish(Update::Audio(devices)) {
+                                return Ok(());
+                            }
+                            ("refresh audio devices", Ok(()))
                         }
                         Command::RefreshShortcuts => {
                             self.publish_shortcuts(publish);

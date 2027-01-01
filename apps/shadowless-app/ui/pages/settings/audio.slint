@@ -10,8 +10,9 @@ export component AudioSection inherits VerticalLayout {
     in property <bool> enabled: true;
     in property <bool> windows;
     in property <bool> capture-active;
-    // The one audio choice the Windows engine has.
     in property <bool> mic-enabled;
+    // Devices and boost: the Windows engine also changes them while it captures.
+    in property <bool> live-enabled: root.enabled;
     in property <bool> advanced-app-audio: true;
     in property <bool> mic;
     in property <bool> isolate;
@@ -51,7 +52,7 @@ export component AudioSection inherits VerticalLayout {
     callback stage-audio(string, string);
     spacing: 8px;
     SectionHeader { text: @tr("AUDIO"); }
-    if root.windows : SettingsNotice { text: root.capture-active ? @tr("Stop the capture to edit these settings.") : @tr("Shadowless records the default output and the default microphone on separate tracks. The dimmed options are not available on Windows yet."); }
+    if root.windows : SettingsNotice { text: @tr("System audio and the microphone are recorded on separate tracks. Devices and boost also change while capturing. The dimmed options are not available on Windows yet."); }
     if root.windows : SettingsGroup {
         VerticalLayout {
             ToggleRow { divider: false; label: @tr("Record microphone"); enabled: root.mic-enabled; checked: root.mic; toggled(v) => { root.stage("mic", v ? "on" : "off"); } }
@@ -62,21 +63,21 @@ export component AudioSection inherits VerticalLayout {
             SettingRow {
                 divider: false;
                 label: @tr("System audio");
-                hint: root.windows ? "" : @tr("Changes apply live");
-                enabled: root.enabled;
-                DarkCombo { enabled: root.enabled; labels: root.output-labels; values: root.output-labels; current: root.output-current; menu-width: 260px; picked(v) => { root.stage-audio("output", v); } }
+                hint: @tr("Changes apply live");
+                enabled: root.live-enabled;
+                DarkCombo { enabled: root.live-enabled; labels: root.output-labels; values: root.output-labels; current: root.output-current; menu-width: 260px; picked(v) => { root.stage-audio("output", v); } }
             }
             SettingRow {
                 label: @tr("Microphone device");
-                enabled: root.enabled;
-                DarkCombo { enabled: root.enabled; labels: root.input-labels; values: root.input-labels; current: root.input-current; menu-width: 260px; picked(v) => { root.stage-audio("input", v); } }
+                enabled: root.live-enabled;
+                DarkCombo { enabled: root.live-enabled; labels: root.input-labels; values: root.input-labels; current: root.input-current; menu-width: 260px; picked(v) => { root.stage-audio("input", v); } }
             }
             SettingRow {
                 label: @tr("Boost");
                 hint: @tr("Excessive boost may clip microphone audio");
                 help-body: @tr("Raises microphone gain before encoding. Use it when 100% volume is still quiet. Too much boost also raises noise and can make loud speech distort.");
-                enabled: root.enabled;
-                DarkCombo { enabled: root.enabled; labels: ["0 dB", "5 dB", "10 dB", "15 dB", "20 dB"]; values: ["0", "5", "10", "15", "20"]; current: root.boost-label(root.prefs[6]); picked(v) => { root.stage("mic_boost_db", v); } }
+                enabled: root.live-enabled;
+                DarkCombo { enabled: root.live-enabled; labels: ["0 dB", "5 dB", "10 dB", "15 dB", "20 dB"]; values: ["0", "5", "10", "15", "20"]; current: root.boost-label(root.prefs[6]); picked(v) => { root.stage("mic_boost_db", v); } }
             }
             StackedRow {
                 label: @tr("Noise suppression");

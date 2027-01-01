@@ -172,7 +172,13 @@ impl Core {
             ),
             AudioApplyError::Persist(error) => ApplyError::new("persist", "", error.to_string()),
         })?;
+        let mute_changed = self.settings.audio.levels.mic_mute != next.audio.levels.mic_mute;
         self.settings = next;
+        if mute_changed {
+            // The on-screen indicator shows the mute, whoever changed it.
+            let config = self.overlay_config();
+            self.broadcast(super::Feed::Overlay, &config);
+        }
         self.publish_audio_state();
         Ok(())
     }

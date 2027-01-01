@@ -143,6 +143,11 @@ const LOCKED_KEYS: [&str; 9] = [
     "replay_storage",
 ];
 
+/// The audio settings the Windows engine takes while it captures.
+const LIVE_AUDIO_KEYS: [&str; 7] = [
+    "system_gain", "system_mute", "mic_gain", "mic_mute", "mic_boost_db", "output_device", "input_device",
+];
+
 pub(super) struct ApplyError {
     code: &'static str,
     key: String,
@@ -234,13 +239,15 @@ impl Core {
         true
     }
 
-    /// On Windows a capture keeps the settings it started with, so changing them meanwhile would only look applied.
+    /// On Windows a capture keeps the settings it started with, except audio levels and devices, so changing the
+    /// others meanwhile would only look applied.
     pub(super) fn capture_lock(&self, fields: &[(&str, &str)]) -> Result<(), ApplyError> {
         if !self.native_engine || matches!(self.supervisor.state(), State::Stopped | State::Failed) {
             return Ok(());
         }
         for &(key, value) in fields {
-            let fixed = crate::settings::AUDIO_KEYS.contains(&key) || LOCKED_KEYS.contains(&key);
+            let fixed = LOCKED_KEYS.contains(&key)
+                || crate::settings::AUDIO_KEYS.contains(&key) && !LIVE_AUDIO_KEYS.contains(&key);
             let mut next = self.settings.clone();
             if fixed && next.set(key, value).is_ok() && next != self.settings {
                 return Err(ApplyError::new("capture-active", key, "Stop the capture to change Video or Audio settings"));
@@ -1008,15 +1015,43 @@ mod tests {
         core.supervisor.start(CaptureMode::Replay, contracts::AudioPlan::Mixed).unwrap();
         assert!(!locked(&core, ("fps", "30")), "only the Windows engine");
         core.native_engine = true;
-        for field in [("fps", "30"), ("codec", "hevc"), ("video_bitrate_kbps", "50000"), ("replay_storage", "ram"), ("mic_gain", "50"), ("mic", "off")] {
+        for field in [("fps", "30"), ("codec", "hevc"), ("video_bitrate_kbps", "50000"), ("replay_storage", "ram"), ("mic_noise_suppression", "on"), ("mic", "off")] {
             assert!(locked(&core, field), "{field:?}");
         }
         assert!(core.change_setting("codec", "hevc").is_err() && core.settings.codec.is_none());
+        for field in [("mic_gain", "50"), ("system_mute", "on"), ("output_device", "speakers")] {
+            assert!(!locked(&core, field), "{field:?}");
+        }
         assert!(!locked(&core, ("replay_on_launch", "on")) && !locked(&core, ("size_limit_mb", "50")));
         core.settings.set("fps", "30").unwrap();
         assert!(!locked(&core, ("fps", "30")), "saving the same value changes nothing");
         core.supervisor.stop().unwrap();
         assert!(!locked(&core, ("fps", "60")), "free as soon as the stop was answered");
+    }
+
+    /// The game in front has to be known before the dashboard or Alt+Tab covers it.
+    #[cfg(windows)]
+    #[test]
+    fn a_native_capture_looks_for_the_game_every_few_seconds() {
+        use std::sync::{atomic::{AtomicU32, Ordering}, Arc};
+        use std::time::{Duration, Instant};
+        let looked = Arc::new(AtomicU32::new(0));
+        let count = looked.clone();
+        let (core, _inbox) = Core::new(
+            Box::new(crate::MockBackend::new(std::env::temp_dir())), contracts::AudioPlan::Mixed,
+        ).unwrap();
+        let mut core = core.with_game_detector(move || { count.fetch_add(1, Ordering::Relaxed); None });
+        core.native_engine = true;
+        let now = Instant::now();
+        assert_eq!(core.poll_game(now), None, "nothing is captured");
+        core.supervisor.start(CaptureMode::Replay, contracts::AudioPlan::Mixed).unwrap();
+        let next = core.poll_game(now).unwrap();
+        assert_eq!(core.poll_game(now + Duration::from_secs(1)), Some(next));
+        assert_eq!(looked.load(Ordering::Relaxed), 1);
+        core.poll_game(next);
+        assert_eq!(looked.load(Ordering::Relaxed), 2);
+        core.supervisor.stop().unwrap();
+        assert_eq!(core.poll_game(next + Duration::from_secs(60)), None);
     }
 
     #[test]

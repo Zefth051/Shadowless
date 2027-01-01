@@ -230,10 +230,11 @@ fn run() {
     let stop = Arc::new(AtomicBool::new(false));
     let audio_ring = ring.clone();
     let audio_stop = stop.clone();
+    let track = |enabled| audio::TrackSettings { enabled, ..Default::default() };
+    let audio_settings = Arc::new(Mutex::new(audio::AudioSettings { system: track(sys_audio), mic: track(mic_audio) }));
     let audio_thread = std::thread::spawn(move || {
-        audio::run_audio_capture(audio_ring, sys_audio, mic_audio, audio_stop, |msg| {
-            eprintln!("{msg}");
-        });
+        let log = |msg: &str| eprintln!("{msg}");
+        audio::run_audio_capture(audio_ring, audio_settings, audio_stop, log, log);
     });
 
     let timer = unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }.ok();
