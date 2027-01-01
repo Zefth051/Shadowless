@@ -8,7 +8,7 @@ use contracts::{
 };
 use shadowless_engine_win::session::{CaptureSession, SessionConfig};
 use shadowless_engine_win::{display, CaptureMethod, ReplayStorage, VideoCodec};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,13 +22,12 @@ pub struct WindowsNativeBackend {
 }
 
 impl WindowsNativeBackend {
-    pub fn new(clips_dir: Option<PathBuf>) -> Self {
+    pub fn new(clips_dir: PathBuf) -> Self {
         shadowless_engine_win::enable_per_monitor_dpi_awareness();
-        let default_dir = clips_dir.unwrap_or_else(default_clips_dir);
         let temp_root = std::env::temp_dir().join("shadowless-ring");
         Self {
-            session_output: default_dir.clone(),
-            clips_dir: default_dir,
+            session_output: clips_dir.clone(),
+            clips_dir,
             temp_root,
             session: None,
             mode: CaptureMode::Replay,
@@ -157,15 +156,6 @@ impl WindowsNativeBackend {
             adjusted: Vec::new(),
         }))
     }
-}
-
-fn default_clips_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        let dir = Path::new(&home).join("Videos").join("Shadowless");
-        let _ = std::fs::create_dir_all(&dir);
-        return dir;
-    }
-    std::env::temp_dir().join("Shadowless")
 }
 
 fn resolve_audio_flags(audio: &AudioConfig) -> (bool, bool) {

@@ -47,8 +47,36 @@ pub fn serve_with_audio(
 
 /// Serve Core IPC using the native Rust Windows capture engine (`shadowless-engine-win`).
 pub fn serve_native(socket: &Path, clips_dir: Option<PathBuf>) -> io::Result<u64> {
-    let backend = crate::native_win::WindowsNativeBackend::new(clips_dir.clone());
-    serve_inner(socket, Box::new(backend), AudioPlan::Mixed, None, clips_dir)
+    serve_native_with(socket, clips_dir, crate::paths::user_videos_dir)
+}
+
+fn serve_native_with(
+    socket: &Path,
+    clips_dir: Option<PathBuf>,
+    videos: impl FnOnce() -> Option<PathBuf>,
+) -> io::Result<u64> {
+    // The engine and Core must share one folder: Core serves the library and files clips by game from it.
+    // A stored `output_root` still overrides it for both, through the settings.
+    let clips = native_clips_dir(clips_dir, videos)?;
+    let backend = crate::native_win::WindowsNativeBackend::new(clips.clone());
+    serve_inner(socket, Box::new(backend), AudioPlan::Mixed, None, Some(clips))
+}
+
+/// The explicit folder untouched, else the default recordings folder below the user's (possibly redirected) Videos.
+fn native_clips_dir(
+    explicit: Option<PathBuf>,
+    videos: impl FnOnce() -> Option<PathBuf>,
+) -> io::Result<PathBuf> {
+    if let Some(dir) = explicit {
+        return Ok(dir);
+    }
+    let videos = videos().ok_or_else(|| io::Error::new(ErrorKind::NotFound, "no videos folder"))?;
+    let clips = crate::paths::legacy_default_clips(&videos);
+    // Not fatal: a stored `output_root` may be in use instead, and saving creates the folder again.
+    if let Err(error) = std::fs::create_dir_all(&clips) {
+        shadowless_diagnostics::notice!("Shadowless: could not create the default clips folder: {error}");
+    }
+    Ok(clips)
 }
 
 fn game_catalog_path() -> Option<PathBuf> {
@@ -643,6 +671,38 @@ mod tests {
                 Err(err) => panic!("Could not connect to {}: {err}", path.display()),
             }
         }
+    }
+
+    #[test]
+    fn explicit_clips_dir_wins_over_the_videos_default() {
+        let root = tempfile::tempdir().unwrap();
+        let explicit = root.path().join("chosen");
+        let clips = native_clips_dir(Some(explicit.clone()), || panic!("Videos must not be consulted")).unwrap();
+        assert_eq!(clips, explicit);
+        let clips = native_clips_dir(None, || Some(root.path().to_owned())).unwrap();
+        assert_eq!(clips, root.path().join("Shadowless"));
+        assert!(clips.is_dir());
+        assert_eq!(native_clips_dir(None, || None).unwrap_err().kind(), ErrorKind::NotFound);
+    }
+
+    /// The launcher passes no `--clips-dir`; Core must still know the folder the engine writes to.
+    #[test]
+    fn native_core_without_clips_dir_serves_the_default_library() {
+        let root = tempfile::tempdir().unwrap();
+        let videos = root.path().to_owned();
+        let path = PathBuf::from(format!(r"\\.\pipe\shadowless-native-clips-{}", std::process::id()));
+        let endpoint = path.clone();
+        let server = thread::spawn(move || serve_native_with(&endpoint, None, || Some(videos)));
+        let mut control = peer(&path);
+        writeln!(control.get_mut(), "clips-dir").unwrap();
+        let expected = crate::library::escape(&root.path().join("Shadowless").to_string_lossy());
+        assert_eq!(line(&mut control), format!("clips-dir {expected}"));
+        writeln!(control.get_mut(), "library").unwrap();
+        assert!(line(&mut control).starts_with("library total=0"));
+        writeln!(control.get_mut(), "quit").unwrap();
+        assert_eq!(line(&mut control), "bye");
+        drop(control);
+        server.join().unwrap().unwrap();
     }
 
     /// Overlay frames minus the additive passive notifications (`{"ev":"toast",…}`, `saving`), like the Unix tests.
