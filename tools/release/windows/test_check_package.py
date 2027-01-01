@@ -17,7 +17,7 @@ PAYLOAD_DIR = "Shadowless-0.1.0"
 PORTABLE_NAME = "Shadowless-0.1.0-Portable-win-x64.zip"
 
 
-def pe_fixture(version=(14, 51), import_name=None, *, delay=False):
+def pe_fixture(version=(14, 44), import_name=None, *, delay=False):
     """A PE32+ image with one file-backed section and an optional import."""
     image = bytearray(1024)
     image[:2] = b"MZ"
@@ -211,12 +211,12 @@ class PackageTests(unittest.TestCase):
                 (self.package / name).unlink()
 
     def test_requires_linker_minimum_only_for_vc_runtime_importers(self):
-        self.put("runtime/shadowless-core.exe", pe_fixture((14, 51), b"VCRUNTIME140.dll"))
+        self.put("runtime/shadowless-core.exe", pe_fixture((14, 44), b"VCRUNTIME140.dll"))
         self.checksums()
         self.check()
-        self.put("runtime/shadowless-overlay.exe", pe_fixture((14, 52), b"Msvcp140.dll", delay=True))
+        self.put("runtime/shadowless-overlay.exe", pe_fixture((14, 45), b"Msvcp140.dll", delay=True))
         self.checksums()
-        self.check("VC++ linker version 14.52 exceeds the declared minimum: runtime/shadowless-overlay.exe")
+        self.check("VC++ linker version 14.45 exceeds the declared minimum: runtime/shadowless-overlay.exe")
 
     def test_rejects_launcher_runtime_import(self):
         self.put("Shadowless.exe", pe_fixture((14, 44), b"VCRUNTIME140.dll", delay=True))

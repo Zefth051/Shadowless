@@ -23,7 +23,7 @@ On first start, 0.4.0 copies your 0.3 settings into its own settings. It never c
 
 ## Windows 10 22H2 / Windows 11 (x64)
 
-**Requirement:** Microsoft Visual C++ 2015-2022 Redistributable (x64), 14.51 or later.
+**Requirement:** Microsoft Visual C++ 2015-2022 Redistributable (x64), 14.44 or later.
 - **Setup:** when the runtime is missing, Setup offers to download it from Microsoft (`https://aka.ms/vc14/vc_redist.x64.exe`), checks Microsoft's signature and installs it.
 - **Portable:** install the runtime yourself from the same link. `Shadowless.exe` tells you if it is missing.
 

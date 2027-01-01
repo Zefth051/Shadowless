@@ -1,7 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+// The newest MSVC linker version among the shipped binaries that import the VC++ runtime.
+// Keep equal to VcRuntimeMinimum in installer/Shadowless-0.4.iss; check_package.py enforces both.
 #[cfg(any(windows, test))]
-const VC_RUNTIME_MINIMUM: [u16; 3] = [14, 51, 0];
+const VC_RUNTIME_MINIMUM: [u16; 3] = [14, 44, 0];
 
 #[cfg(any(windows, test))]
 fn runtime_version_supported(version: [u16; 3]) -> bool {
@@ -157,6 +159,12 @@ mod vc_runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_accepts_the_14_44_runtime_the_binaries_need() {
+        assert!(runtime_version_supported([14, 44, 35211]));
+        assert!(!runtime_version_supported([14, 43, u16::MAX]));
+    }
 
     #[test]
     fn launcher_compares_runtime_versions_numerically() {

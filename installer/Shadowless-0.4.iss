@@ -11,7 +11,7 @@
 #define AppVersion "0.1.0"
 #define AppExe "Shadowless.exe"
 #define LegacyAppId "2D73D6F3-6F70-4825-9287-5FEB3AF9172D"
-#define VcRuntimeMinimum "14.51.0.0"
+#define VcRuntimeMinimum "14.44.0.0"
 #define VcRedistUrl "https://aka.ms/vc14/vc_redist.x64.exe"
 
 [Setup]

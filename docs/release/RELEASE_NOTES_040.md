@@ -12,7 +12,7 @@ Single, Groups, Individual and app exclusions are deferred to 0.4.1. Your saved 
 
 ## Windows
 
-- **Requirements.** Windows 10 22H2 or Windows 11 x64, plus the Microsoft Visual C++ 2015-2022 Redistributable (x64), 14.51 or later.
+- **Requirements.** Windows 10 22H2 or Windows 11 x64, plus the Microsoft Visual C++ 2015-2022 Redistributable (x64), 14.44 or later.
   - When the runtime is missing, Setup offers to download it from Microsoft and verifies Microsoft's signature before installing it.
   - The portable `Shadowless.exe` explains what to install if the runtime is missing.
   - Shadowless does not ship Microsoft's DLLs itself.

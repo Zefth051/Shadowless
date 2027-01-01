@@ -83,11 +83,12 @@ package uses the root copy for that check.
 ## Microsoft Visual C++ prerequisite
 
 Setup and Portable require the **Microsoft Visual C++ Redistributable (x64)
-14.51.0 or later**. Both packages omit the redistributable installer and its
+14.44.0 or later**. Both packages omit the redistributable installer and its
 DLLs.
 
 The package gate reads the PE linker major and minor version of each EXE and
-DLL with a normal or delay-loaded VC++ import. In run 13's Portable ZIP
+DLL with a normal or delay-loaded VC++ import. The floor was 14.51 while the
+package shipped OBS, which the native engine replaced. In run 13's Portable ZIP
 (`654670f`, SHA-256 prefix `3beb21ec`), these VC++ runtime consumers reported
 the maximum linker version:
 
@@ -124,12 +125,12 @@ engine/data/obs-plugins/win-capture/inject-helper64.exe       -> 14.51
 ```
 
 The engine FFmpeg 62 DLLs, `srt.dll` and the Rust applications reported 14.44.
-The comparison floor is **14.51.0** (major, minor, build). The PE optional
+The comparison floor is now **14.44.0** (major, minor, build). The PE optional
 header stores only linker major and minor, so build 0 is the lower bound for
-the measured toolset series. Released 14.51 redistributables have a positive
-build number, for example 14.51.36247. Setup compares the installed registry
+the measured toolset series. Released 14.44 redistributables have a positive
+build number, for example 14.44.35211. Setup compares the installed registry
 version, the launcher compares the system DLL file versions, and Setup and
-CI check the downloaded product version against 14.51.0.0 alongside signature
+CI check the downloaded product version against 14.44.0.0 alongside signature
 and publisher checks. The package gate rejects a package that raises the
 minimum above the declared floor, contains a VC++ runtime DLL, or has a
 launcher that imports one.
@@ -151,8 +152,8 @@ launcher that imports one.
   `Shadowless.exe` checks the three system DLLs and offers the Microsoft link
   if the prerequisite is missing or too old.
 
-The Visual Studio 2022 (`/vs/17/`) download serves the 14.44 series. Use
-Microsoft's current x64 permalink above for the 14.51 minimum.
+The Visual Studio 2022 (`/vs/17/`) download serves the 14.44 series, which
+meets the minimum. Microsoft's current x64 permalink above also does.
 
 The launcher selects the production pipe, starts the production Core with
 `--engine-host` and passes the same pipe to the resident UI. The shortcut and
