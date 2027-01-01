@@ -206,6 +206,8 @@ pub enum Event {
     AudioCatalogChanged,
     AudioMeters(Vec<AudioMeter>),
     Failed(BackendError),
+    /// Capture goes on, but the user should know.
+    Warning(String),
     RecordingChanged(bool),
     PauseChanged(bool),
     AuthenticationChanged(bool),

@@ -114,6 +114,7 @@ impl WindowsNativeBackend {
         self.mode = mode;
 
         let sc = self.build_session_config(mode, config);
+        let sink_warning = self.events.clone();
         let sink_saved = self.events.clone();
         let sink_diag = self.events.clone();
         let sink_err = self.events.clone();
@@ -122,6 +123,11 @@ impl WindowsNativeBackend {
             move |msg| {
                 if let Some(sink) = &sink_diag {
                     sink(Event::Diagnostic(msg));
+                }
+            },
+            move |msg| {
+                if let Some(sink) = &sink_warning {
+                    sink(Event::Warning(msg));
                 }
             },
             move |path| {

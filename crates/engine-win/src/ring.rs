@@ -212,6 +212,9 @@ pub struct ReplayRing {
     last_video_pts: Option<i64>,
     /// A recording: nothing is dropped, `drain` takes it. Holds the parts an encoder change closed.
     parts: Option<Vec<Snapshot>>,
+    /// A write to disk failed and its frame stayed in RAM. Never reset: a nearly full disk flips at every frame.
+    disk_failed: bool,
+    disk_error: Option<String>,
 }
 
 impl ReplayRing {
@@ -234,6 +237,8 @@ impl ReplayRing {
             disk,
             last_video_pts: None,
             parts: None,
+            disk_failed: false,
+            disk_error: None,
         })
     }
 
@@ -248,6 +253,8 @@ impl ReplayRing {
             disk: None,
             last_video_pts: None,
             parts: Some(Vec::new()),
+            disk_failed: false,
+            disk_error: None,
         }
     }
 
@@ -342,7 +349,12 @@ impl ReplayRing {
             if let Some(disk) = &mut self.disk {
                 match disk.write(packet.pts, &packet.data) {
                     Ok(place) => FramePayload::Disk(place),
-                    Err(_) => FramePayload::Memory(packet.data),
+                    Err(error) => {
+                        if !std::mem::replace(&mut self.disk_failed, true) {
+                            self.disk_error = Some(error.to_string());
+                        }
+                        FramePayload::Memory(packet.data)
+                    }
                 }
             } else {
                 FramePayload::Memory(packet.data)
@@ -366,6 +378,11 @@ impl ReplayRing {
                 d.drop_unused();
             }
         }
+    }
+
+    /// Why the disk did not take video, only the first time.
+    pub fn take_disk_error(&mut self) -> Option<String> {
+        self.disk_error.take()
     }
 
     pub fn push_audio(&mut self, track_index: usize, packet: AudioPacket) {
@@ -412,15 +429,7 @@ impl ReplayRing {
         let last = self.video.back()?;
         let cutoff = last.pts - self.keep_ticks;
 
-        // Find the latest keyframe <= cutoff, or fallback to the earliest keyframe in buffer.
-        let mut start_idx = self.video.iter().position(|f| f.key)?;
-        for (i, f) in self.video.iter().enumerate() {
-            if f.key && f.pts <= cutoff {
-                start_idx = i;
-            } else if f.pts > cutoff {
-                break;
-            }
-        }
+        let start_idx = self.start_index(cutoff)?;
         let start_pts = self.video[start_idx].pts;
         let video: Vec<BufferedFrame> = self.video.iter().skip(start_idx).cloned().collect();
         let audio_tracks = self
@@ -441,18 +450,30 @@ impl ReplayRing {
         })
     }
 
+    /// The keyframe to start from: the one `cutoff` plays from, or the first one buffered. If `cutoff` falls
+    /// where there is no picture, the one after the hole, or a clip would begin with a frozen image.
+    fn start_index(&self, cutoff: i64) -> Option<usize> {
+        let mut start = self.video.iter().position(|f| f.key)?;
+        for (i, f) in self.video.iter().enumerate().skip(start + 1).filter(|(_, f)| f.key) {
+            if f.pts > cutoff && self.video[i - 1].pts >= cutoff - SECOND / 5 {
+                break;
+            }
+            start = i;
+            if f.pts > cutoff {
+                break;
+            }
+        }
+        Some(start)
+    }
+
     fn prune_video(&mut self) {
         let Some(newest) = self.video.back().map(|f| f.pts) else {
             return;
         };
         let oldest_wanted = newest - self.keep_ticks;
         // Playback must begin at a keyframe, so drop whole GOPs only.
-        while let Some(next_key_idx) = self.video.iter().skip(1).position(|f| f.key) {
-            let next_key_pos = next_key_idx + 1;
-            if self.video[next_key_pos].pts > oldest_wanted {
-                break;
-            }
-            self.video.drain(..next_key_pos);
+        if let Some(start) = self.start_index(oldest_wanted) {
+            self.video.drain(..start);
         }
     }
 
@@ -463,16 +484,26 @@ impl ReplayRing {
     }
 
     fn prune_audio_track(&mut self, track_index: usize) {
-        let oldest_video = self.video.front().map(|v| v.pts);
-        let newest_audio = self.audio_tracks[track_index].back().map(|a| a.pts);
-        let cutoff = match (oldest_video, newest_audio) {
-            (Some(v), _) => v - SECOND,
-            (None, Some(a)) => a - self.keep_ticks - SECOND,
-            (None, None) => return,
-        };
+        // `drain` empties a recording, and its audio outlives the video while capture recovers.
+        if self.parts.is_some() {
+            return;
+        }
         let track = &mut self.audio_tracks[track_index];
-        while track.front().is_some_and(|a| a.pts < cutoff) {
-            track.pop_front();
+        let Some(newest) = track.back().map(|a| a.pts) else {
+            return;
+        };
+        let recent = newest - self.keep_ticks - SECOND;
+        let Some((first, last)) = self.video.front().zip(self.video.back()).map(|(f, l)| (f.pts, l.pts)) else {
+            track.drain(..track.partition_point(|a| a.pts < recent));
+            return;
+        };
+        track.drain(..track.partition_point(|a| a.pts < first - SECOND));
+        // While video is stopped (a locked screen has no time limit) keep the sound of the buffered picture and
+        // the newest `replay_secs`, and drop what is between them.
+        let after_video = track.partition_point(|a| a.pts <= last + SECOND);
+        let recent = track.partition_point(|a| a.pts < recent);
+        if after_video < recent {
+            track.drain(after_video..recent);
         }
     }
 }
@@ -648,6 +679,65 @@ mod tests {
         let parts = ring.drain(false);
         assert_eq!(parts[0].audio_tracks[0].last().unwrap().pts, 29 * SECOND);
         assert!(ring.drain(true)[0].audio_tracks[0].is_empty());
+    }
+
+    fn push_second(ring: &mut ReplayRing, s: i64, with_video: bool) {
+        if with_video {
+            ring.push_video(packet(s * SECOND, true));
+        }
+        (0..2).for_each(|t| ring.push_audio(t, AudioPacket { pts: s * SECOND, data: Arc::from([1u8; 480].as_slice()) }));
+    }
+
+    #[test]
+    fn a_long_stall_bounds_the_audio_and_leaves_no_frozen_picture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ring = ReplayRing::new(ReplayStorage::Ram, 30, 2, tmp.path()).unwrap();
+        ring.set_format(test_format());
+        (0..60).for_each(|s| push_second(&mut ring, s, true));
+        let normal = ring.memory_bytes();
+        // One hour locked. A clip saved meanwhile still has the sound of its picture.
+        (60..3660).for_each(|s| push_second(&mut ring, s, false));
+        assert!(ring.memory_bytes() < normal * 3, "{} against {normal}", ring.memory_bytes());
+        let snap = ring.snapshot().unwrap();
+        assert_eq!((snap.video[0].pts, snap.audio_tracks[0][0].pts), (29 * SECOND, 29 * SECOND));
+        assert!(snap.audio_tracks[0].iter().filter(|a| a.pts < 60 * SECOND).count() == 31);
+
+        // Back: the old picture is an hour away from this one, so it is not part of the last 30 s.
+        (3660..3670).for_each(|s| push_second(&mut ring, s, true));
+        let snap = ring.snapshot().unwrap();
+        assert_eq!((snap.video[0].pts, snap.video.len()), (3660 * SECOND, 10));
+        assert_eq!(snap.audio_tracks[1][0].pts, 3660 * SECOND);
+    }
+
+    #[test]
+    fn a_short_stall_inside_the_window_keeps_both_sides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ring = ReplayRing::new(ReplayStorage::Ram, 30, 2, tmp.path()).unwrap();
+        ring.set_format(test_format());
+        (0..60).for_each(|s| push_second(&mut ring, s, !(45..50).contains(&s)));
+        let snap = ring.snapshot().unwrap();
+        assert_eq!((snap.video[0].pts, snap.video.len()), (29 * SECOND, 26));
+        assert!(snap.audio_tracks[0].windows(2).all(|w| w[1].pts - w[0].pts == SECOND));
+    }
+
+    #[test]
+    fn a_disk_failure_is_reported_once_and_loses_no_frame() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("gone");
+        let mut ring = ReplayRing::new(ReplayStorage::Disk, 30, 2, &dir).unwrap();
+        ring.set_format(test_format());
+        std::fs::remove_dir(&dir).unwrap();
+        ring.push_video(packet(0, true));
+        ring.push_video(packet(SECOND, false));
+        assert!(ring.take_disk_error().is_some() && ring.take_disk_error().is_none());
+        assert_eq!((ring.snapshot().unwrap().video.len(), ring.memory_bytes()), (2, 128));
+        std::fs::create_dir(&dir).unwrap();
+        ring.push_video(packet(2 * SECOND, false));
+        assert_eq!((ring.memory_bytes(), ring.disk_segment_count()), (128, 1));
+        // Failing again after a good write is not news.
+        ring.disk = Some(DiskWriter { dir: tmp.path().join("missing"), segments: Vec::new(), counter: 0 });
+        ring.push_video(packet(3 * SECOND, false));
+        assert_eq!((ring.take_disk_error(), ring.memory_bytes()), (None, 192));
     }
 
     #[test]

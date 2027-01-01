@@ -100,10 +100,12 @@ fn finish_recording(slot: &RecorderSlot) -> Option<Recorded> {
 }
 
 impl CaptureSession {
+    /// `on_warning`: something the user should know, while capture goes on.
     /// If a recording fails, `on_saved` gets the files it left before `on_error` is called.
     pub fn start(
         config: SessionConfig,
         on_diag: impl Fn(String) + Send + Sync + 'static,
+        on_warning: impl Fn(String) + Send + Sync + 'static,
         on_saved: impl Fn(PathBuf) + Send + Sync + 'static,
         on_error: impl Fn(String) + Send + Sync + 'static,
     ) -> Result<Self, String> {
@@ -117,6 +119,7 @@ impl CaptureSession {
         let failure = Arc::new(Mutex::new(None));
         let failed = failure.clone();
         let on_diag: Callback = Arc::new(on_diag);
+        let on_warning: Callback = Arc::new(on_warning);
         let on_error: Callback = Arc::new(move |mut reason| {
             if let Some(Recorded { files, error }) = finish_recording(&slot) {
                 files.into_iter().for_each(&on_saved);
@@ -134,7 +137,7 @@ impl CaptureSession {
             .spawn(move || {
                 let started = AtomicBool::new(false);
                 report_panic(&started, &stop_flag, &on_error, || {
-                    run_session(config, ready_tx, cmd_rx, &started, &stop_flag, &slot, &on_diag, &on_error)
+                    run_session(config, ready_tx, cmd_rx, &started, &stop_flag, &slot, &on_diag, &on_warning, &on_error)
                 });
             })
             .map_err(|e| format!("failed to spawn capture thread: {e}"))?;
@@ -374,6 +377,7 @@ fn run_session(
     stop: &Arc<AtomicBool>,
     recorder: &RecorderSlot,
     on_diag: &Callback,
+    on_warning: &Callback,
     on_error: &Callback,
 ) {
     let t_start = Instant::now();
@@ -593,6 +597,7 @@ fn run_session(
         if let Some(encoder) = &mut video.encoder {
             let (hevc, bitrate_bps) = (encoder.hevc, encoder.bitrate_bps);
             let mut pushed = false;
+            let mut disk_error = None;
             let mut result = encoder.poll(|pkt| {
                 let mut guard = ring.lock().unwrap();
                 if !in_stream {
@@ -632,8 +637,12 @@ fn run_session(
                     }
                 }
                 guard.push_video(pkt);
+                disk_error = guard.take_disk_error().or(disk_error.take());
                 pushed = true;
             });
+            if let Some(error) = disk_error {
+                on_warning(format!("The replay cannot be written to disk and is using memory instead: {error}"));
+            }
             if pushed && source_fed {
                 if let Some(r) = recovery.take() {
                     if let Some(source) = &video.source {
@@ -721,10 +730,11 @@ mod tests {
             record_to,
         };
         let ((diag, diags), (error, errors)) = (collector(), collector());
-        let saved = error.clone();
+        let (saved, warned) = (error.clone(), error.clone());
         let session = CaptureSession::start(
             config,
             move |m| diag(m),
+            move |m| warned(m),
             move |p| saved(format!("saved {}", p.display())),
             move |m| error(m),
         )

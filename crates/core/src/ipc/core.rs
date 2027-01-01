@@ -1997,6 +1997,11 @@ impl Core {
                 }
                 return;
             }
+            Event::Warning(message) => {
+                self.engine_log.record("engine-warning", &format!("{message:?}"));
+                self.overlay_toast("error", "Capture warning", &message);
+                format!("event capture-warning {}", message.replace(['\r', '\n'], " "))
+            }
             Event::Diagnostic(message) => {
                 self.engine_log.record("engine-diagnostic", &format!("{:?}", message.chars().filter(|c| !c.is_control()).take(300).collect::<String>()));
                 format!("event diagnostic {}", message.replace(['\r', '\n'], " "))
