@@ -154,7 +154,9 @@ fn parse_root(value: &str) -> Result<Option<PathBuf>, String> {
     Ok(Some(path))
 }
 
-pub const DEFAULT_REPLAY_SECS: u32 = 30;
+/// What the capture uses while nothing is stored (Windows: `native_win`).
+pub const DEFAULT_REPLAY_SECS: u32 = if cfg!(windows) { 120 } else { 30 };
+pub const DEFAULT_FPS: u32 = if cfg!(windows) { 60 } else { 30 };
 
 impl Settings {
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
@@ -417,7 +419,7 @@ impl Settings {
             if self.mic.unwrap_or(!contracts::ADVANCED_APP_AUDIO) { "on" } else { "off" },
             self.replay_secs_or_default(),
             self.codec.as_deref().unwrap_or("h264"),
-            self.fps.unwrap_or(30),
+            self.fps.unwrap_or(DEFAULT_FPS),
             if self.autostart.unwrap_or(false) { "on" } else { "off" },
             if self.presence.unwrap_or(false) { "on" } else { "off" }
         );

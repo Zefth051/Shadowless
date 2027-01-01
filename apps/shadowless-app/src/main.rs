@@ -3126,6 +3126,33 @@ mod editor_ui_shots {
         assert_eq!((snap.width(), snap.height()), (w, h), "shot {name} dimensions");
     }
 
+    /// Settings as Windows shows them while a capture runs: nothing here may look editable and do nothing.
+    #[test]
+    #[cfg(windows)]
+    fn settings_locked_during_a_capture_shots() {
+        let _ = slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+            threading: false,
+            renderer_name: Some("software".into()),
+            ..Default::default()
+        })));
+        let window = MainWindow::new().expect("MainWindow::new");
+        crate::refresh_prefs(&window);
+        window.set_connection("Connected".into());
+        window.set_setting_codec("hevc".into());
+        window.set_setting_fps("60".into());
+        window.set_win_available(true);
+        window.set_replay(true);
+        window.set_page("dashboard".into());
+        capture_shot(&window, 1280, 900, "dashboard-windows.png");
+        window.set_page("settings".into());
+        window.set_settings_category(3);
+        capture_shot(&window, 1280, 900, "settings-audio-windows.png");
+        window.set_settings_category(2);
+        capture_shot(&window, 1280, 900, "settings-video-locked.png");
+        window.set_replay(false);
+        capture_shot(&window, 1280, 900, "settings-video-idle.png");
+    }
+
     #[test]
     fn quick_editor_responsive_and_overlay_shots() {
         let _ = slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {

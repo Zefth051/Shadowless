@@ -462,6 +462,7 @@ export component MainWindow inherits Window {
         folder-full: root.dash-folder-full;
         resolution-text: root.dash-resolution;
         open-folder() => { root.open-folder(); }
+        mic-recorded: root.setting-mic;
         system-volume <=> root.dash-system-volume;
         mic-volume <=> root.dash-mic-volume;
         system-muted <=> root.dash-system-muted;
@@ -799,6 +800,7 @@ export component MainWindow inherits Window {
         setting-presence: root.setting-presence;
         setting-replay-secs: root.setting-replay-secs;
         replay-active: root.replay;
+        recording: root.recording;
         shortcut-backend: root.shortcut-backend;
         shortcut-counters: root.shortcut-counters;
         shortcut-note: root.shortcut-note;

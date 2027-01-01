@@ -123,6 +123,7 @@ export component IconButton inherits Rectangle {      // style IconButton (gear)
 export component ToggleSwitch inherits Rectangle {    // style ToggleSwitch: toggle-off track, accent when on, round knob
     in property <bool> checked;   // controlled: the owner applies `toggled` (settings stage it first)
     in property <string> label;
+    in property <bool> enabled: true;
     callback toggled(bool);
     width: 44px;
     height: 24px;
@@ -132,7 +133,8 @@ export component ToggleSwitch inherits Rectangle {    // style ToggleSwitch: tog
     accessible-role: switch;
     accessible-label: root.label;
     accessible-checked: root.checked;
-    accessible-action-default => { root.toggled(!root.checked); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.toggled(!root.checked); } }
     Rectangle {
         width: 18px;
         height: 18px;
@@ -142,7 +144,7 @@ export component ToggleSwitch inherits Rectangle {    // style ToggleSwitch: tog
         background: Theme.toggle-knob;
         animate x { duration: 140ms; easing: ease-out; }
     }
-    TouchArea { clicked => { root.toggled(!root.checked); } }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!root.checked); } }
 }
 
 // Dashboard link (style DashboardLinkButton): quiet text that turns accent on hover.

@@ -2,12 +2,16 @@ import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../../theme.slint";
 import { SettingsGroup, SubtleButton, LinkText } from "../../controls.slint";
 import { AudioCategories } from "audio-categories.slint";
-import { SectionHeader, SettingRow, StackedRow, ToggleRow, SegmentStrip, DarkCombo } from "../../settings-controls.slint";
+import { SectionHeader, SettingRow, StackedRow, ToggleRow, SegmentStrip, DarkCombo, SettingsNotice } from "../../settings-controls.slint";
 
 // AUDIO section (SettingsWindow.xaml 1262-1431). Device and application-track choices go through `stage-audio`.
 // Boost, track mode, codec and live gain wait for the m9aud Core API (UI_PARITY U6).
 export component AudioSection inherits VerticalLayout {
     in property <bool> enabled: true;
+    in property <bool> windows;
+    in property <bool> capture-active;
+    // The one audio choice the Windows engine has.
+    in property <bool> mic-enabled;
     in property <bool> advanced-app-audio: true;
     in property <bool> mic;
     in property <bool> isolate;
@@ -47,32 +51,39 @@ export component AudioSection inherits VerticalLayout {
     callback stage-audio(string, string);
     spacing: 8px;
     SectionHeader { text: @tr("AUDIO"); }
+    if root.windows : SettingsNotice { text: root.capture-active ? @tr("Stop the capture to edit these settings.") : @tr("Shadowless records the default output and the default microphone on separate tracks. The dimmed options are not available on Windows yet."); }
+    if root.windows : SettingsGroup {
+        VerticalLayout {
+            ToggleRow { divider: false; label: @tr("Record microphone"); enabled: root.mic-enabled; checked: root.mic; toggled(v) => { root.stage("mic", v ? "on" : "off"); } }
+        }
+    }
     SettingsGroup {
         VerticalLayout {
             SettingRow {
                 divider: false;
                 label: @tr("System audio");
-                hint: @tr("Changes apply live");
+                hint: root.windows ? "" : @tr("Changes apply live");
                 enabled: root.enabled;
-                DarkCombo { labels: root.output-labels; values: root.output-labels; current: root.output-current; menu-width: 260px; picked(v) => { root.stage-audio("output", v); } }
+                DarkCombo { enabled: root.enabled; labels: root.output-labels; values: root.output-labels; current: root.output-current; menu-width: 260px; picked(v) => { root.stage-audio("output", v); } }
             }
             SettingRow {
                 label: @tr("Microphone device");
                 enabled: root.enabled;
-                DarkCombo { labels: root.input-labels; values: root.input-labels; current: root.input-current; menu-width: 260px; picked(v) => { root.stage-audio("input", v); } }
+                DarkCombo { enabled: root.enabled; labels: root.input-labels; values: root.input-labels; current: root.input-current; menu-width: 260px; picked(v) => { root.stage-audio("input", v); } }
             }
             SettingRow {
                 label: @tr("Boost");
                 hint: @tr("Excessive boost may clip microphone audio");
                 help-body: @tr("Raises microphone gain before encoding. Use it when 100% volume is still quiet. Too much boost also raises noise and can make loud speech distort.");
                 enabled: root.enabled;
-                DarkCombo { labels: ["0 dB", "5 dB", "10 dB", "15 dB", "20 dB"]; values: ["0", "5", "10", "15", "20"]; current: root.boost-label(root.prefs[6]); picked(v) => { root.stage("mic_boost_db", v); } }
+                DarkCombo { enabled: root.enabled; labels: ["0 dB", "5 dB", "10 dB", "15 dB", "20 dB"]; values: ["0", "5", "10", "15", "20"]; current: root.boost-label(root.prefs[6]); picked(v) => { root.stage("mic_boost_db", v); } }
             }
             StackedRow {
                 label: @tr("Noise suppression");
                 help-body: @tr("Off: raw microphone audio. Gate-only: mutes background noise below the sensitivity threshold with near-zero CPU. DeepFilterNet3: neural noise suppression that automatically bypasses inference during silence.");
                 enabled: root.enabled;
                 SegmentStrip {
+                    enabled: root.enabled;
                     labels: [@tr("Off"), @tr("Gate-only"), "DeepFilterNet3"];
                     values: ["off", "gate", "dfn3"];
                     current: root.ns-enabled ? "dfn3" : ((root.auto-sens || root.manual-sens-db > -60) ? "gate" : "off");
@@ -235,13 +246,13 @@ export component AudioSection inherits VerticalLayout {
                 label: @tr("Audio codec");
                 help-body: @tr("AAC saves as MP4 and works with almost every player and editor. Opus is efficient and sounds good at lower bitrates, but uses MKV and may need a modern editor.");
                 enabled: root.enabled;
-                DarkCombo { labels: ["AAC", "Opus"]; values: ["aac", "opus"]; current: root.prefs[7] == "opus" ? "Opus" : "AAC"; picked(v) => { root.stage("audio_codec", v); } }
+                DarkCombo { enabled: root.enabled; labels: ["AAC", "Opus"]; values: ["aac", "opus"]; current: root.prefs[7] == "opus" ? "Opus" : "AAC"; picked(v) => { root.stage("audio_codec", v); } }
             }
             SettingRow {
                 label: @tr("Audio bitrate");
                 help-body: @tr("Per track. Auto lets the recorder choose. A higher value costs about 0.7 MB per minute for every 96 kbps and per track.");
                 enabled: root.enabled;
-                DarkCombo { labels: [@tr("Auto"), "96 kbps", "128 kbps", "192 kbps", "256 kbps"]; values: ["0", "96", "128", "192", "256"]; current: root.prefs[8] == "0" ? @tr("Auto") : root.prefs[8] + " kbps"; picked(v) => { root.stage("audio_bitrate_kbps", v); } }
+                DarkCombo { enabled: root.enabled; labels: [@tr("Auto"), "96 kbps", "128 kbps", "192 kbps", "256 kbps"]; values: ["0", "96", "128", "192", "256"]; current: root.prefs[8] == "0" ? @tr("Auto") : root.prefs[8] + " kbps"; picked(v) => { root.stage("audio_bitrate_kbps", v); } }
             }
             if root.advanced-app-audio : SettingRow {
                 label: @tr("Excluded applications");

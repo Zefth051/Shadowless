@@ -38,6 +38,9 @@ export component DashboardPage inherits Rectangle {
     in property <string> resolution-text;
     in property <string> folder-full;
     callback open-folder();
+    // The Windows engine records both sources at full level: it has no volume or mute yet.
+    property <bool> audio-levels: Platform.os != OperatingSystemType.windows;
+    in property <bool> mic-recorded: true;
     in-out property <int> system-volume: 100;
     in-out property <int> mic-volume: 100;
     in-out property <bool> system-muted: false;
@@ -150,8 +153,9 @@ export component DashboardPage inherits Rectangle {
             x: 0px; y: chips-y; width: 238px;
             icon: Icons.speaker;
             label: @tr("System");
-            muted: root.system-muted;
-            volume-text: root.system-volume + "%";
+            enabled: root.audio-levels;
+            muted: root.audio-levels && root.system-muted;
+            volume-text: root.audio-levels ? root.system-volume + "%" : "100%";
             toggle-mute() => { root.audio-mute("system", !root.system-muted); }   // Core echoes the committed state
             open-volume() => { root.vol-target = "system"; Popups.any = true; vol-popup.show(); }
         }
@@ -159,8 +163,9 @@ export component DashboardPage inherits Rectangle {
             x: 250px; y: chips-y; width: 238px;
             icon: Icons.mic;
             label: @tr("Microphone");
-            muted: root.mic-muted;
-            volume-text: root.mic-volume + "%";
+            enabled: root.audio-levels;
+            muted: root.audio-levels ? root.mic-muted : !root.mic-recorded;
+            volume-text: root.audio-levels ? root.mic-volume + "%" : root.mic-recorded ? "100%" : @tr("Off");
             toggle-mute() => { root.audio-mute("microphone", !root.mic-muted); }
             open-volume() => { root.vol-target = "microphone"; Popups.any = true; vol-popup.show(); }
         }

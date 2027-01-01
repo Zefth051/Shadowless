@@ -86,6 +86,14 @@ pub fn discard(window: &MainWindow) {
     }
 }
 
+/// A capture keeps the settings it started with: stop it before the other changes, start it after them.
+fn commit_order(change: &Staged) -> u8 {
+    match change {
+        Staged::Setting(key, value) if key == "replay_enabled" => if value == "on" { 2 } else { 0 },
+        _ => 1,
+    }
+}
+
 /// Done. Nothing staged: leave the page. Otherwise send the batch; the page is left only when every change was
 /// applied, so a rejected change stays visible and pending (the page keeps its drafts) instead of being lost.
 pub fn commit(window: &MainWindow) {
@@ -101,7 +109,8 @@ pub fn commit(window: &MainWindow) {
         notify(window, "Core is not connected. Your changes are still pending.");
         return;
     }
-    let staged: Vec<Staged> = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    let mut staged: Vec<Staged> = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    staged.sort_by_key(commit_order);
     window.set_pending_count(0);
     QUEUE.with(|q| q.borrow_mut().extend(staged));
     BATCH.with(|b| *b.borrow_mut() = true);
@@ -202,6 +211,17 @@ pub(crate) fn notify(window: &MainWindow, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instant_replay_stops_before_and_starts_after_the_other_changes() {
+        let set = |key: &str, value: &str| Staged::Setting(key.into(), value.into());
+        let mut on = vec![set("replay_enabled", "on"), set("fps", "30"), set("codec", "hevc")];
+        on.sort_by_key(commit_order);
+        assert_eq!(on, [set("fps", "30"), set("codec", "hevc"), set("replay_enabled", "on")]);
+        let mut off = vec![set("fps", "30"), set("replay_enabled", "off")];
+        off.sort_by_key(commit_order);
+        assert_eq!(off, [set("replay_enabled", "off"), set("fps", "30")]);
+    }
 
     #[test]
     fn same_field_is_replaced_not_duplicated() {

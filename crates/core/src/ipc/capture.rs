@@ -137,6 +137,12 @@ fn spool_space_estimate(video_kbps: Option<u32>) -> u64 {
     2 * 60 * kbps * 1_000 / 8 + 64 * 1024 * 1024
 }
 
+/// Capture settings besides the audio ones that a running capture does not take (see `capture_lock`).
+const LOCKED_KEYS: [&str; 9] = [
+    "capture_gpu", "capture_method", "capture_source", "codec", "container", "fps", "video_bitrate_kbps", "resolution",
+    "replay_storage",
+];
+
 pub(super) struct ApplyError {
     code: &'static str,
     key: String,
@@ -228,6 +234,21 @@ impl Core {
         true
     }
 
+    /// On Windows a capture keeps the settings it started with, so changing them meanwhile would only look applied.
+    pub(super) fn capture_lock(&self, fields: &[(&str, &str)]) -> Result<(), ApplyError> {
+        if !self.native_engine || matches!(self.supervisor.state(), State::Stopped | State::Failed) {
+            return Ok(());
+        }
+        for &(key, value) in fields {
+            let fixed = crate::settings::AUDIO_KEYS.contains(&key) || LOCKED_KEYS.contains(&key);
+            let mut next = self.settings.clone();
+            if fixed && next.set(key, value).is_ok() && next != self.settings {
+                return Err(ApplyError::new("capture-active", key, "Stop the capture to change Video or Audio settings"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_capture(&mut self, fields: &[(&str, &str)]) -> Result<(), ApplyError> {
         if fields.is_empty() {
             return Err(ApplyError::new(
@@ -257,6 +278,7 @@ impl Core {
                 .map_err(|error| ApplyError::new("invalid-value", key, error))?;
         }
 
+        self.capture_lock(fields)?;
         if keys.contains("replay_secs")
             && next.replay_secs != self.settings.replay_secs
             && (self.overlay.replay || self.supervisor.state() == State::Replaying)
@@ -976,6 +998,26 @@ mod tests {
 
     use super::*;
     use contracts::{Monitor, Resolution};
+
+    #[test]
+    fn a_running_native_capture_keeps_its_video_and_audio_settings() {
+        let (mut core, _inbox) = Core::new(
+            Box::new(crate::MockBackend::new(std::env::temp_dir())), contracts::AudioPlan::Mixed,
+        ).unwrap();
+        let locked = |core: &Core, field| core.capture_lock(&[field]).is_err();
+        core.supervisor.start(CaptureMode::Replay, contracts::AudioPlan::Mixed).unwrap();
+        assert!(!locked(&core, ("fps", "30")), "only the Windows engine");
+        core.native_engine = true;
+        for field in [("fps", "30"), ("codec", "hevc"), ("video_bitrate_kbps", "50000"), ("replay_storage", "ram"), ("mic_gain", "50"), ("mic", "off")] {
+            assert!(locked(&core, field), "{field:?}");
+        }
+        assert!(core.change_setting("codec", "hevc").is_err() && core.settings.codec.is_none());
+        assert!(!locked(&core, ("replay_on_launch", "on")) && !locked(&core, ("size_limit_mb", "50")));
+        core.settings.set("fps", "30").unwrap();
+        assert!(!locked(&core, ("fps", "30")), "saving the same value changes nothing");
+        core.supervisor.stop().unwrap();
+        assert!(!locked(&core, ("fps", "60")), "free as soon as the stop was answered");
+    }
 
     #[test]
     fn capture_catalog_pages_fit_the_line_limit_without_dropping_rows() {

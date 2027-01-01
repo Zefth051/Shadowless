@@ -125,8 +125,13 @@ fn serve_inner(
     let overlay_pipe = create_pipe(&overlay, &acl, true)?;
     let stop = Signal::new()?;
     let (core, inbox) = Core::new(backend, audio)?;
+    // Only the native engine comes with a folder.
     let core = match clips {
-        Some(dir) => core.with_clips_dir(dir),
+        Some(dir) => {
+            let mut core = core.with_clips_dir(dir);
+            core.native_engine = true;
+            core
+        }
         None => core,
     };
     // Per-game clip folders & presence via shared game-identity detector (Win32 + Steam VDF + offline catalog).

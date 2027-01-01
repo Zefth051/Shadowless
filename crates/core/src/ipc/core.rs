@@ -213,6 +213,8 @@ enum PendingAudioStart {
 /// One owner orders snapshots, backend updates, and client input. Client writes never block it.
 pub(super) struct Core {
     advanced_app_audio: bool,
+    /// The Windows engine: a capture keeps the settings it started with and has no live audio controls.
+    pub(super) native_engine: bool,
     pending_device_audio: Option<PendingAudioStart>,
     supervisor: Supervisor,
     audio: AudioPlan,
@@ -357,6 +359,7 @@ impl Core {
         Ok((
             Self {
                 advanced_app_audio: contracts::ADVANCED_APP_AUDIO,
+                native_engine: false,
                 pending_device_audio: None,
                 supervisor,
                 audio,
@@ -650,13 +653,18 @@ impl Core {
         self
     }
 
-    fn change_setting(&mut self, key: &str, value: &str) -> Result<String, contracts::BackendError> {
+    pub(super) fn change_setting(&mut self, key: &str, value: &str) -> Result<String, contracts::BackendError> {
         if matches!(key, "device_audio_ack" | "capture_overlays") {
             return Err(contracts::BackendError::Unsupported);
         }
         if matches!(key, "capture_source" | "capture_gpu" | "capture_method" | "container" | "video_bitrate_kbps" | "resolution" | "replay_on_launch" | "output_root")
             || (key == "fps" && value.parse::<u32>().is_ok_and(|fps| fps > 144))
         {
+            self.apply_capture(&[(key, value)]).map_err(capture::ApplyError::into_backend)?;
+            return Ok("ok".into());
+        }
+        // The native Windows engine: nothing it does not offer may be stored through this command either.
+        if self.native_engine && crate::settings::CAPTURE_KEYS.contains(&key) {
             self.apply_capture(&[(key, value)]).map_err(capture::ApplyError::into_backend)?;
             return Ok("ok".into());
         }
@@ -1027,6 +1035,11 @@ impl Core {
             "pause-recording" => self.supervisor.set_paused(!self.paused),
             "toggle-overlay" => {
                 self.set_interactive(!self.overlay.interactive);
+                Ok(())
+            }
+            "toggle-mic" if self.native_engine => {
+                // The engine has no mute yet: never say "muted" about a microphone that is being recorded.
+                self.overlay_toast("error", "Microphone mute is not available yet", "The microphone is still recorded.");
                 Ok(())
             }
             "toggle-mic" => {
@@ -1710,7 +1723,7 @@ impl Core {
             self.settings.replay_secs_or_default(),
             look("size_limit_mb", "0"),
             self.paused,
-            self.settings.audio.levels.mic_mute.unwrap_or(false),
+            !self.native_engine && self.settings.audio.levels.mic_mute.unwrap_or(false),
             self.input_hud_fields(),
         )
     }

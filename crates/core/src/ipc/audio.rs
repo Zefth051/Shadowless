@@ -117,6 +117,7 @@ impl Core {
             }
             next.set(key, value).map_err(|error| ApplyError::new("invalid-value", key, error))?;
         }
+        self.capture_lock(fields).map_err(|error| ApplyError::new("capture-active", "", error.into_backend().to_string()))?;
         let requested = next.capture_audio(&self.audio, self.advanced_app_audio);
         let changing_groups = keys.contains("audio_groups");
         // Keep validating legacy layout writes accepted from older clients.

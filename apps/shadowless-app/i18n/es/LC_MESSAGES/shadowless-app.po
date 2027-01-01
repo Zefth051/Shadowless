@@ -1694,3 +1694,18 @@ msgstr "Las exclusiones de aplicaciones no están disponibles en esta versión. 
 
 msgid "Continue"
 msgstr "Continuar"
+
+msgid "Stop the capture to edit these settings."
+msgstr "Detén la captura para editar estos ajustes."
+
+msgid "Instant Replay uses HEVC. Recording always uses H.264 on Windows."
+msgstr "La repetición instantánea usa HEVC. La grabación siempre usa H.264 en Windows."
+
+msgid "Not available on Windows yet."
+msgstr "Todavía no disponible en Windows."
+
+msgid "Shadowless records the default output and the default microphone on separate tracks. The dimmed options are not available on Windows yet."
+msgstr "Shadowless graba la salida y el micrófono predeterminados en pistas separadas. Las opciones atenuadas todavía no están disponibles en Windows."
+
+msgid "Record microphone"
+msgstr "Grabar micrófono"

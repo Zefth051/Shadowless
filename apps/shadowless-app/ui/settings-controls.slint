@@ -99,6 +99,8 @@ export component SegmentStrip inherits Rectangle {
     in property <[string]> values;
     in property <string> current;
     in property <bool> enabled: true;
+    // Options that are shown but cannot be chosen here (same order; missing means available).
+    in property <[bool]> unavailable;
     callback picked(string);
     height: 32px;
     border-radius: 9px;
@@ -110,16 +112,18 @@ export component SegmentStrip inherits Rectangle {
         spacing: 2px;
         for label[i] in root.labels : Rectangle {
             border-radius: 7px;
-            background: root.values[i] == root.current ? Theme.accent-chip-bg : (seg.has-hover && root.enabled ? Theme.chip : transparent);
+            opacity: root.unavailable[i] ? 0.35 : 1.0;
+            background: root.values[i] == root.current ? Theme.accent-chip-bg : (seg.has-hover && seg.enabled ? Theme.chip : transparent);
             border-width: 1px;
             border-color: root.values[i] == root.current ? Theme.accent-dim : transparent;
             animate background { duration: 120ms; }
             accessible-role: radio-button;
             accessible-label: label;
             accessible-checked: root.values[i] == root.current;
-            accessible-action-default => { root.picked(root.values[i]); }
+            accessible-enabled: seg.enabled;
+            accessible-action-default => { if (seg.enabled) { root.picked(root.values[i]); } }
             Text { text: label; font-size: 11.5px; font-weight: 700; color: root.values[i] == root.current ? Theme.accent : Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
-            seg := TouchArea { enabled: root.enabled; clicked => { root.picked(root.values[i]); } }
+            seg := TouchArea { enabled: root.enabled && !root.unavailable[i]; clicked => { root.picked(root.values[i]); } }
         }
     }
 }
@@ -149,7 +153,8 @@ export component DarkCombo inherits Rectangle {
     opacity: enabled ? 1.0 : 0.4;
     accessible-role: combobox;
     accessible-label: root.current-label;
-    accessible-action-default => { Popups.any = true; pop.show(); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { Popups.any = true; pop.show(); } }
     Text { x: 10px; width: parent.width - 36px; height: parent.height; text: root.current-label; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }
     Icon { x: parent.width - 22px; y: (parent.height - 8px) / 2; d: Icons.chevron; size: 10px; stroke: 2px; tint: Theme.text-secondary; }
     ta := TouchArea { enabled: root.enabled; clicked => { Popups.any = true; pop.show(); } }
@@ -174,9 +179,18 @@ export component DarkCombo inherits Rectangle {
     }
 }
 
+// One short line above a group: why its controls are disabled.
+export component SettingsNotice inherits Rectangle {
+    in property <string> text;
+    height: notice.preferred-height + 18px;
+    border-radius: 10px;
+    background: Theme.accent-chip-bg;
+    notice := Text { x: 13px; y: 9px; width: parent.width - 26px; text: root.text; font-size: 12px; color: Theme.text; wrap: word-wrap; }
+}
+
 // Convenience: toggle row.
 export component ToggleRow inherits SettingRow {
     in-out property <bool> checked;
     callback toggled(bool);
-    ToggleSwitch { checked: root.checked; label: root.label; toggled(v) => { root.toggled(v); } }
+    ToggleSwitch { checked: root.checked; label: root.label; enabled: root.enabled; toggled(v) => { root.toggled(v); } }
 }

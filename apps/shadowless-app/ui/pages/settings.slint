@@ -85,6 +85,9 @@ export component SettingsPage inherits Rectangle {
     in property <bool> setting-presence;
     in property <int> setting-replay-secs;
     in property <bool> replay-active: false;
+    in property <bool> recording: false;
+    property <bool> windows: Platform.os == OperatingSystemType.windows;
+    property <bool> capture-active: root.replay-active || root.recording;
     in property <string> shortcut-backend;
     in property <string> shortcut-counters;
     in property <string> shortcut-note;
@@ -239,7 +242,9 @@ export component SettingsPage inherits Rectangle {
                             win-restart: root.win-restart;
                             win-note: root.win-note;
                             win-error: root.win-error;
-                            enabled: root.actions-enabled;
+                            windows: root.windows;
+                            capture-active: root.capture-active;
+                            enabled: root.actions-enabled && !(root.windows && root.capture-active);
                             codec: root.d-codec;
                             fps: root.d-fps;
                             stage(k, v) => { root.stage(k, v); }
@@ -248,7 +253,10 @@ export component SettingsPage inherits Rectangle {
                         if root.category == 3 : AudioSection {
                             prefs: root.prefs;
                             mic-live-db: root.mic-live-db;
-                            enabled: root.actions-enabled;
+                            windows: root.windows;
+                            capture-active: root.capture-active;
+                            mic-enabled: root.actions-enabled && !root.capture-active;
+                            enabled: root.actions-enabled && !root.windows;
                             mic: root.d-mic;
                             isolate: root.d-isolate;
                             output-labels: root.audio-output-labels;

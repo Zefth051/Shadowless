@@ -71,9 +71,9 @@ impl WindowsNativeBackend {
         };
         let replay_secs = match mode {
             CaptureMode::Recording => 0,
-            _ => config.and_then(|c| c.replay_secs).unwrap_or(120).clamp(5, 900),
+            _ => config.and_then(|c| c.replay_secs).unwrap_or(crate::settings::DEFAULT_REPLAY_SECS).clamp(5, 900),
         };
-        let fps = config.and_then(|c| c.fps).unwrap_or(60).clamp(30, 120);
+        let fps = config.and_then(|c| c.fps).unwrap_or(crate::settings::DEFAULT_FPS).clamp(30, 120);
         let bitrate_kbps = config
             .and_then(|c| c.video_bitrate_kbps)
             .filter(|&v| v > 0)
@@ -166,12 +166,20 @@ impl WindowsNativeBackend {
         self.session = Some(session);
         Ok(Some(EffectiveCapture {
             config: actual,
-            adjusted: if mode == CaptureMode::Recording && config.and_then(|c| c.codec.as_deref()) == Some("hevc") {
+            // HEVC in a recording, or a stored codec this engine does not have.
+            adjusted: if config.and_then(|c| c.codec.as_deref()).is_some_and(|codec| codec != codec_id(sc.codec)) {
                 vec!["codec"]
             } else {
                 Vec::new()
             },
         }))
+    }
+}
+
+fn codec_id(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::Hevc => "hevc",
+        VideoCodec::H264 => "h264",
     }
 }
 
@@ -234,7 +242,7 @@ impl CaptureBackend for WindowsNativeBackend {
             }),
             video_bitrate_step: 1000,
             replay_secs: Some(Range { min: 5, max: 900 }),
-            replay_secs_values: vec![15, 30, 60, 120, 300, 600, 900],
+            replay_secs_values: Vec::new(), // any length in the range: Settings has a custom duration field
             editable_output: true,
             private_output: false,
             recording: true,
@@ -334,5 +342,14 @@ mod tests {
         assert!(recording.record_to.unwrap().starts_with("clips"));
         let replay = backend.build_session_config(CaptureMode::Replay, Some(&config));
         assert_eq!((replay.codec, replay.record_to), (VideoCodec::Hevc, None));
+    }
+
+    #[test]
+    fn the_settings_shown_while_nothing_is_stored_are_the_ones_captured() {
+        let settings = crate::Settings::default();
+        let used = WindowsNativeBackend::new(PathBuf::from("clips"))
+            .build_session_config(CaptureMode::Replay, Some(&settings.requested_capture()));
+        assert_eq!((used.replay_secs, used.fps), (120, 60));
+        assert!(settings.line().contains(" replay_secs=120 codec=h264 fps=60 "), "{}", settings.line());
     }
 }
