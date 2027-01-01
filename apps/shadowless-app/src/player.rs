@@ -1999,7 +1999,10 @@ mod tests {
         assert_eq!(resolve_clip(&old, "Replay c.mp4"), ClipPath::Ok(old.join("Replay c.mp4")));
         // never a display abbreviation, never an escape
         assert_eq!(resolve_clip(Path::new("~/Videos"), "Replay a.mp4"), ClipPath::Invalid);
-        for bad in ["../x.mp4", "a/b/c.mp4", ".hidden.mp4", "/abs.mp4", "a\\b.mp4", ""] { assert_eq!(resolve_clip(&lib, bad), ClipPath::Invalid, "{bad}"); }
+        for bad in ["../x.mp4", "a/b/c.mp4", ".hidden.mp4", "/abs.mp4", "..\\x.mp4", "a\\b\\c.mp4", ""] { assert_eq!(resolve_clip(&lib, bad), ClipPath::Invalid, "{bad}"); }
+        // a backslash separates folders on Windows only
+        let nested = resolve_clip(&lib, "Game One\\Replay b ü.mp4");
+        if cfg!(windows) { assert_eq!(nested, ClipPath::Ok(lib.join("Game One").join("Replay b ü.mp4"))); } else { assert_eq!(nested, ClipPath::Invalid); }
         let _ = std::fs::remove_dir_all(&t);
     }
     /// Read-only compatibility probe against an existing (legacy) library: `SHADOWLESS_LEGACY_LIB=/path cargo test legacy_library -- --ignored --nocapture`.
