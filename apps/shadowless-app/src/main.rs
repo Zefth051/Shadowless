@@ -98,7 +98,16 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     #[cfg(all(feature = "mpv", feature = "layer"))]
     if !options.layer { slint::BackendSelector::new().renderer_name("femtovg".into()).select()?; }
     #[cfg(all(feature = "mpv", not(feature = "layer")))]
-    slint::BackendSelector::new().renderer_name("femtovg".into()).select()?;
+    {
+        let backend = slint::BackendSelector::new().renderer_name("femtovg".into());
+        #[cfg(windows)]
+        let backend = if dev_monitor().is_some() {
+            backend.with_winit_window_attributes_hook(|attributes| attributes.with_active(false))
+        } else {
+            backend
+        };
+        backend.select()?;
+    }
     #[cfg(feature = "layer")]
     let layer_hooks = if options.layer { Some(layer_host::install()?) } else { None };
     let window = MainWindow::new()?;
@@ -263,10 +272,12 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
         Ok(()) => Some(player::attach(&window, options.clips_dir.clone(), endpoint.as_ref().ok().cloned())),
         Err(reason) => {
             eprintln!("shadowless-app: clip playback disabled: {reason}");
-            window.set_player_error("Playback is unavailable on this PC: libmpv or one of its system libraries (such as the Vulkan loader installed by GPU drivers) could not be loaded.".into());
+            playback_unavailable(&window, "Playback is unavailable on this PC: libmpv or one of its system libraries (such as the Vulkan loader installed by GPU drivers) could not be loaded.");
             None
         }
     };
+    #[cfg(not(feature = "mpv"))]
+    playback_unavailable(&window, "Playback is unavailable: this build does not include libmpv.");
     // Resident: the launcher's dashboard (Linux layer surface, Windows window). Hidden until Core's interactive flag
     // turns on; ends with Core.
     let resident = options.resident && (options.layer || cfg!(windows));
@@ -313,6 +324,8 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
                 slint::CloseRequestResponse::HideWindow
             }
         });
+        #[cfg(windows)]
+        hide_on_focus_loss(&window);
         slint::run_event_loop_until_quit()?;
         return Ok(());
     }
@@ -359,6 +372,12 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
     }
     window.run()?;
     Ok(())
+}
+
+/// The video area is see-through: without libmpv it would show whatever is behind the overlay as if it were the clip.
+fn playback_unavailable(window: &MainWindow, why: &str) {
+    window.set_player_error(why.into());
+    window.set_preview_state("failed".into());
 }
 
 /// Initial UI language (see `language::initial`); English is the fallback.
@@ -2427,8 +2446,31 @@ fn compute_overlay_rect(monitor: ScreenRect, _work: ScreenRect) -> (i32, i32, u3
     (x, y, w, h)
 }
 
+/// Debug builds only: `SHADOWLESS_DEV_MONITOR=\\.\DISPLAYn` keeps the overlay on that monitor and never takes focus.
+#[cfg(windows)]
+fn dev_monitor() -> Option<String> {
+    std::env::var("SHADOWLESS_DEV_MONITOR").ok().filter(|name| cfg!(debug_assertions) && !name.is_empty())
+}
+
+#[cfg(windows)]
+fn dev_monitor_rect(name: &str) -> (i32, i32, u32, u32) {
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
+    mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if unsafe { EnumDisplaySettingsW(wide.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) } == 0 || mode.dmPelsWidth == 0 {
+        // Never fall back to the monitor somebody is working on.
+        eprintln!("shadowless-app: SHADOWLESS_DEV_MONITOR {name} is not active");
+        std::process::exit(2);
+    }
+    let at = unsafe { mode.Anonymous1.Anonymous2.dmPosition };
+    let full = ScreenRect { left: at.x, top: at.y, right: at.x + mode.dmPelsWidth as i32, bottom: at.y + mode.dmPelsHeight as i32 };
+    compute_overlay_rect(full, full)
+}
+
 #[cfg(windows)]
 fn windows_overlay_rect() -> (i32, i32, u32, u32) {
+    if let Some(name) = dev_monitor() { return dev_monitor_rect(&name); }
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -2500,9 +2542,11 @@ fn apply_windows_overlay_style(window: &MainWindow, take_focus: bool) {
         BringWindowToTop, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
         SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
         HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_BORDER,
-        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_OVERLAPPEDWINDOW, WS_POPUP,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
+    let dev = dev_monitor().is_some();
+    let take_focus = take_focus && !dev;
     let (x, y, w, h) = windows_overlay_rect();
     let hwnd = windows_overlay_hwnd(window);
     if hwnd.is_null() {
@@ -2516,8 +2560,9 @@ fn apply_windows_overlay_style(window: &MainWindow, take_focus: bool) {
             SetWindowLongPtrW(hwnd, GWL_STYLE, next_style);
         }
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let next_ex =
+        let mut next_ex =
             (ex | (WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as isize) & !(WS_EX_APPWINDOW as isize);
+        if dev { next_ex |= WS_EX_NOACTIVATE as isize; }
         if next_ex != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
         }
@@ -2608,9 +2653,44 @@ pub(crate) fn hide_windows_for_external_app(w: &MainWindow) {
     w.invoke_hide_overlay();
 }
 
+/// The overlay is topmost, so it must leave when the user switches to another app (Alt+Tab, Start menu).
+#[cfg(windows)]
+fn hide_on_focus_loss(window: &MainWindow) {
+    use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let weak = window.as_weak();
+    window.window().on_winit_window_event(move |_, event| {
+        if matches!(event, WindowEvent::Focused(false)) {
+            let weak = weak.clone();
+            // The new foreground window is only known once the switch has finished.
+            slint::Timer::single_shot(Duration::from_millis(50), move || {
+                let Some(w) = weak.upgrade() else { return };
+                let mut pid = 0u32;
+                unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+                if pid == std::process::id() || !w.window().is_visible() { return; }
+                // The user chose another window: do not pull focus back to the game.
+                PREV_FOREGROUND.with(|p| p.set(0));
+                // An unanswered quit question would block the tray's Quit and Settings while nobody can see it.
+                if QUIT.with(std::cell::Cell::get) == QuitState::Confirming {
+                    discard_cancel(&w);
+                    quit_reset(&w);
+                }
+                hide_windows_overlay_now(&w);
+            });
+        }
+        EventResult::Propagate
+    });
+}
+
 #[cfg(windows)]
 fn hide_windows_overlay(w: &MainWindow) {
     if refuse_hide(w) { return; }
+    hide_windows_overlay_now(w);
+}
+
+/// Hides even with unapplied Settings changes: they stay staged and are there when the overlay opens again.
+#[cfg(windows)]
+fn hide_windows_overlay_now(w: &MainWindow) {
     stop_rebinding(w);
     #[cfg(feature = "mpv")]
     {
@@ -2636,6 +2716,9 @@ fn hide_windows_overlay(w: &MainWindow) {
 
 #[cfg(any(feature = "layer", windows))]
 fn apply_overlay_visibility(window: &MainWindow, on: bool) {
+    // Core echoes a hide that already happened; refusing it (unapplied Settings) would open the overlay again.
+    #[cfg(windows)]
+    if !on && !window.window().is_visible() { return; }
     if on {
         #[cfg(feature = "layer")]
         IDLE_UNLOAD_TIMER.with(|slot| { *slot.borrow_mut() = None; });

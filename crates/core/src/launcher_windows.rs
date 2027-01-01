@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::null_mut;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_PIPE_BUSY, FILETIME, WAIT_ABANDONED,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -27,6 +27,7 @@ use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_DATA, FILE_WRITE_DATA, READ_CONTROL, SYNCHRONIZE,
 };
+use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, GetProcessTimes, OpenMutexW, OpenProcess,
@@ -34,7 +35,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+    MessageBoxW, MB_ICONERROR, MB_OK,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -42,30 +43,75 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub fn main(args: impl IntoIterator<Item = String>) -> u8 {
     let args: Vec<_> = args.into_iter().collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        message(USAGE, MB_ICONINFORMATION);
+        attach_parent_console();
+        let _ = writeln!(io::stdout(), "{USAGE}");
         return 0;
     }
+    let opened_by_hand = args.is_empty();
     let invocation = match parse(args) {
         Ok(invocation) => invocation,
         Err(error) => {
-            message(&error, MB_ICONERROR);
+            report(&error);
             return 2;
         }
     };
-    match run(&invocation) {
+    let mut core_running = false;
+    match run(&invocation, &mut core_running) {
         Ok(()) => 0,
         Err(error) => {
-            message(&error.to_string(), MB_ICONERROR);
+            let error = error.to_string();
+            report(&error);
+            if core_running {
+                if let Err(error) = toast(&error) {
+                    report(&format!("Shadowless could not show the notification: {error}"));
+                }
+            } else if opened_by_hand {
+                // Nothing is running that could show a notification, and nobody reads stderr of a double click.
+                message(&error);
+            }
             1
         }
     }
 }
 
-fn message(text: &str, icon: u32) {
+/// A GUI-subsystem process started from a terminal has no output handles until it joins that console.
+fn attach_parent_console() {
+    // SAFETY: no pointers; it fails harmlessly without a parent console. Redirected handles are kept.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+/// stderr for whoever called, launcher.log for later.
+fn report(text: &str) {
+    attach_parent_console();
+    let _ = writeln!(io::stderr(), "{text}");
+    let Some(layout) = paths::current() else { return };
+    let logs = layout.logs();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs());
+    let _ = fs::create_dir_all(&logs)
+        .and_then(|()| log_file(&logs.join("launcher.log")))
+        .and_then(|mut log| writeln!(log, "{now} {text}"));
+}
+
+fn toast(text: &str) -> io::Result<()> {
+    let sid = current_user_sid()?;
+    let control = pipe_name(&paths::windows_pipe_for_sid(Profile::current(), &sid))?;
+    let command = format!("launcher-error {}", crate::library::escape(text));
+    // The overlay may still be connecting after a cold start.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match request(&control, &sid, &command, Instant::now() + PROBE_TIMEOUT)? {
+            (reply, _) if !reply.starts_with("err") => return Ok(()),
+            (reply, _) if Instant::now() >= deadline => return Err(io::Error::other(reply)),
+            _ => pause(deadline),
+        }
+    }
+}
+
+fn message(text: &str) {
     let text: Vec<_> = text.encode_utf16().chain([0]).collect();
     let title: Vec<_> = "Shadowless".encode_utf16().chain([0]).collect();
     // SAFETY: both strings are terminated and live until the dialog closes.
-    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | icon) };
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
 /// A running Core can be busy for a while answering a request: EngineHost allows 36 s for replay-start, and capture
@@ -73,7 +119,7 @@ fn message(text: &str, icon: u32) {
 /// An absent Core still fails at once (no pipe).
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(40);
 
-fn run(invocation: &Invocation) -> io::Result<()> {
+fn run(invocation: &Invocation, core_running: &mut bool) -> io::Result<()> {
     let profile = Profile::current();
     let sid = current_user_sid()?;
     let socket = paths::windows_pipe_for_sid(profile, &sid);
@@ -83,6 +129,7 @@ fn run(invocation: &Invocation) -> io::Result<()> {
     let core_pid = alive(&control, &sid, Instant::now() + COMMAND_TIMEOUT).map_err(|error| {
         io::Error::other(format!("Shadowless could not check its runtime: {error}"))
     })?;
+    *core_running = core_pid.is_some();
     let legacy = core_pid.is_none() && profile == Profile::Production && legacy_running(&sid)?;
     let action = decide(invocation, core_pid.is_some(), legacy);
     let repair = match core_pid {
@@ -112,6 +159,7 @@ fn run(invocation: &Invocation) -> io::Result<()> {
             start(&socket, &control, &sid).map_err(|error| {
                 io::Error::other(format!("Shadowless could not start: {error}"))
             })?;
+            *core_running = true;
             if let Some(command) = command {
                 send(&control, &sid, invocation, command)?;
             }
@@ -223,12 +271,20 @@ fn alive(name: &[u16], sid: &str, deadline: Instant) -> io::Result<Option<u32>> 
     }
 }
 
+fn failure_reason(reply: &str) -> &str {
+    match reply.trim().strip_prefix("err ").unwrap_or(reply.trim()) {
+        "NotRunning" => "capture is not running",
+        reason => reason,
+    }
+}
+
 fn send(name: &[u16], sid: &str, invocation: &Invocation, command: &str) -> io::Result<()> {
     match request(name, sid, command, Instant::now() + COMMAND_TIMEOUT) {
         Ok((reply, _)) if !reply.starts_with("err") => Ok(()),
         Ok((reply, _)) => Err(io::Error::other(format!(
-            "Shadowless could not {}: {reply}",
-            describe(invocation.verb)
+            "Shadowless could not {}: {}",
+            describe(invocation.verb),
+            failure_reason(&reply)
         ))),
         Err(error) => Err(io::Error::other(format!(
             "Shadowless did not answer: {error}"
@@ -467,6 +523,12 @@ mod tests {
         assert_eq!(missing_companions(true, false), (false, true));
         assert_eq!(missing_companions(false, false), (true, true));
         assert_eq!(missing_companions(true, true), (false, false));
+    }
+
+    #[test]
+    fn a_refused_command_is_explained_in_words() {
+        assert_eq!(failure_reason("err NotRunning\n"), "capture is not running");
+        assert_eq!(failure_reason("err Recording paused"), "Recording paused");
     }
 
     #[test]

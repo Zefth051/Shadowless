@@ -71,15 +71,29 @@ pub(super) struct Monitor {
     pub surfaces: [Option<Surface>; 2],
 }
 
+/// Debug builds only: `SHADOWLESS_DEV_MONITOR=\\.\DISPLAYn` keeps every surface on that monitor.
+fn excluded_by_dev_monitor(monitor: HMONITOR) -> bool {
+    let Some(name) = std::env::var("SHADOWLESS_DEV_MONITOR").ok().filter(|name| cfg!(debug_assertions) && !name.is_empty()) else {
+        return false;
+    };
+    let mut info: MONITORINFOEXW = unsafe { zeroed() };
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let known = unsafe { GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast()) } != 0;
+    !known || String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0') != name
+}
+
 impl Monitor {
     pub fn enumerate() -> io::Result<Vec<Self>> {
         unsafe extern "system" fn collect(
-            _: HMONITOR,
+            monitor: HMONITOR,
             _: HDC,
             rect: *mut RECT,
             data: LPARAM,
         ) -> BOOL {
             let monitors = &mut *(data as *mut Vec<Monitor>);
+            if excluded_by_dev_monitor(monitor) {
+                return 1;
+            }
             let bounds = *rect;
             if bounds.left < bounds.right && bounds.top < bounds.bottom {
                 monitors.push(Monitor {

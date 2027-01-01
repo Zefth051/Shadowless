@@ -1142,6 +1142,17 @@ impl Core {
                 self.shortcut_action(&id);
                 Ok("ok".into())
             }
+            // The launcher has no window of its own: its failures use the same notification as every other Core message.
+            other if other.starts_with("launcher-error ") => {
+                if !self.clients.values().any(|client| client.feed == Feed::Overlay) {
+                    return self.reply(id, "err no overlay is connected".into());
+                }
+                let text = crate::library::decode_token(&other["launcher-error ".len()..]).unwrap_or_default();
+                let text: String = text.chars().take(300).collect();
+                let (title, detail) = text.split_once(": ").unwrap_or((&text, ""));
+                self.overlay_toast("error", title, detail);
+                Ok("ok".into())
+            }
             "marker" => self.add_marker("").map(|json| format!("marker {json}")),
             other if other.starts_with("marker ") => self.add_marker(&other["marker ".len()..])
                 .map(|json| format!("marker {json}")),
@@ -2253,6 +2264,24 @@ fn subscribe(core: &mut Core) -> Receiver<String> {
     });
     core.control_input(0, "subscribe");
     frames
+}
+
+#[test]
+fn a_launcher_error_is_shown_as_an_error_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut core, _) = Core::new(Box::new(crate::MockBackend::new(dir.path().into())), AudioPlan::Mixed).unwrap();
+    let frames = subscribe(&mut core);
+    assert_eq!(frames.try_recv().unwrap(), "ok");
+    core.control_input(0, "launcher-error lost");
+    assert!(frames.try_recv().unwrap().starts_with("err"), "nobody would see it");
+    core.clients.get_mut(&0).unwrap().feed = Feed::Overlay;
+    let text = crate::library::escape("Shadowless could not save the clip: capture is \"not\" running");
+    core.control_input(0, &format!("launcher-error {text}"));
+    let toast: serde_json::Value = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+    assert_eq!((&toast["ev"], &toast["kind"]), (&"toast".into(), &"error".into()));
+    assert_eq!(toast["title"], "Shadowless could not save the clip");
+    assert_eq!(toast["detail"], "capture is \"not\" running");
+    assert_eq!(frames.try_recv().unwrap(), "ok");
 }
 
 #[test]
