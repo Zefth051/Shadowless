@@ -19,6 +19,8 @@ pub const SEGMENT_SECONDS: i64 = 5;
 /// How long a recording's audio waits for video: longer than recovery tries before it gives up. In a longer
 /// stall (a locked screen has no limit) it goes to the file, so it never piles up in RAM.
 const HELD_AUDIO: i64 = 30 * SECOND;
+/// A recording without picture for longer than this continues in a new part.
+pub const PART_GAP: i64 = 60 * SECOND;
 const TEMP_PREFIX: &str = "shadowless-replay-";
 
 #[derive(Clone)]
@@ -322,7 +324,8 @@ impl ReplayRing {
         if !first.key || format.header.is_empty() || !after_buffer {
             return None;
         }
-        let kept = self.format.as_deref() == Some(&format);
+        let gap = self.last_video_pts.map_or(0, |last| first.pts - last);
+        let kept = self.format.as_deref() == Some(&format) && (self.parts.is_none() || gap <= PART_GAP);
         if !kept {
             if self.parts.is_some() {
                 if let Some(old) = self.take_part(i64::MAX) {
@@ -467,6 +470,10 @@ impl ReplayRing {
     }
 
     fn prune_video(&mut self) {
+        // Only `drain` takes frames from a recording: a batch can begin in the middle of a GOP.
+        if self.parts.is_some() {
+            return;
+        }
         let Some(newest) = self.video.back().map(|f| f.pts) else {
             return;
         };
@@ -674,11 +681,20 @@ mod tests {
         assert_eq!((&*parts[1].format, parts[1].video[0].pts, parts[1].audio_tracks[0].len()), (&other, 5 * SECOND, 1));
         assert_eq!(ring.memory_bytes(), 0);
 
+        // A batch that begins in the middle of a GOP keeps the frames before its keyframe.
+        ring.push_video(packet(5 * SECOND + 1, false));
+        ring.push_video(packet(5 * SECOND + 2, true));
+        assert_eq!(ring.drain(false)[0].video.len(), 2);
+
         // No more video: the sound waits, but not for ever, and the end has none without a picture.
         (6..60).for_each(|s| audio(&mut ring, s * SECOND));
         let parts = ring.drain(false);
         assert_eq!(parts[0].audio_tracks[0].last().unwrap().pts, 29 * SECOND);
         assert!(ring.drain(true)[0].audio_tracks[0].is_empty());
+
+        // The same encoder settings after a long gap (the PC slept) also begin a new part.
+        assert_eq!(ring.begin_stream(other.clone(), &packet(64 * SECOND, true)), Some(true));
+        assert_eq!(ring.begin_stream(other, &packet(66 * SECOND, true)), Some(false));
     }
 
     fn push_second(ring: &mut ReplayRing, s: i64, with_video: bool) {

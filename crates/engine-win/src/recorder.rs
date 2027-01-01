@@ -73,6 +73,7 @@ impl Recorder {
 }
 
 /// One MP4 track has one set of parameter sets, so a recreated encoder with others continues in a new file.
+/// So does a recording after a long gap. The ring makes a new format object for each part.
 struct Parts {
     path: PathBuf,
     open: Option<(Arc<VideoFormat>, Mp4Writer)>,
@@ -81,7 +82,7 @@ struct Parts {
 
 impl Parts {
     fn write(&mut self, part: &Snapshot) -> windows::core::Result<()> {
-        if self.open.as_ref().is_some_and(|(format, _)| *format != part.format) {
+        if self.open.as_ref().is_some_and(|(format, _)| !Arc::ptr_eq(format, &part.format)) {
             self.close()?;
         }
         if self.open.is_none() {
@@ -161,19 +162,48 @@ mod tests {
                     }
                     let pts = pkt.pts;
                     ring.push_video(pkt);
+                    // Without holes: one packet for each frame time up to this one.
                     let data: Arc<[u8]> = vec![0u8; 800 * 4].into();
-                    (0..2).for_each(|track| ring.push_audio(track, AudioPacket { pts, data: data.clone() }));
-                    received += 1;
+                    while from + received * SECOND / FPS <= pts {
+                        let pts = from + received * SECOND / FPS;
+                        // The microphone has a hole of two seconds.
+                        (0..if (120..240).contains(&received) { 1 } else { 2 }).for_each(|track| ring.push_audio(track, AudioPacket { pts, data: data.clone() }));
+                        received += 1;
+                    }
                 })
                 .unwrap();
             let shade = (sent % 240) as f32 / 240.0;
             unsafe { context.ClearRenderTargetView(view.as_ref().unwrap(), &[shade, 1.0 - shade, 0.5, 1.0]) };
             // A few more than asked for, to push the last ones out of the encoder.
             if encoder.encode(&converter, true, from + sent * SECOND / FPS).unwrap() {
-                sent += 1;
+                // Missing frames all over, so some fall between two fragments.
+                sent += if sent % 7 == 0 { 4 } else { 1 };
             }
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Seconds of each track (video, system, mic), added up as a player does: fragments carry no times.
+    fn track_seconds(path: &Path) -> [f64; 3] {
+        let data = std::fs::read(path).unwrap();
+        let word = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let (mut total, mut track, mut at) = ([0usize; 3], 0, 0);
+        while at + 8 <= data.len() {
+            match &data[at + 4..at + 8] {
+                b"moof" | b"traf" => {
+                    at += 8;
+                    continue;
+                }
+                b"tfhd" => track = word(at + 12) - 1,
+                b"trun" => {
+                    assert_eq!(word(at + 8) & 0xfff, 0xf01, "duration, size, flags and offset for each sample");
+                    total[track] += (0..word(at + 12)).map(|i| word(at + 20 + i * 16)).sum::<usize>();
+                }
+                _ => {}
+            }
+            at += word(at).max(8);
+        }
+        [total[0] as f64 / 60_000.0, total[1] as f64 / 48_000.0, total[2] as f64 / 48_000.0]
     }
 
     /// Real encoder, no screen capture. `SHADOWLESS_TEST_OUT` keeps the files for ffprobe and mpv.
@@ -190,10 +220,16 @@ mod tests {
         // What a killed process would leave.
         std::fs::copy(dir.join("rec.mp4"), dir.join("cut.mp4")).unwrap();
         feed(&ring, (1920, 1080), 21 * SECOND, 5);
+        // The same settings, but after the PC slept.
+        feed(&ring, (1920, 1080), 7200 * SECOND, 5);
         let recorded = recorder.finish();
         assert_eq!(recorded.error, None);
-        assert_eq!(recorded.files, [dir.join("rec.mp4"), dir.join("rec_part2.mp4")]);
+        assert_eq!(recorded.files, ["rec.mp4", "rec_part2.mp4", "rec_part3.mp4"].map(|name| dir.join(name)));
         assert_eq!(ring.lock().unwrap().memory_bytes(), 0);
+        for (name, secs) in [("rec.mp4", 20.0), ("rec_part2.mp4", 5.0), ("rec_part3.mp4", 5.0)] {
+            let tracks = track_seconds(&dir.join(name));
+            assert!(tracks.iter().all(|t| (t - secs).abs() < 0.1), "{name}: {tracks:?}");
+        }
         let size = |name| std::fs::metadata(dir.join(name)).unwrap().len();
         println!("rec={} cut={} part2={}", size("rec.mp4"), size("cut.mp4"), size("rec_part2.mp4"));
         assert!(size("cut.mp4") > size("rec.mp4") / 2 && size("rec_part2.mp4") > 0);

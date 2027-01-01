@@ -73,6 +73,16 @@ unsafe fn add_aac_track(writer: &IMFSinkWriter) -> Result<u32> {
     Ok(stream)
 }
 
+fn silence(pts: i64, duration: i64) -> AudioPacket {
+    AudioPacket { pts, data: vec![0u8; (duration * SAMPLE_RATE / SECOND * BLOCK_ALIGN) as usize].into() }
+}
+
+impl AudioPacket {
+    fn end(&self) -> i64 {
+        self.pts + self.data.len() as i64 / BLOCK_ALIGN * SECOND / SAMPLE_RATE
+    }
+}
+
 fn write_audio_packet(
     writer: &IMFSinkWriter,
     stream: u32,
@@ -114,11 +124,14 @@ pub(crate) struct Mp4Writer {
     writer: IMFSinkWriter,
     video_stream: u32,
     audio_streams: Vec<u32>,
-    /// Streams that have a sample.
-    sounded: Vec<bool>,
+    /// Where the sound of each stream ends so far, once it has any.
+    audio_end: Vec<Option<i64>>,
     frame_dur: i64,
     /// Time zero of the file: the first keyframe written.
     base: Option<i64>,
+    /// Waits for the next frame, which tells how long it lasts. Fragments store durations but no times, so a
+    /// gap that is in no duration would move everything after it.
+    pending: Option<VideoPacket>,
 }
 
 impl Mp4Writer {
@@ -139,10 +152,11 @@ impl Mp4Writer {
             Ok(Self {
                 writer,
                 video_stream,
-                sounded: vec![false; audio_tracks],
+                audio_end: vec![None; audio_tracks],
                 audio_streams,
                 frame_dur: SECOND / format.fps.max(1) as i64,
                 base: None,
+                pending: None,
             })
         }
     }
@@ -160,10 +174,11 @@ impl Mp4Writer {
             if self.base.is_none() && !pkt.key {
                 continue;
             }
-            let base = *self.base.get_or_insert(pkt.pts);
-            let sample = create_sample((pkt.pts - base).max(0), self.frame_dur, pkt.key, &pkt.data)?;
-            unsafe { self.writer.WriteSample(self.video_stream, &sample)? };
-            self.write_audio(audio, &mut cursors, base, pkt.pts)?;
+            let (base, pts) = (*self.base.get_or_insert(pkt.pts), pkt.pts);
+            if let Some(previous) = self.pending.replace(pkt) {
+                self.write_video(base, &previous, pts - previous.pts)?;
+            }
+            self.write_audio(audio, &mut cursors, base, pts)?;
         }
         match self.base {
             Some(base) => self.write_audio(audio, &mut cursors, base, audio_end),
@@ -171,21 +186,38 @@ impl Mp4Writer {
         }
     }
 
+    fn write_video(&self, base: i64, pkt: &VideoPacket, duration: i64) -> Result<()> {
+        let sample = create_sample(pkt.pts - base, duration, pkt.key, &pkt.data)?;
+        unsafe { self.writer.WriteSample(self.video_stream, &sample) }
+    }
+
     fn write_audio(&mut self, audio: &[&Vec<AudioPacket>], cursors: &mut [usize], base: i64, until: i64) -> Result<()> {
         for (i, ((stream, track), cursor)) in self.audio_streams.iter().zip(audio).zip(cursors).enumerate() {
             while let Some(pkt) = track.get(*cursor).filter(|pkt| pkt.pts <= until) {
-                self.sounded[i] |= write_audio_packet(&self.writer, *stream, base, pkt)?;
+                // A hole (the PC slept) is not in the file either: see `pending`.
+                let mut end = self.audio_end[i].unwrap_or(base);
+                while pkt.pts - end > SECOND / 25 {
+                    let silence = silence(end, (pkt.pts - end).min(SECOND));
+                    write_audio_packet(&self.writer, *stream, base, &silence)?;
+                    end = silence.end();
+                    self.audio_end[i] = Some(end);
+                }
+                if write_audio_packet(&self.writer, *stream, base, pkt)? {
+                    self.audio_end[i] = Some(pkt.end());
+                }
                 *cursor += 1;
             }
         }
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<()> {
+    pub(crate) fn finish(mut self) -> Result<()> {
+        if let (Some(base), Some(last)) = (self.base, self.pending.take()) {
+            self.write_video(base, &last, self.frame_dur)?;
+        }
         // A track without samples cannot be finalized: a file shorter than the first audio packet has one.
-        let silence = AudioPacket { pts: 0, data: vec![0u8; (SAMPLE_RATE / 50 * BLOCK_ALIGN) as usize].into() };
-        for (stream, _) in self.audio_streams.iter().zip(&self.sounded).filter(|(_, sounded)| !**sounded) {
-            write_audio_packet(&self.writer, *stream, 0, &silence)?;
+        for (stream, _) in self.audio_streams.iter().zip(&self.audio_end).filter(|(_, end)| end.is_none()) {
+            write_audio_packet(&self.writer, *stream, 0, &silence(0, SECOND / 50))?;
         }
         unsafe { self.writer.Finalize() }
     }
