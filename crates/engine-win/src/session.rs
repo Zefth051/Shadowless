@@ -9,11 +9,11 @@
 use crate::audio;
 use crate::capture::{create_d3d11_device_for_monitor, describe, CaptureSource, NextFrame};
 use crate::display::{self, MonitorInfo};
-use crate::encode::{extract_parameter_sets, is_idr, EncoderSettings, GpuConverter, VideoEncoder};
+use crate::encode::{extract_parameter_sets, is_idr, output_size, EncoderSettings, GpuConverter, VideoEncoder};
 use crate::mux;
 use crate::recorder::{Recorded, Recorder};
 use crate::recovery::{Failure, Level, Recovery, Step};
-use crate::ring::{ReplayRing, VideoFormat};
+use crate::ring::{ReplayRing, VideoFormat, PART_GAP};
 use crate::{qpc_now, CaptureMethod, ReplayStorage, VideoCodec, SECOND};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -55,6 +55,9 @@ pub struct SessionInfo {
     pub encoder_hardware: bool,
     pub codec_actual: String,
     pub monitor: MonitorInfo,
+    /// Size of the video, which is not always the monitor's.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Why `save_clip` wrote no file.
@@ -415,15 +418,26 @@ fn run_session(
     let capture_backend = source.backend_name().to_owned();
     let mut working_method = source.method();
     let (src_w, src_h) = source.size();
-    let out = Output { width: src_w & !1, height: src_h & !1, fps };
+    let size_for = |codec| {
+        let (width, height) = output_size(src_w, src_h, codec);
+        Output { width, height, fps }
+    };
+    let mut out = size_for(config.codec);
+
+    let t_enc = Instant::now();
+    let mut encoder = open_encoder(&device, &config, &out);
+    if encoder.is_err() && config.codec == VideoCodec::Hevc {
+        // Without HEVC it falls back to H.264, which needs a smaller size on a very wide screen.
+        out = size_for(VideoCodec::H264);
+        encoder = open_encoder(&device, &config, &out);
+    }
+    let encoder = init!(encoder, "VideoEncoder::new");
+    let encoder_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
 
     let converter = init!(
         GpuConverter::new(&device, &context, src_w, src_h, out.width, out.height, fps),
         "GpuConverter::new"
     );
-    let t_enc = Instant::now();
-    let encoder = init!(open_encoder(&device, &config, &out), "VideoEncoder::new");
-    let encoder_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
 
     let ring = Arc::new(Mutex::new(match &config.record_to {
         Some(_) => ReplayRing::for_recording(2),
@@ -443,12 +457,14 @@ fn run_session(
         encoder_hardware: encoder.hardware,
         codec_actual: if encoder.hevc { "hevc".into() } else { "h264".into() },
         monitor: monitor.clone(),
+        width: out.width,
+        height: out.height,
     };
     let mut video = Video { encoder: Some(encoder), converter, source: Some(source), context, device };
     on_diag(format!(
         "native-win started: backend={capture_backend} adapter='{adapter_name}' encoder='{}' hw={} \
-         monitor='{}' ({}x{}@{}Hz) storage={:?} replay_secs={} d3d={d3d_ms:.1}ms capture={capture_ms:.1}ms encoder={encoder_ms:.1}ms",
-        info.encoder_name, info.encoder_hardware, monitor.name, monitor.width, monitor.height, monitor.refresh_hz, config.storage, config.replay_secs
+         monitor='{}' ({}x{}@{}Hz) output={}x{} storage={:?} replay_secs={} d3d={d3d_ms:.1}ms capture={capture_ms:.1}ms encoder={encoder_ms:.1}ms",
+        info.encoder_name, info.encoder_hardware, monitor.name, monitor.width, monitor.height, monitor.refresh_hz, out.width, out.height, config.storage, config.replay_secs
     ));
 
     let audio_ring = ring.clone();
@@ -496,9 +512,16 @@ fn run_session(
     // The encoder has taken an image from the current source.
     let mut source_fed = false;
     let mut logged_first = false;
+    let mut last_turn = qpc_now();
 
     while !stop.load(Ordering::Relaxed) {
         let mut lost: Option<(Level, String)> = None;
+        let idle = qpc_now() - last_turn;
+        last_turn += idle;
+        if config.record_to.is_some() && idle > PART_GAP {
+            // A new encoder starts a new part, so the file does not hold the hours the PC slept.
+            lost = Some((Level::Device, format!("the PC slept for {} s", idle / SECOND)));
+        }
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 SessionCommand::SaveClip { path, reply } => {
@@ -630,7 +653,7 @@ fn run_session(
                             gap.unwrap_or(0) as f64 / 10_000.0,
                             match (kept, config.record_to.is_some()) {
                                 (true, _) => "kept",
-                                (false, true) => "continues in a new file (different stream headers)",
+                                (false, true) => "continues in a new file",
                                 (false, false) => "emptied (different stream headers)",
                             }
                         ));

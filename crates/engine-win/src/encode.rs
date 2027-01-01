@@ -63,7 +63,8 @@ impl GpuConverter {
             let processor = video_dev.CreateVideoProcessor(&enumerator, 0)?;
             video_ctx.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
 
-            let area = fit_rect(src_w, src_h, dst_w, dst_h);
+            let (shape_w, shape_h) = canvas(src_w, src_h);
+            let area = fit_rect(shape_w, shape_h, dst_w, dst_h);
             video_ctx.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&area));
             let black = D3D11_VIDEO_COLOR {
                 Anonymous: D3D11_VIDEO_COLOR_0 {
@@ -175,9 +176,31 @@ impl GpuConverter {
     }
 }
 
+/// The shape a source is shown in: 4:3, 5:4, 16:10 and the like are stretched to 16:9, as a monitor does with
+/// a stretched game. Wider ones, and portrait monitors, keep their own.
+fn canvas(width: u32, height: u32) -> (u32, u32) {
+    if height <= width && width * 9 < height * 16 {
+        ((height * 16 / 9 + 1) & !1, height & !1)
+    } else {
+        (width & !1, height & !1)
+    }
+}
+
+/// The size to encode a source at. H.264 encoders stop at 4096 pixels a side.
+pub fn output_size(width: u32, height: u32, codec: VideoCodec) -> (u32, u32) {
+    let (w, h) = canvas(width, height);
+    let (limit, longest) = (if codec == VideoCodec::Hevc { 8192 } else { 4096 }, w.max(h));
+    if longest <= limit {
+        return (w, h);
+    }
+    (w * limit / longest & !1, h * limit / longest & !1)
+}
+
+/// The largest centred area with the shape of the source. A bar under 1 % is only rounding, so it is filled.
 fn fit_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> RECT {
-    let w = (dst_h * src_w / src_h.max(1)).min(dst_w) & !1;
-    let h = (dst_w * src_h / src_w.max(1)).min(dst_h) & !1;
+    let fill = |size: u32, whole: u32| if size * 100 >= whole * 99 { whole } else { size & !1 };
+    let w = fill((dst_h * src_w / src_h.max(1)).min(dst_w), dst_w);
+    let h = fill((dst_w * src_h / src_w.max(1)).min(dst_h), dst_h);
     let left = ((dst_w - w) / 2 & !1) as i32;
     let top = ((dst_h - h) / 2 & !1) as i32;
     RECT {
@@ -719,5 +742,41 @@ mod tests {
         assert!(!is_idr(&sps_pps, false));
         assert!(is_idr(&[0, 0, 1, 19 << 1, 1], true));
         assert!(!is_idr(&[0, 0, 1, 1 << 1, 1], true));
+    }
+
+    fn size(w: u32, h: u32) -> (u32, u32) {
+        output_size(w, h, VideoCodec::H264)
+    }
+
+    /// Left, top, width and height of the picture when `src` arrives in a session that started at `start`.
+    fn placed(src: (u32, u32), start: (u32, u32)) -> (i32, i32, i32, i32) {
+        let ((w, h), (out_w, out_h)) = (canvas(src.0, src.1), size(start.0, start.1));
+        let r = fit_rect(w, h, out_w, out_h);
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    }
+
+    #[test]
+    fn narrower_than_16_9_is_stretched_and_wider_is_kept() {
+        assert_eq!(size(1440, 1080), (1920, 1080));
+        assert_eq!(size(1568, 1080), (1920, 1080));
+        assert_eq!(size(1280, 1024), (1820, 1024));
+        assert_eq!(size(1920, 1200), (2134, 1200));
+        assert_eq!(size(1920, 1080), (1920, 1080));
+        assert_eq!(size(3440, 1440), (3440, 1440));
+        assert_eq!(size(1080, 1920), (1080, 1920));
+        assert_eq!(size(5120, 1440), (4096, 1152));
+        assert_eq!(output_size(5120, 1440, VideoCodec::Hevc), (5120, 1440));
+    }
+
+    #[test]
+    fn a_mode_change_fills_a_16_9_output_and_never_squashes_an_ultrawide() {
+        for src in [(1024, 768), (1280, 720), (1280, 960), (1280, 1024), (1360, 768), (1366, 768), (1440, 1080), (1920, 1200)] {
+            assert_eq!(placed(src, (1920, 1080)), (0, 0, 1920, 1080), "{src:?}");
+        }
+        assert_eq!(placed((1920, 1080), (1440, 1080)), (0, 0, 1920, 1080));
+        assert_eq!(placed((2560, 1080), (3440, 1440)), (0, 0, 3440, 1440));
+        assert_eq!(placed((1920, 1080), (3440, 1440)), (440, 0, 2560, 1440));
+        assert_eq!(placed((1440, 1080), (3440, 1440)), (440, 0, 2560, 1440));
+        assert_eq!(placed((3440, 1440), (1920, 1080)), (0, 138, 1920, 802));
     }
 }

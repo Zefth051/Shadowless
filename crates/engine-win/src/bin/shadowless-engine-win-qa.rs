@@ -191,7 +191,7 @@ fn run() {
     let capture_ms = t_cap.elapsed().as_secs_f64() * 1000.0;
     let capture_backend = source.backend_name().to_owned();
     let (src_w, src_h) = source.size();
-    let (dst_w, dst_h) = (src_w & !1, src_h & !1);
+    let (dst_w, dst_h) = shadowless_engine_win::encode::output_size(src_w, src_h, codec);
 
     let mut converter = match GpuConverter::new(&device, &context, src_w, src_h, dst_w, dst_h, fps) {
         Ok(c) => c,

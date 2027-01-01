@@ -150,8 +150,8 @@ impl WindowsNativeBackend {
             fps: Some(sc.fps),
             video_bitrate_kbps: Some(sc.bitrate_kbps),
             resolution: Some(Resolution {
-                width: session.info.monitor.width,
-                height: session.info.monitor.height,
+                width: session.info.width,
+                height: session.info.height,
             }),
             native_resolution: true,
             replay_secs: (mode == CaptureMode::Replay).then_some(sc.replay_secs),
