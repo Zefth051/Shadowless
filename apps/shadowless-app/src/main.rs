@@ -60,8 +60,9 @@ slint::include_modules!();
 #[cfg(any(feature = "layer", windows))]
 thread_local! {
     static RESIDENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    #[cfg(feature = "layer")]
     static IDLE_UNLOAD_TIMER: std::cell::RefCell<Option<slint::Timer>> = const { std::cell::RefCell::new(None) };
+    #[cfg(windows)]
+    static START_TRAY_ACTION: std::cell::Cell<Option<tray::TrayAction>> = const { std::cell::Cell::new(None) };
 }
 
 fn main() -> ExitCode {
@@ -154,24 +155,7 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
             // The wish is recorded first (never lost); the wake-up is best effort because the worker also reconciles it.
             worker::want_overlay(false);
             if let Some(actions) = staging::current_actions() { let _ = actions.try_send(worker::Command::OverlayClosed); }
-            // Idle RAM unload (Linux layer resident mode): exit cleanly after 120 s hidden with no pending work
-            // so Slint/Skia/libmpv/EGL memory drops to 0. Core respawns shadowless-app on the next toggle-overlay.
-            let weak_idle = weak_hidden.clone();
-            let idle_secs = std::env::var("SHADOWLESS_IDLE_UNLOAD_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(120);
-            if idle_secs > 0 {
-                IDLE_UNLOAD_TIMER.with(|slot| {
-                    *slot.borrow_mut() = Some(slint::Timer::default());
-                    if let Some(timer) = slot.borrow().as_ref() {
-                        timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(idle_secs), move || {
-                            let Some(w) = weak_idle.upgrade() else { return };
-                            if !w.window().is_visible() && !settings_dirty(&w) && !w.get_editor_busy() && !dialogs::suppressed() {
-                                eprintln!("shadowless-app: idle hidden for {idle_secs}s; unloading to free RAM");
-                                let _ = slint::quit_event_loop();
-                            }
-                        });
-                    }
-                });
-            }
+            if let Some(w) = weak_hidden.upgrade() { arm_idle_unload(&w); }
         }));
         let weak = window.as_weak();
         window.on_hide_overlay(move || { if let Some(w) = weak.upgrade() { if !refuse_hide(&w) { let _ = w.hide(); } } });
@@ -212,9 +196,7 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
             let weak = weak.clone();
             let _ = slint::invoke_from_event_loop(move || if let Some(w) = weak.upgrade() { tray_action(&w, action); });
         });
-        let label = |s: &str| window.global::<Tr>().invoke_message(s.into(), s.into(), "".into()).to_string();
-        let labels = tray::Labels { open: label("Open overlay"), folder: label("Open clips folder"), settings: label("Settings"), quit: label("Quit Shadowless"), title: "Shadowless".into() };
-        TRAY.with(|t| *t.borrow_mut() = tray::Tray::start(handler, labels));
+        TRAY.with(|t| *t.borrow_mut() = tray::Tray::start(handler, tray_labels(&window)));
     }
     // Development aid for screenshots in a headless compositor: `SHADOWLESS_DEBUG_PAGE=settings|overlays|player:<clip>|editor:<clip>`.
     if let Ok(page) = std::env::var("SHADOWLESS_DEBUG_PAGE") {
@@ -321,11 +303,21 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
                 }
                 worker::want_overlay(false);
                 if let Some(actions) = staging::current_actions() { let _ = actions.try_send(worker::Command::OverlayClosed); }
+                if let Some(w) = weak.upgrade() { arm_idle_unload(&w); }
                 slint::CloseRequestResponse::HideWindow
             }
         });
         #[cfg(windows)]
-        hide_on_focus_loss(&window);
+        {
+            hide_on_focus_loss(&window);
+            START_TRAY_ACTION.with(|a| a.set(match options.tray_action.as_ref().and_then(|action| action.to_str()) {
+                Some("folder") => Some(tray::TrayAction::OpenFolder),
+                Some("settings") => Some(tray::TrayAction::Settings),
+                Some("quit") => Some(tray::TrayAction::Quit),
+                _ => None,
+            }));
+            arm_idle_unload(&window);
+        }
         slint::run_event_loop_until_quit()?;
         return Ok(());
     }
@@ -468,6 +460,12 @@ fn apply_update(window: &MainWindow, update: Update) {
             #[cfg(not(any(feature = "layer", windows)))]
             let _ = (window, on);
         }
+        #[cfg(windows)]
+        Update::Unload => if idle_unload_allowed(window) {
+            eprintln!("shadowless-app: hidden and unused; closing to free RAM");
+            TRAY.with(|t| t.borrow_mut().take());
+            let _ = slint::quit_event_loop();
+        },
         Update::CoreGone => { TRAY.with(|t| t.borrow_mut().take()); let _ = slint::quit_event_loop(); }
         Update::Quit(attempt, error) => match error {
             // Core really shut down: leave whatever attempt this answers (a late acknowledgement still counts).
@@ -754,6 +752,9 @@ fn apply_update(window: &MainWindow, update: Update) {
                     _ => {}
                 }
             }
+            // Everything the tray menu needs is known now: the capture state, the clips folder and the settings.
+            #[cfg(windows)]
+            if let Some(action) = START_TRAY_ACTION.with(std::cell::Cell::take) { tray_action(window, action); }
         }
         Update::AudioDegraded { reason, path, sources } => {
             let clip_name = std::path::Path::new(&path)
@@ -2718,6 +2719,45 @@ fn hide_windows_overlay_now(w: &MainWindow) {
     if let Some(actions) = staging::current_actions() {
         let _ = actions.try_send(worker::Command::OverlayClosed);
     }
+    arm_idle_unload(w);
+}
+
+/// Nothing would be lost by closing the hidden UI process.
+#[cfg(any(feature = "layer", windows))]
+fn idle_unload_allowed(w: &MainWindow) -> bool {
+    #[cfg(feature = "layer")]
+    if dialogs::suppressed() { return false; }
+    // The tray shows an error, and the dashboard explains it, until the user has seen it.
+    #[cfg(windows)]
+    if worker::overlay_wanted() || !w.get_error_text().is_empty() { return false; }
+    !w.window().is_visible() && !settings_dirty(w) && !editor_dirty_for_quit(w) && !w.get_editor_busy() && !w.get_action_pending()
+        && ACTIVE_JOB.with(std::cell::Cell::get).is_none() && QUIT.with(std::cell::Cell::get) == QuitState::Idle
+        && AFTER_SHOW.with(std::cell::Cell::get).is_none()
+}
+
+/// Closes the UI process after 120 s hidden, so Slint, the GPU context and libmpv take no memory. Core starts it again when
+/// it is asked to show. Checked again every period while something (an export, unsaved changes) keeps it open.
+#[cfg(any(feature = "layer", windows))]
+fn arm_idle_unload(w: &MainWindow) {
+    let secs = std::env::var("SHADOWLESS_IDLE_UNLOAD_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(120);
+    if secs == 0 { return; }
+    let weak = w.as_weak();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_secs(secs), move || {
+        let Some(w) = weak.upgrade() else { return };
+        if !idle_unload_allowed(&w) { return; }
+        #[cfg(windows)]
+        if let Some(actions) = staging::current_actions() {
+            let tray::Labels { open, folder, settings, quit, .. } = tray_labels(&w);
+            let _ = actions.try_send(worker::Command::AppIdle { open, folder, settings, quit });
+        }
+        #[cfg(not(windows))]
+        {
+            eprintln!("shadowless-app: idle hidden for {secs}s; unloading to free RAM");
+            let _ = slint::quit_event_loop();
+        }
+    });
+    IDLE_UNLOAD_TIMER.with(|slot| *slot.borrow_mut() = Some(timer));
 }
 
 #[cfg(any(feature = "layer", windows))]
@@ -2726,7 +2766,6 @@ fn apply_overlay_visibility(window: &MainWindow, on: bool) {
     #[cfg(windows)]
     if !on && !window.window().is_visible() { return; }
     if on {
-        #[cfg(feature = "layer")]
         IDLE_UNLOAD_TIMER.with(|slot| { *slot.borrow_mut() = None; });
         resume_parked(window);
         #[cfg(windows)]
@@ -2806,6 +2845,11 @@ fn open_overlay(w: &MainWindow) {
     let _ = w.show();
     let input = AUDIO.with(|a| a.borrow().input.clone());
     mic_meter::set_overlay_visible(w, true, &input);
+}
+
+fn tray_labels(w: &MainWindow) -> tray::Labels {
+    let label = |s: &str| w.global::<Tr>().invoke_message(s.into(), s.into(), "".into()).to_string();
+    tray::Labels { open: label("Open overlay"), folder: label("Open clips folder"), settings: label("Settings"), quit: label("Quit Shadowless"), title: "Shadowless".into() }
 }
 
 fn tray_action(w: &MainWindow, action: tray::TrayAction) {

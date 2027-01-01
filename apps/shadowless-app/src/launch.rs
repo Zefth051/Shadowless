@@ -29,6 +29,8 @@ pub struct Options {
     /// With `--layer` (Linux) or on Windows: stay running hidden and show the dashboard when Core's interactive flag turns
     /// on (hotkey, tray, launcher); exit when Core is gone.
     pub resident: bool,
+    /// Internal (Core on Windows): the tray menu item chosen while the UI was closed (`folder`, `settings`, `quit`).
+    pub tray_action: Option<PathBuf>,
     pub help: bool,
 }
 
@@ -48,6 +50,7 @@ impl Options {
                 Some("--clips-dir") => options.clips_dir = Some(value(&mut args)?),
                 Some("--open-player") => options.open_player = Some(value(&mut args)?),
                 Some("--open-editor") => options.open_editor = Some(value(&mut args)?),
+                Some("--tray-action") => options.tray_action = Some(value(&mut args)?),
                 Some("--selftest") => options.selftest = true,
                 Some("--layer") => options.layer = true,
                 Some("--resident") => options.resident = true,

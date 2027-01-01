@@ -125,6 +125,7 @@ fn serve_inner(
     let overlay_pipe = create_pipe(&overlay, &acl, true)?;
     let stop = Signal::new()?;
     let (core, inbox) = Core::new(backend, audio)?;
+    let core = core.with_control_socket(socket.to_path_buf());
     // Only the native engine comes with a folder.
     let core = match clips {
         Some(dir) => {

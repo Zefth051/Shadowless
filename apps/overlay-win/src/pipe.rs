@@ -62,6 +62,15 @@ pub(super) fn spawn(
     Ok((event, rx))
 }
 
+/// Sends one line to Core. Over its own connection: a write on the feed's would wait for its blocking read.
+pub(super) fn send(path: &OsStr, line: &str) -> io::Result<()> {
+    let mut pipe = connect(path)?;
+    writeln!(pipe, "{line}")?;
+    // Core drops a client it cannot greet, with everything it sent: stay until the line was read.
+    std::thread::sleep(Duration::from_secs(1));
+    Ok(())
+}
+
 fn connect(path: &OsStr) -> io::Result<File> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {

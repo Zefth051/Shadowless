@@ -17,10 +17,11 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::null_mut;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_PIPE_BUSY, FILETIME, WAIT_ABANDONED,
+    DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, FILETIME, WAIT_ABANDONED,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
@@ -62,8 +63,13 @@ pub fn main(args: impl IntoIterator<Item = String>) -> u8 {
             let error = error.to_string();
             report(&error);
             if core_running {
-                if let Err(error) = toast(&error) {
-                    report(&format!("Shadowless could not show the notification: {error}"));
+                let socket = current_user_sid().map(|sid| paths::windows_pipe_for_sid(Profile::current(), &sid));
+                if let Err(failed) = socket.and_then(|socket| toast(&socket, &error)) {
+                    report(&format!("Shadowless could not show the notification: {failed}"));
+                    // The overlay that shows notifications could not be opened again either.
+                    if opened_by_hand {
+                        message(&error);
+                    }
                 }
             } else if opened_by_hand {
                 // Nothing is running that could show a notification, and nobody reads stderr of a double click.
@@ -92,9 +98,9 @@ fn report(text: &str) {
         .and_then(|mut log| writeln!(log, "{now} {text}"));
 }
 
-fn toast(text: &str) -> io::Result<()> {
+fn toast(socket: &Path, text: &str) -> io::Result<()> {
     let sid = current_user_sid()?;
-    let control = pipe_name(&paths::windows_pipe_for_sid(Profile::current(), &sid))?;
+    let control = pipe_name(socket)?;
     let command = format!("launcher-error {}", crate::library::escape(text));
     // The overlay may still be connecting after a cold start.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -133,7 +139,15 @@ fn run(invocation: &Invocation, core_running: &mut bool) -> io::Result<()> {
     let legacy = core_pid.is_none() && profile == Profile::Production && legacy_running(&sid)?;
     let action = decide(invocation, core_pid.is_some(), legacy);
     let repair = match core_pid {
-        Some(pid) if invocation.verb != Verb::Quit => repair_companions(&socket, &sid, pid)
+        Some(pid) if invocation.verb != Verb::Quit => repair_companions(
+            &socket,
+            &sid,
+            pid,
+            // A UI that closed itself while unused only comes back to be shown; one that crashed always does.
+            (!invocation.background && matches!(invocation.verb, Verb::Toggle | Verb::Show))
+                || !request(&control, &sid, "app-state", Instant::now() + COMMAND_TIMEOUT)
+                    .is_ok_and(|(reply, _)| reply.trim() == "idle"),
+        )
             .map_err(|error| {
                 io::Error::other(format!(
                     "Shadowless could not restore its companions: {error}"
@@ -313,14 +327,23 @@ fn start(socket: &Path, control: &[u16], sid: &str) -> io::Result<()> {
             core_log.display()
         )));
     }
-    let result = start_companions(socket, sid, &bundle, &logs, core.id(), &core, true);
+    let result = (|| {
+        let markers = Markers::of(sid, core.id(), &core)?;
+        let mut app = start_app_process(&markers.app, sid, &bundle, socket, None, &logs)?;
+        let overlay = start_overlay_process(&markers.overlay, sid, &bundle, socket, &logs);
+        if let (Err(_), Some(app)) = (&overlay, &mut app) {
+            let _ = app.kill();
+            let _ = app.wait();
+        }
+        overlay.map(drop)
+    })();
     if result.is_err() {
         let _ = request(control, sid, "quit", Instant::now() + PROBE_TIMEOUT);
     }
-    result.map(drop)
+    result
 }
 
-fn repair_companions(socket: &Path, sid: &str, pid: u32) -> io::Result<bool> {
+fn repair_companions(socket: &Path, sid: &str, pid: u32, want_app: bool) -> io::Result<bool> {
     // SAFETY: the PID came from the verified control pipe, and owned checks the returned handle.
     let core = unsafe { owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid))? };
     let mut image = vec![0u16; 32_768];
@@ -342,11 +365,127 @@ fn repair_companions(socket: &Path, sid: &str, pid: u32) -> io::Result<bool> {
     let logs = paths::current()
         .ok_or_else(|| io::Error::other("APPDATA and LOCALAPPDATA are required"))?
         .logs();
-    start_companions(socket, sid, &bundle, &logs, pid, &core, false)
+    let markers = Markers::of(sid, pid, &core)?;
+    let start_app = want_app && !companion_is_running(&markers.app, sid)?;
+    let app = start_app
+        .then(|| start_app_process(&markers.app, sid, &bundle, socket, None, &logs))
+        .transpose();
+    let overlay = (!companion_is_running(&markers.overlay, sid)?)
+        .then(|| start_overlay_process(&markers.overlay, sid, &bundle, socket, &logs))
+        .transpose()
+        .and_then(|overlay| overlay.flatten().map_or(Ok(()), |overlay| stays_open(overlay, Duration::from_millis(500))));
+    app.and(overlay).map(|()| start_app)
 }
 
-fn missing_companions(app_alive: bool, overlay_alive: bool) -> (bool, bool) {
-    (!app_alive, !overlay_alive)
+/// A process that fails right away is as missing as one that could not start.
+fn stays_open(mut child: Child, time: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + time;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            // The UI ends on its own after the tray's Quit.
+            return if status.success() { Ok(()) } else { Err(io::Error::other(format!("it closed during startup ({status})"))) };
+        }
+        pause(deadline);
+    }
+    Ok(())
+}
+
+/// Called by Core: shows the UI that closed itself while unused. `tray_action` is what the user chose in the tray menu.
+pub(crate) fn open_app(socket: &Path, tray_action: Option<&str>) -> io::Result<()> {
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _one = OPENING.lock().unwrap_or_else(|error| error.into_inner());
+    let sid = current_user_sid()?;
+    let pid = std::process::id();
+    // SAFETY: this process is alive, and owned checks the returned handle.
+    let core = unsafe { owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid))? };
+    let marker = Markers::of(&sid, pid, &core)?.app;
+    // The previous UI may still be closing. One that stays was opened by someone else meanwhile and answers Core itself.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while companion_is_running(&marker, &sid)? {
+        if Instant::now() >= deadline {
+            return Ok(());
+        }
+        pause(deadline);
+    }
+    let bundle = WindowsBundle::beside(&std::env::current_exe()?)?;
+    let logs = paths::current()
+        .ok_or_else(|| io::Error::other("APPDATA and LOCALAPPDATA are required"))?
+        .logs();
+    fs::create_dir_all(&logs)?;
+    start_app_process(&marker, &sid, &bundle, socket, tray_action, &logs)?
+        .map_or(Ok(()), |app| stays_open(app, Duration::from_secs(3)))
+}
+
+/// Nobody will show the UI: say so, and let the next press try again instead of hiding what never opened.
+pub(crate) fn app_did_not_open(socket: &Path, error: &io::Error) {
+    let _ = toast(socket, &format!("Shadowless could not open: {error}"));
+    if let (Ok(sid), Ok(control)) = (current_user_sid(), pipe_name(socket)) {
+        let _ = request(&control, &sid, "interactive off", Instant::now() + PROBE_TIMEOUT);
+    }
+}
+
+struct Markers {
+    app: Vec<u16>,
+    overlay: Vec<u16>,
+}
+
+impl Markers {
+    /// Named after this exact Core process: a new Core never takes an old one's companions for its own.
+    fn of(sid: &str, core_pid: u32, core: &impl AsRawHandle) -> io::Result<Self> {
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        // SAFETY: the Core handle is live and each time has writable storage.
+        if unsafe {
+            GetProcessTimes(
+                core.as_raw_handle(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        let prefix = format!(r"Local\Shadowless.Companion.{sid}.{core_pid}.{created}");
+        Ok(Self {
+            app: wide(OsStr::new(&format!("{prefix}.app")))?,
+            overlay: wide(OsStr::new(&format!("{prefix}.overlay")))?,
+        })
+    }
+}
+
+fn start_app_process(
+    marker: &[u16],
+    sid: &str,
+    bundle: &WindowsBundle,
+    socket: &Path,
+    tray_action: Option<&str>,
+    logs: &Path,
+) -> io::Result<Option<Child>> {
+    let mut command = Command::new(&bundle.app);
+    command.args(windows_app_args(socket));
+    if let Some(action) = tray_action {
+        command.args(["--tray-action", action]);
+    }
+    start_companion(marker, sid, &mut command, &logs.join("app.log"))
+}
+
+fn start_overlay_process(
+    marker: &[u16],
+    sid: &str,
+    bundle: &WindowsBundle,
+    socket: &Path,
+    logs: &Path,
+) -> io::Result<Option<Child>> {
+    let args = overlay_command_args(crate::overlay_socket_path(socket));
+    let mut command = Command::new(&bundle.overlay);
+    start_companion(marker, sid, command.args(args), &logs.join("overlay.log"))
 }
 
 fn command_after_repair(verb: Verb, command: &'static str, app_restarted: bool) -> &'static str {
@@ -356,75 +495,6 @@ fn command_after_repair(verb: Verb, command: &'static str, app_restarted: bool) 
     } else {
         command
     }
-}
-
-fn start_companions(
-    socket: &Path,
-    sid: &str,
-    bundle: &WindowsBundle,
-    logs: &Path,
-    core_pid: u32,
-    core: &impl AsRawHandle,
-    cold_start: bool,
-) -> io::Result<bool> {
-    let (mut created, mut exited, mut kernel, mut user) = (
-        FILETIME::default(),
-        FILETIME::default(),
-        FILETIME::default(),
-        FILETIME::default(),
-    );
-    // SAFETY: the Core handle is live and each time has writable storage.
-    if unsafe {
-        GetProcessTimes(
-            core.as_raw_handle(),
-            &mut created,
-            &mut exited,
-            &mut kernel,
-            &mut user,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-    let prefix = format!(r"Local\Shadowless.Companion.{sid}.{core_pid}.{created}");
-    let app_marker = wide(OsStr::new(&format!("{prefix}.app")))?;
-    let overlay_marker = wide(OsStr::new(&format!("{prefix}.overlay")))?;
-    let (start_app, start_overlay) = missing_companions(
-        companion_is_running(&app_marker, sid)?,
-        companion_is_running(&overlay_marker, sid)?,
-    );
-    let mut app = start_app
-        .then(|| {
-            start_companion(
-                &app_marker,
-                sid,
-                Command::new(&bundle.app).args(windows_app_args(socket)),
-                &logs.join("app.log"),
-            )
-        })
-        .transpose();
-    if cold_start && app.is_err() {
-        return app.map(|_| false);
-    }
-    let overlay = start_overlay
-        .then(|| {
-            let args = overlay_command_args(crate::overlay_socket_path(socket));
-            start_companion(
-                &overlay_marker,
-                sid,
-                Command::new(&bundle.overlay).args(args),
-                &logs.join("overlay.log"),
-            )
-        })
-        .transpose();
-    if cold_start && overlay.is_err() {
-        if let Ok(Some(app)) = &mut app {
-            let _ = app.kill();
-            let _ = app.wait();
-        }
-    }
-    app.and(overlay).map(|_| start_app)
 }
 
 fn companion_is_running(marker: &[u16], sid: &str) -> io::Result<bool> {
@@ -441,11 +511,19 @@ fn start_companion(
     sid: &str,
     command: &mut Command,
     log: &Path,
-) -> io::Result<Child> {
+) -> io::Result<Option<Child>> {
     let acl = PrivateAcl::new(sid)?;
     // SAFETY: marker is NUL-terminated and the attributes live through creation.
-    let marker = unsafe { owned(CreateMutexW(&acl.attributes(), 0, marker.as_ptr()))? };
+    let (marker, exists) = unsafe {
+        let marker = CreateMutexW(&acl.attributes(), 0, marker.as_ptr());
+        (marker, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    // SAFETY: owned checks the handle just created.
+    let marker = unsafe { owned(marker)? };
     verify_private_mutex(&marker, sid)?;
+    if exists {
+        return Ok(None); // Core and the launcher can both be opening it
+    }
     let mut child = detached(command, log)?;
     let mut remote = null_mut();
     // SAFETY: the handles are live and remote receives a handle in the child's handle table.
@@ -470,7 +548,7 @@ fn start_companion(
             command.get_program().to_string_lossy()
         )));
     }
-    Ok(child)
+    Ok(Some(child))
 }
 
 fn wait_for_core(control: &[u16], sid: &str, core: &mut Child) -> io::Result<()> {
@@ -516,14 +594,6 @@ fn detached(command: &mut Command, log: &Path) -> io::Result<Child> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn live_windows_core_restarts_only_the_missing_companion() {
-        assert_eq!(missing_companions(false, true), (true, false));
-        assert_eq!(missing_companions(true, false), (false, true));
-        assert_eq!(missing_companions(false, false), (true, true));
-        assert_eq!(missing_companions(true, true), (false, false));
-    }
 
     #[test]
     fn a_refused_command_is_explained_in_words() {

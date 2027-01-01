@@ -265,7 +265,7 @@ mod tests {
     fn client(feed: Feed, dialog_listener: bool) -> (Client, Receiver<String>) {
         let (output, frames) = mpsc::sync_channel(OUTPUT_QUEUE);
         (
-            Client {
+            Client { shows_tray: false,
                 feed,
                 dialog_listener,
                 subscribed: false,

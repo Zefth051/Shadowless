@@ -2754,6 +2754,7 @@ dependencies = [
 name = "overlay-win"
 version = "0.0.1"
 dependencies = [
+ "image",
  "slint",
  "slint-build",
  "windows-sys 0.59.0",

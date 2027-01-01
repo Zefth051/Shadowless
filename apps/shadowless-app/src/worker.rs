@@ -49,6 +49,9 @@ pub enum Update {
     InputAccess(String),
     /// Core's interactive flag changed (the layer-shell dashboard shows or hides itself).
     Overlay(bool),
+    /// Core keeps the tray icon: the hidden UI can close.
+    #[cfg(windows)]
+    Unload,
     /// Core's socket is gone (quit or crash); a resident app ends with it.
     CoreGone,
     /// Result of the shutdown request (`None` = Core said bye).
@@ -148,6 +151,9 @@ pub enum Command {
     Action(Action),
     /// The layer-shell dashboard was closed locally: tell Core so the next hotkey press opens it again.
     OverlayClosed,
+    /// The hidden UI wants to close itself: Core keeps the tray menu available with these translated labels.
+    #[cfg(windows)]
+    AppIdle { open: String, folder: String, settings: String, quit: String },
     /// Bring the overlay back after a native dialog (folder picker) hid it.
     OverlayOpen,
     /// Full shutdown: Core stops capture, cancels/finishes its own jobs and exits.
@@ -260,6 +266,12 @@ mod overlay_tests {
 fn adopt_core_overlay(on: bool, want: &std::sync::atomic::AtomicU8, applied: &mut u8) {
     want.store(0, Ordering::SeqCst);
     *applied = if on { 1 } else { 2 };
+}
+
+/// The UI asked to be shown and Core may not know yet.
+#[cfg(windows)]
+pub fn overlay_wanted() -> bool {
+    OVERLAY_WANT.load(Ordering::SeqCst) == 1
 }
 
 pub fn want_overlay(shown: bool) {
@@ -1041,6 +1053,16 @@ impl Session {
                         }
                         // A wake-up only: the visibility itself is reconciled from `OVERLAY_WANT` before the next command.
                         Command::OverlayClosed | Command::OverlayOpen => ("update the overlay", Ok(())),
+                        #[cfg(windows)]
+                        Command::AppIdle { open, folder, settings, quit } => {
+                            let labels = [open, folder, settings, quit].map(|label| shadowless_client::escape_setting(&label)).join(" ");
+                            match self.commands.request(&format!("app-idle {labels}")) {
+                                Ok(reply) if reply == "ok" => if !publish(Update::Unload) { return Ok(()); },
+                                // Asked again after the next idle period; a lost connection shows itself on the next command.
+                                refused => eprintln!("shadowless-app: staying open: {refused:?}"),
+                            }
+                            continue;
+                        }
                         Command::Quit { force, attempt } => {
                             // Without force Core refuses while an export/Replace/Restore runs (decided atomically in Core).
                             let reply = self.commands.request(if force { "quit" } else { "quit-if-idle" });

@@ -9,6 +9,15 @@ mod state;
 slint::include_modules!();
 #[cfg(windows)]
 mod pipe;
+// The tray icon of the app, shown from here while the app is closed.
+#[cfg(windows)]
+#[allow(unused_imports)]
+#[path = "../../shadowless-app/src/tray.rs"]
+mod tray;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../../shadowless-app/src/tray_icons.rs"]
+mod tray_icons;
 #[cfg(windows)]
 #[path = "../../overlay-common/view.rs"]
 mod view;

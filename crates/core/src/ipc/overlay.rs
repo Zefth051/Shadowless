@@ -49,6 +49,8 @@ pub(super) enum Input {
     GalleryRequest,
     /// Fixed vocabulary only: `replay-toggle`, `record-toggle`, `pause-toggle`, `open-<view>`.
     Action(&'static str),
+    /// A choice in the tray icon the overlay shows while the UI is closed.
+    Tray(&'static str),
     /// Replay length chosen in the overlay (seconds, from a fixed list).
     Buffer(u32),
 }
@@ -56,6 +58,7 @@ pub(super) enum Input {
 const ACTIONS: [&str; 10] = [
     "replay-toggle", "record-toggle", "pause-toggle", "sound-toggle", "indicator-toggle", "open-gallery", "open-audio", "open-mic", "open-folder", "open-settings",
 ];
+const TRAY: [&str; 4] = ["open", "folder", "settings", "quit"];
 const BUFFERS: [u32; 7] = [15, 30, 60, 120, 300, 600, 900];
 
 impl Input {
@@ -92,6 +95,7 @@ impl Input {
             | ("action", "save-30", "ev", "overlay-action") => Some(Self::Save),
             ("ev", "overlay-action", "action", "open-editor")
             | ("action", "open-editor", "ev", "overlay-action") => Some(Self::OpenEditor),
+            ("ev", "tray", "action", token) => TRAY.iter().find(|action| **action == token).map(|action| Self::Tray(action)),
             ("ev", "overlay-action", "action", token) | ("action", token, "ev", "overlay-action") => {
                 if let Some(action) = ACTIONS.iter().find(|a| **a == token) {
                     Some(Self::Action(action))
@@ -156,6 +160,7 @@ mod tests {
             r#"{"ev":"overlay-closed",}"#,
             "\x0c{\"ev\":\"overlay-closed\"}",
             "quit",
+            r#"{"ev":"tray","action":"save-30"}"#,
         ] {
             assert_eq!(Input::parse(line), None, "{line}");
         }

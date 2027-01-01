@@ -11,7 +11,9 @@ use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::pipe::{self, Feed};
-use crate::state::{jstr, State, SAVED_WAV};
+use crate::state::{jbool, jstr, State, SAVED_WAV};
+use crate::tray::{Labels, Tray, TrayAction};
+use crate::tray_icons::TrayVisual;
 use crate::view::SoftwarePlatform;
 use crate::window::{self, Monitor, Surface, DISPLAY_CHANGED};
 
@@ -36,7 +38,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     let exit_with_core = args.iter().any(|a| a == "--exit-with-core");
     eprintln!("overlay-win: starting exit_with_core={exit_with_core}");
-    let (wake, feed) = pipe::spawn(path.unwrap().into(), exit_with_core)?;
+    let path: std::path::PathBuf = path.unwrap().into();
+    let (wake, feed) = pipe::spawn(path.clone(), exit_with_core)?;
+    let mut tray: Option<Tray> = None;
     let mut state = State::default();
     let mut monitors: Vec<Monitor> = Vec::new();
     let mut deadline = None;
@@ -55,6 +59,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     if event == "quit" {
                         return Ok(());
                     }
+                    if event == "tray" {
+                        let on = jbool(&line, "on") == Some(true);
+                        if on != tray.is_some() {
+                            tray = if on { start_tray(&path, &line) } else { None };
+                        }
+                        continue;
+                    }
                     if state.apply_event(&event, &line, Instant::now()) {
                         // SND_MEMORY | SND_ASYNC requires the WAV to outlive playback.
                         unsafe {
@@ -67,6 +78,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
             }
+        }
+
+        if let Some(tray) = tray.as_ref().filter(|_| changed) {
+            let (visual, tip) = tray_state(&state);
+            tray.set_state(visual, tip);
         }
 
         let now = Instant::now();
@@ -134,6 +150,56 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// The app's tray icon while the app is closed: Core opens it again for every choice.
+fn start_tray(path: &std::path::Path, line: &str) -> Option<Tray> {
+    let label = |key: &str| jstr(line, key).unwrap_or_default();
+    let labels = Labels {
+        open: label("open"),
+        folder: label("folder"),
+        settings: label("settings"),
+        quit: label("quit"),
+        title: "Shadowless".into(),
+    };
+    let path = path.to_owned();
+    let handler = move |action| {
+        let action = match action {
+            TrayAction::Open => "open",
+            TrayAction::OpenFolder => "folder",
+            TrayAction::Settings => "settings",
+            TrayAction::Quit => "quit",
+        };
+        // The click gave this process the right to take the foreground: pass it on to the app that is about to open.
+        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        let path = path.clone();
+        std::thread::spawn(move || {
+            let line = format!(r#"{{"ev":"tray","action":"{action}"}}"#);
+            if let Err(error) = pipe::send(path.as_os_str(), &line) {
+                eprintln!("overlay-win: tray: {error}");
+            }
+        });
+    };
+    let tray = Tray::start(std::sync::Arc::new(handler), labels);
+    if tray.is_none() {
+        eprintln!("overlay-win: the tray icon could not be created");
+    }
+    tray
+}
+
+/// Same icons and texts as the app, without the animation.
+fn tray_state(state: &State) -> (TrayVisual, &'static str) {
+    let (r, g, b) = state.accent_rgb();
+    let accent = [r, g, b];
+    let (replay, paused) = (state.replay, state.paused);
+    if state.recording {
+        let tip = if paused { "Shadowless — Recording paused" } else { "Shadowless — Recording" };
+        (TrayVisual::Recording { accent, replay, paused, frame: 0 }, tip)
+    } else if replay {
+        (TrayVisual::Replay { accent, frame: 0 }, "Shadowless — Instant Replay active")
+    } else {
+        (TrayVisual::Idle, "Shadowless")
+    }
 }
 
 fn surfaces_mut(monitors: &mut [Monitor]) -> impl Iterator<Item = &mut Surface> {

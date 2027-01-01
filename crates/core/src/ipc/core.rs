@@ -80,6 +80,8 @@ pub(super) enum Feed {
 pub(super) struct Client {
     feed: Feed,
     dialog_listener: bool,
+    /// The overlay process (it says hello); the UI listens to the overlay feed too but cannot keep a tray icon for itself.
+    shows_tray: bool,
     subscribed: bool,
     capture_subscribed: bool,
     audio_subscribed: bool,
@@ -159,7 +161,7 @@ pub(super) fn attach_io<W: Write + Send + 'static>(
     let reader = thread::Builder::new().spawn(move || {
         let client = Client {
             feed,
-            dialog_listener: false,
+            dialog_listener: false, shows_tray: false,
             subscribed: false,
             capture_subscribed: false,
             audio_subscribed: false,
@@ -237,8 +239,14 @@ pub(super) struct Core {
     /// Structured game-identity detector (for `game-identity` IPC and manual overrides).
     shared_game_detector: Option<crate::game_detection::SharedGameDetector>,
     settings_path: Option<std::path::PathBuf>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     control_socket: Option<std::path::PathBuf>,
+    /// Windows: the UI closed itself to free memory (or is about to). The overlay process shows its tray icon from this frame.
+    #[cfg(windows)]
+    tray_frame: Option<String>,
+    /// It was told that it can close, and has not been seen gone yet.
+    #[cfg(windows)]
+    app_closing: bool,
     clips_dir: Option<std::path::PathBuf>,
     default_clips_dir: Option<std::path::PathBuf>,
     output_override: Option<std::path::PathBuf>,
@@ -379,8 +387,12 @@ impl Core {
                 game_detector: None,
                 shared_game_detector: None,
                 settings_path: None,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 control_socket: None,
+                #[cfg(windows)]
+                tray_frame: None,
+                #[cfg(windows)]
+                app_closing: false,
                 clips_dir: None,
                 default_clips_dir: None,
                 output_override: None,
@@ -450,7 +462,7 @@ impl Core {
         self
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(super) fn with_control_socket(mut self, socket: std::path::PathBuf) -> Self {
         self.control_socket = Some(socket);
         self
@@ -804,6 +816,10 @@ impl Core {
     fn receive(&mut self, shutdown: Option<&AtomicBool>) -> io::Result<Option<ClientId>> {
         while !shutdown_requested(shutdown) {
             if let Some(id) = self.settle_quit() { return Ok(Some(id)); }
+            #[cfg(windows)]
+            if self.quitting.is_none() {
+                self.check_app_gone();
+            }
             if !self.dialog.active() {
                 if let Some(generation) = self.dialog.recovery.take() {
                     self.recover_with_dialog(generation);
@@ -1088,6 +1104,11 @@ impl Core {
             let detail = explain(operation, &err);
             if id == "save-replay" {
                 self.overlay_toast("error", "Could not save clip", &detail);
+            }
+            // The UI, which shows the other failures, is closed.
+            #[cfg(windows)]
+            if id != "save-replay" && !self.has_subscribed_control_client() {
+                self.overlay_toast("error", "Shadowless", &detail);
             }
             self.broadcast(Feed::Control, &format!("event failed {detail}"));
         }
@@ -1395,6 +1416,11 @@ impl Core {
                 self.end_dialog("done");
                 Ok("ok".into())
             }
+            // For the launcher: a UI that closed itself is not missing, one that crashed is.
+            #[cfg(windows)]
+            "app-state" => Ok(if self.tray_frame.is_some() { "idle" } else { "open" }.into()),
+            #[cfg(windows)]
+            other if other.starts_with("app-idle ") => self.app_idle(&other["app-idle ".len()..]),
             "interactive on" | "interactive off" => {
                 self.set_interactive(line == "interactive on");
                 Ok("ok".into())
@@ -1411,6 +1437,11 @@ impl Core {
             contracts::BackendError::RecordingPaused => format!("err {err}"),
             _ => format!("err {err:?}"),
         }));
+        #[cfg(windows)]
+        if line == "subscribe" && self.tray_frame.take().is_some() {
+            self.app_closing = false;
+            self.broadcast(Feed::Overlay, &overlay::flag("tray", false));
+        }
         // A dashboard that subscribes after "interactive on" (cold launch, app restart) must still show itself.
         if line == "subscribe" {
             if self.dialog.active() {
@@ -1449,9 +1480,22 @@ impl Core {
                 self.broadcast(Feed::Control, "event overlay-closed");
             }
             Some(Input::Hello) => {
+                if let Some(client) = self.clients.get_mut(&id) {
+                    client.shows_tray = true;
+                }
                 let config = self.overlay_config();
                 self.broadcast(Feed::Overlay, &config);
+                #[cfg(windows)]
+                if let Some(frame) = self.tray_frame.clone().filter(|_| !self.has_subscribed_control_client()) {
+                    self.broadcast(Feed::Overlay, &frame);
+                }
             }
+            #[cfg(windows)]
+            Some(Input::Tray("open")) => self.set_interactive(true),
+            #[cfg(windows)]
+            Some(Input::Tray(action)) => self.open_app(Some(action)),
+            #[cfg(not(windows))]
+            Some(Input::Tray(_)) => {}
             Some(Input::GalleryRequest) => {
                 let gallery = self.overlay_gallery();
                 self.broadcast(Feed::Overlay, &gallery);
@@ -2070,6 +2114,15 @@ impl Core {
         if on && !self.has_subscribed_control_client() {
             self.spawn_overlay_app();
         }
+        #[cfg(windows)]
+        if on {
+            if !self.has_subscribed_control_client() {
+                self.open_app(None);
+            } else if self.tray_frame.is_some() {
+                // The UI was about to close: it stays, with its own tray icon, or is opened again once it is gone.
+                self.broadcast(Feed::Overlay, &overlay::flag("tray", false));
+            }
+        }
         if self.overlay.interactive != on {
             self.overlay.interactive = on;
             self.broadcast(Feed::Overlay, &overlay::flag("interactive", on));
@@ -2078,7 +2131,57 @@ impl Core {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    /// Starts the UI again. In the background: a UI that is closing has to be gone first.
+    #[cfg(windows)]
+    fn open_app(&self, tray_action: Option<&'static str>) {
+        // Any other Core (the mock backend) has no app beside it.
+        let Some(socket) = self.control_socket.clone().filter(|_| self.native_engine) else { return };
+        let started = std::thread::Builder::new().name("open-app".into()).spawn(move || {
+            if let Err(error) = crate::launcher_windows::open_app(&socket, tray_action) {
+                shadowless_diagnostics::notice!("Shadowless: could not open the UI: {error}");
+                crate::launcher_windows::app_did_not_open(&socket, &error);
+            }
+        });
+        if let Err(error) = started {
+            shadowless_diagnostics::notice!("Shadowless: could not open the UI: {error}");
+        }
+    }
+
+    /// `app-idle <open> <folder> <settings> <quit>`: the hidden UI asks to close; its translated tray menu stays available.
+    #[cfg(windows)]
+    fn app_idle(&mut self, labels: &str) -> Result<String, contracts::BackendError> {
+        let refused = |why: &str| Err(contracts::BackendError::Transient(why.into()));
+        let labels: Vec<_> = labels.split(' ').filter_map(crate::library::decode_token).collect();
+        let [open, folder, settings, quit] = labels.as_slice() else { return refused("expected four labels") };
+        if self.overlay.interactive {
+            return refused("the UI was asked to show");
+        }
+        if !self.clients.values().any(|client| client.shows_tray) {
+            return refused("no overlay is connected to keep the tray icon");
+        }
+        let frame = format!(r#"{{"ev":"tray","on":true,"open":{},"folder":{},"settings":{},"quit":{}}}"#,
+            json_str(open), json_str(folder), json_str(settings), json_str(quit));
+        self.broadcast(Feed::Overlay, &frame);
+        self.tray_frame = Some(frame);
+        self.app_closing = true;
+        Ok("ok".into())
+    }
+
+    /// Once the closing UI is gone, however that was noticed. It may have been asked to show in the meantime.
+    #[cfg(windows)]
+    fn check_app_gone(&mut self) {
+        if !self.app_closing || self.has_subscribed_control_client() {
+            return;
+        }
+        self.app_closing = false;
+        let Some(frame) = self.tray_frame.clone() else { return };
+        self.broadcast(Feed::Overlay, &frame);
+        if self.overlay.interactive {
+            self.open_app(None);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
     fn has_subscribed_control_client(&self) -> bool {
         self.clients.values().any(|c| c.feed == Feed::Control && c.subscribed)
     }
@@ -2276,7 +2379,7 @@ mod spool_fake;
 fn subscribe(core: &mut Core) -> Receiver<String> {
     let (output, frames) = mpsc::sync_channel(OUTPUT_QUEUE);
     core.clients.insert(0, Client {
-        feed: Feed::Control, dialog_listener: false, subscribed: false, capture_subscribed: false,
+        feed: Feed::Control, dialog_listener: false, shows_tray: false, subscribed: false, capture_subscribed: false,
         audio_subscribed: false, shortcut_capture: 0, audio_catalog: None, output, pending_lines: VecDeque::new(),
         written: mpsc::channel().1,
     });
@@ -3398,7 +3501,7 @@ mod audio_watch_tests {
             let (output, frames) = mpsc::sync_channel(OUTPUT_QUEUE);
             core.clients.insert(id, Client {
                 feed,
-                dialog_listener: false,
+                dialog_listener: false, shows_tray: false,
                 subscribed,
                 capture_subscribed: false,
                 audio_subscribed: false,
@@ -3462,4 +3565,42 @@ mod capture_layout_tests {
         assert!(CaptureLayout::compile(GroupSet::defaults(), tracks(), SystemTime::now()).is_none(), "plan unrelated to the stored groups");
         assert!(CaptureLayout::compile(GroupSet::defaults(), AudioPlan::Mixed, SystemTime::now()).is_none(), "mixed capture has no layout");
     }
+}
+
+#[test]
+#[cfg(windows)]
+fn an_idle_ui_leaves_its_tray_menu_to_the_overlay() {
+    let (mut core, _) = Core::new(Box::new(crate::MockBackend::new(std::env::temp_dir())), AudioPlan::Mixed).unwrap();
+    let app = subscribe(&mut core);
+    assert_eq!(app.try_recv().unwrap(), "ok");
+    core.control_input(0, "app-idle Abrir Carpeta Ajustes Salir%20%22ya%22");
+    assert!(app.try_recv().unwrap().starts_with("err"), "no overlay: the tray icon would be lost");
+    let (output, overlay) = mpsc::sync_channel(OUTPUT_QUEUE);
+    core.clients.insert(1, Client {
+        feed: Feed::Overlay, dialog_listener: false, shows_tray: false, subscribed: false, capture_subscribed: false,
+        audio_subscribed: false, shortcut_capture: 0, audio_catalog: None, output, pending_lines: VecDeque::new(),
+        written: mpsc::channel().1,
+    });
+    core.control_input(0, "app-idle Abrir Carpeta Ajustes Salir%20%22ya%22");
+    assert!(app.try_recv().unwrap().starts_with("err"), "the UI's own overlay feed shows no tray icon");
+    core.overlay_input(1, r#"{"ev":"hello"}"#);
+    overlay.try_iter().for_each(drop);
+    core.control_input(0, "app-idle Abrir Carpeta Ajustes Salir%20%22ya%22");
+    assert_eq!(app.try_recv().unwrap(), "ok");
+    let tray: serde_json::Value = serde_json::from_str(&overlay.try_recv().unwrap()).unwrap();
+    assert_eq!((&tray["ev"], &tray["on"], &tray["quit"]), (&"tray".into(), &true.into(), &"Salir \"ya\"".into()));
+
+    // Asked to show while it was closing: its icon goes, comes back if the UI did close, and the next UI takes over.
+    core.control_input(0, "interactive on");
+    let frames: Vec<_> = overlay.try_iter().collect();
+    assert!(frames.iter().any(|frame| frame == r#"{"ev":"tray","on":false}"#), "{frames:?}");
+    core.clients.remove(&0); // as a broadcast to its dead pipe does
+    core.check_app_gone();
+    assert!(overlay.try_iter().any(|frame| frame.contains(r#""ev":"tray","on":true"#)));
+    assert!(core.overlay.interactive, "the UI that opens next shows itself");
+    let _next = subscribe(&mut core);
+    assert!(overlay.try_iter().any(|frame| frame == r#"{"ev":"tray","on":false}"#));
+    core.control_input(0, "app-idle a b c d");
+    core.control_input(0, "app-state");
+    assert!(core.tray_frame.is_none(), "never while it is asked to show");
 }
