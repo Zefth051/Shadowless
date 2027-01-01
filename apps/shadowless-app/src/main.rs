@@ -571,6 +571,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                 }
             }
             EditorUpdate::Outcome { job, result } => {
+                media_jobs::replace_ended(job);
                 // Only the outcome of the job this editor submitted counts; anything else is somebody else's export.
                 if ACTIVE_JOB.with(std::cell::Cell::get) != Some(job) { return; }
                 ACTIVE_JOB.with(|a| a.set(None));
@@ -1851,6 +1852,8 @@ fn submit_export(window: &MainWindow, actions: &SyncSender<Command>, overwrite: 
         job, name: window.get_editor_name().to_string(), start_ms: start as u64,
         end_ms: end as u64, tracks, options,
     };
+    // Before the command leaves: its outcome must always find the entry to remove.
+    if cfg!(windows) && overwrite { media_jobs::replace_started(job, window.get_editor_name().as_str()); }
     match actions.try_send(command) {
         Ok(()) => {
             window.set_editor_busy(true);
@@ -1861,7 +1864,10 @@ fn submit_export(window: &MainWindow, actions: &SyncSender<Command>, overwrite: 
             ACTIVE_JOB_OVERWRITE.with(|o| o.set(overwrite));
             DIRTY.with(|d| d.borrow_mut().export_started(job, snapshot));
         }
-        Err(err) => window.set_error_text(localize(window, &format!("Could not send command to Core: {err}"))),
+        Err(err) => {
+            media_jobs::replace_ended(job);
+            window.set_error_text(localize(window, &format!("Could not send command to Core: {err}")));
+        }
     }
 }
 
@@ -2145,8 +2151,8 @@ fn resume_session(window: &MainWindow) -> bool {
             #[cfg(feature = "mpv")]
             player::RESUME_AT.with(|r| r.set(Some(playhead_ms as f64 / 1000.0)));
             // The released player reported its initial 0 while hidden; the saved position is the truth.
-            window.set_editor_playhead_ms(playhead_ms as f32);
             window.invoke_open_clip(parked.name.as_str().into());
+            window.set_editor_playhead_ms(playhead_ms as f32);   // after the open, which starts at 0
             window.set_paused(true);
             true
         }

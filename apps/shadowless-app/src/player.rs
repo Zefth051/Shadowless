@@ -129,6 +129,8 @@ struct Mpv {
     pending: Option<String>,
     release: bool,
     file: String,
+    /// Library name of the clip that was opened last.
+    clip: String,
     props: RefCell<Props>,
     awaiting_start: Cell<bool>,
     retried_sw: Cell<bool>,
@@ -154,6 +156,8 @@ struct Mpv {
     live_mix_tracks: Option<Vec<i64>>,
     frame_ready_for_file: Cell<bool>,
     route: Route,
+    /// `file` is closed in mpv while an export replaces it (see `follow_replace`).
+    held: bool,
 }
 
 thread_local! {
@@ -479,7 +483,7 @@ impl Mpv {
         }
         Mpv {
             init, h, ctx: std::ptr::null_mut(), pending: None, release: false,
-            file: String::new(), props: RefCell::new(Props::default()),
+            file: String::new(), clip: String::new(), props: RefCell::new(Props::default()),
             awaiting_start: Cell::new(false), retried_sw: Cell::new(false),
             opened: std::time::Instant::now(), player_page: false, opening_pause: None,
             probe: Default::default(), used_probe: false, mixer: None,
@@ -492,6 +496,7 @@ impl Mpv {
             opening_seek: Cell::new(None),
             live_mix_tracks: None, frame_ready_for_file: Cell::new(false),
             route: Route::Silent,
+            held: false,
         }
     }
     /// GL context must be current (called from the rendering notifier).
@@ -550,7 +555,25 @@ impl Mpv {
         eprintln!("player: load {}", base(file));
         self.opening_pause = self.player_page.then_some(resume.is_some());
         self.pause(self.player_page || resume.is_some());
-        self.load_cmd(file);
+        self.held = crate::media_jobs::being_replaced(&self.clip);
+        if self.held { self.cmd(&["stop"]); } else { self.load_cmd(file); }
+    }
+    /// Closes the open clip while an export replaces it. True once that export ended and the clip has to be loaded again.
+    unsafe fn follow_replace(&mut self) -> bool {
+        if self.file.is_empty() { self.held = false; return false; }
+        let replacing = crate::media_jobs::being_replaced(&self.clip);
+        if replacing {
+            if !self.held {
+                self.held = true;
+                self.preview_gen = self.preview_gen.wrapping_add(1);   // a preview render in progress is stopped too
+                self.cmd(&["stop"]);
+                *self.props.borrow_mut() = Props { paused: true, ..Props::default() };
+                self.frame_ready_for_file.set(false);
+            }
+            if !self.is_paused() { self.pause(true); }
+            self.opened = std::time::Instant::now();   // still "loading", however long the export takes
+        }
+        self.held && !replacing
     }
     /// `loadfile` with a reply tag so that a refused command is noticed (COMMAND_REPLY) instead of leaving the preview waiting forever.
     unsafe fn load_cmd(&self, file: &str) { let c = [cstr("loadfile"), cstr(file)]; let mut p: Vec<*const c_char> = c.iter().map(|x| x.as_ptr()).collect(); p.push(std::ptr::null()); mpv_command_async(self.h, TAG_LOAD, p.as_mut_ptr()); }
@@ -625,7 +648,7 @@ impl Mpv {
                     let why = if e.error < 0 { CStr::from_ptr(mpv_error_string(e.error)).to_string_lossy().into_owned() } else { String::new() };
                     eprintln!("player: END_FILE reason={} error={:?}", e.reason, why);
                     if e.reason == mpv_end_file_reason_MPV_END_FILE_REASON_ERROR {
-                        if !self.retried_sw.get() && !self.file.is_empty() && Path::new(&self.file).is_file() {
+                        if !self.held && !self.retried_sw.get() && !self.file.is_empty() && Path::new(&self.file).is_file() {
                             // first failure of this clip: retry once with software decoding (a hardware-decoder failure must not end the preview)
                             self.retried_sw.set(true); eprintln!("player: retrying with hwdec=no");
                             self.set_str("hwdec", "no"); self.awaiting_start.set(true); self.load_cmd(&self.file);
@@ -1029,6 +1052,7 @@ fn cleanup_stale_preview_wavs(keep: Option<&Path>) {
 /// off-thread pre-render a content-hashed full-mix preview WAV and play it as `aid=<external>`
 /// with NO `lavfi-complex` so seek, pause, and speed stay natively synchronized in mpv).
 unsafe fn apply_shared_route(m: &mut Mpv, ui: Option<&MainWindow>) {
+    if m.held { m.shared_route_dirty = true; return; }   // applied when the clip is loaded again
     let Some(mixer) = &m.shared_mixer else { return };
     let dur_ms = (m.duration().max(0.0) * 1000.0).round() as u64;
     let recorded_gains: Vec<(usize, f32)> = (0..m.shared_track_ids.len())
@@ -1067,9 +1091,15 @@ unsafe fn apply_shared_route(m: &mut Mpv, ui: Option<&MainWindow>) {
                 return;
             }
             // Keep the previous WAV playing while the new full-mix WAV renders off the UI thread.
+            let clip = m.clip.clone();
             std::thread::spawn(move || {
                 let started = std::time::Instant::now();
-                let status = std::process::Command::new("ffmpeg").args(&args).status();
+                let status = std::process::Command::new("ffmpeg").args(&args).spawn().and_then(|mut child| loop {
+                    if let Some(status) = child.try_wait()? { break Ok(status); }
+                    // It reads the clip, so it would block the replacement.
+                    if crate::media_jobs::being_replaced(&clip) { let _ = child.kill(); break child.wait(); }
+                    std::thread::sleep(Duration::from_millis(20));
+                });
                 let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
                 let result = match status {
                     Ok(s) if s.success() => {
@@ -1290,6 +1320,8 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
             let mut m = mpv.borrow_mut();
             m.player_page = u.get_page() == "player";
             m.opening_pause = None;
+            m.held = false;
+            m.clip = name.to_string();
             m.mixer = None;
             m.shared_mixer = None;
             m.shared_route_dirty = false;
@@ -1743,6 +1775,17 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
         // audio running. Done here, not in each exit path, so no navigation route can forget it.
         unsafe { mpv.borrow().pump(); }
         if matches!(u.get_page().as_str(), "editor" | "player") {
+            let reload = unsafe { mpv.borrow_mut().follow_replace() };
+            if reload && u.get_page() == "player" {
+                u.invoke_open_clip(u.get_current_name());
+            } else if reload {
+                // The replace failed: the same clip comes back where it was, paused, with every edit kept.
+                RESUME_AT.with(|r| r.set(Some(u.get_editor_playhead_ms().max(0.0) as f64 / 1000.0)));
+                let mut m = mpv.borrow_mut();
+                let file = m.file.clone();
+                m.held = false;
+                if m.ctx.is_null() { m.pending = Some(file); u.window().request_redraw(); } else { unsafe { m.start_load(&file); } }
+            }
             unsafe {
                 let mut m = mpv.borrow_mut();
                 // The picture area is covered (opaque) until the CURRENT clip has produced video; a failed or very slow load says so.
@@ -1783,7 +1826,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
         if u.get_page() == "editor" { unsafe {
             let mut m = mpv.borrow_mut();
             let t = m.time_pos();
-            let adopt = RESUME_PENDING.with(|p| { let mut pending = p.get(); let r = crate::editor_session::follow_player(!m.file.is_empty(), m.is_paused(), t, &mut pending, m.opened.elapsed().as_millis() as u64); p.set(pending); r });
+            let adopt = RESUME_PENDING.with(|p| { let mut pending = p.get(); let r = crate::editor_session::follow_player(!m.file.is_empty() && !m.held, m.is_paused(), t, &mut pending, m.opened.elapsed().as_millis() as u64); p.set(pending); r });
             if let Some(ms) = adopt { u.set_editor_playhead_ms(ms); }
             // A trim handle moved past the playhead: bring it back inside the selection (pausing at the out point).
             let range = (u.get_editor_start_ms() as f64, u.get_editor_end_ms() as f64);
@@ -1908,6 +1951,66 @@ mod tests {
         assert!((db(29.0) + 10.75).abs() < 0.01, "29 % was -32 dB with the raw cubic value");
         assert_eq!(mpv_volume(130.0), 100.0);
         assert_eq!(mpv_volume(-5.0), 0.0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn an_open_clip_is_released_for_its_replacement_and_loaded_again() {
+        use std::os::windows::ffi::OsStrExt;
+        use std::time::Instant;
+        // What Core replaces a clip with. `std::fs::rename` has other semantics and would not show the problem.
+        #[link(name = "kernel32")]
+        extern "system" { fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32; }
+        let replace = |from: &Path, to: &Path| {
+            let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+            unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 1 | 8) != 0 }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("held by the player.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=20", "-c:v", "mpeg4", "-q:v", "2"])
+            .arg(&clip).status().expect("ffmpeg available");
+        assert!(status.success());
+        let staged = dir.path().join("staged.mp4");
+        std::fs::copy(&clip, &staged).unwrap();
+
+        struct Terminate(*mut mpv_handle);
+        impl Drop for Terminate {
+            fn drop(&mut self) { unsafe { mpv_terminate_destroy(self.0) } }
+        }
+        unsafe {
+            let mut m = Mpv::new(|set| { set("ao", "null"); set("vo", "null"); set("hwdec", "no"); });
+            let _terminate = Terminate(m.h);
+            let file = clip.to_str().unwrap().to_owned();
+            m.clip = "held by the player.mp4".into();
+            let loaded = |m: &mut Mpv| {
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while !m.props.borrow().loaded && Instant::now() < deadline { m.pump(); std::thread::sleep(Duration::from_millis(20)); }
+                m.props.borrow().loaded
+            };
+            m.start_load(&file);
+            assert!(loaded(&mut m));
+            m.pause(true);   // a clip read to its end is closed by mpv itself
+            assert!(!replace(&staged, &clip), "the premise: an open clip cannot be replaced");
+            assert!(!m.follow_replace());
+
+            crate::media_jobs::replace_started(77, "held by the player.mp4");
+            assert!(!m.follow_replace() && m.held);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !replace(&staged, &clip) {
+                assert!(Instant::now() < deadline, "mpv kept the clip open");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The overlay shown again meanwhile must not reopen it.
+            m.start_load(&file);
+            m.pump();
+            assert!(m.held && !m.follow_replace());
+
+            crate::media_jobs::replace_ended(77);
+            assert!(m.follow_replace());
+            m.start_load(&file);
+            assert!(!m.held && loaded(&mut m));
+        }
     }
 
     #[test]

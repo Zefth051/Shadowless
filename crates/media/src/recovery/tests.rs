@@ -624,3 +624,42 @@ fn cross_device_replace_and_restore_preserve_bytes_and_check_both_volumes() {
     );
     assert_eq!(fs::read_dir(clips.path()).unwrap().count(), 1);
 }
+
+/// Opens like libmpv and ffmpeg do: others may read and write, nobody may replace.
+#[cfg(windows)]
+fn hold(path: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt;
+    OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap()
+}
+
+#[test]
+#[cfg(windows)]
+fn replace_waits_for_a_clip_that_is_being_closed() {
+    let (_clips, original, store) = fixture();
+    let held = hold(&original);
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop(held);
+    });
+    replace(&store, &original, b"second");
+    closing.join().unwrap();
+    assert_eq!(fs::read(&original).unwrap(), b"second");
+    assert_eq!(store.list().unwrap().len(), 1);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_clip_that_stays_open_is_left_untouched_and_can_be_replaced_later() {
+    let (clips, original, store) = fixture();
+    let held = hold(&original);
+    let replacement = store.begin_replace(&original, 1024).unwrap();
+    fs::write(replacement.path(), b"second").unwrap();
+    assert!(matches!(replacement.publish(&CancellationToken::new()), Err(MediaError::InUse)));
+    assert_eq!(fs::read(&original).unwrap(), b"first");
+    drop(held);
+    replace(&store, &original, b"third");
+    assert_eq!(fs::read(&original).unwrap(), b"third");
+    assert_eq!(store.list().unwrap().len(), 1);
+    let left: Vec<_> = clips.path().read_dir().unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 2, "only the clip and the store: {left:?}");
+}

@@ -167,6 +167,23 @@ impl Drop for GateGuard<'_> {
     }
 }
 
+/// Clips being replaced by a running export, by job. Windows refuses to replace a file that anything still has open, so
+/// the player lets go of such a clip and picture/waveform jobs leave it alone.
+static REPLACING: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+pub fn replace_started(job: u64, name: &str) {
+    REPLACING.lock().unwrap_or_else(|e| e.into_inner()).push((job, name.to_owned()));
+}
+
+pub fn replace_ended(job: u64) {
+    REPLACING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != job);
+}
+
+/// `clip` is a library name.
+pub fn being_replaced(clip: &str) -> bool {
+    REPLACING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, name)| name == clip)
+}
+
 struct JobContext<'a> {
     gate: &'a ThumbGate,
     obsolete: &'a dyn Fn() -> bool,
@@ -175,7 +192,11 @@ struct JobContext<'a> {
 
 impl JobContext<'_> {
     /// `None` means the job stopped. A busy error after five attempts skips the item.
-    fn retry_busy<T>(&self, mut request: impl FnMut() -> Option<io::Result<T>>) -> Option<io::Result<T>> {
+    fn retry_busy<T>(&self, name: &str, mut request: impl FnMut() -> Option<io::Result<T>>) -> Option<io::Result<T>> {
+        // Stop instead of waiting: the export can take minutes and this job holds a slot.
+        if being_replaced(name) {
+            return None;
+        }
         // Four waits for five total attempts.
         for delay_ms in [40, 80, 160, 320] {
             if (self.obsolete)() {
@@ -201,7 +222,7 @@ impl JobContext<'_> {
     }
 
     fn thumbnail_with(&self, priority: Priority, source: &mut dyn MediaSource, name: &str, at_ms: u64) -> Option<io::Result<PathBuf>> {
-        self.retry_busy(|| {
+        self.retry_busy(name, || {
             let _guard = self.gate.acquire(priority, self.obsolete, &|| (self.wait)(CANCEL_POLL))?;
             // Release the gate before a busy backoff so queued requests can proceed.
             Some(source.thumbnail(name, at_ms))
@@ -247,12 +268,12 @@ fn run_clip_job_with(source: &mut dyn MediaSource, job: &ClipJob, context: &JobC
             Err(_) => break, // a clip without decodable video: keep going with markers and waveforms
         }
     }
-    let Some(markers) = context.retry_busy(|| Some(source.markers(&job.name))) else { return };
+    let Some(markers) = context.retry_busy(&job.name, || Some(source.markers(&job.name))) else { return };
     if let Ok(rows) = markers {
         push(EditorUpdate::Markers { generation, rows });
     }
     for (pos, stream) in job.waves.iter().enumerate() {
-        let Some(wave) = context.retry_busy(|| Some(source.waveform(&job.name, *stream))) else { return };
+        let Some(wave) = context.retry_busy(&job.name, || Some(source.waveform(&job.name, *stream))) else { return };
         if let Ok(path) = wave {
             push(EditorUpdate::Wave { generation, pos, path });
         } // a failed waveform leaves that lane empty; other lanes still load
@@ -334,7 +355,10 @@ fn run_gallery_job_with(source: &mut dyn MediaSource, job: &GalleryJob, context:
         if (context.obsolete)() {
             return;
         }
-        let Some(duration) = context.retry_busy(|| Some(source.duration_ms(name))) else { return };
+        if being_replaced(name) {
+            continue; // not marked as tried: the next request reads the new file
+        }
+        let Some(duration) = context.retry_busy(name, || Some(source.duration_ms(name))) else { return };
         let duration_ms = duration.ok();
         let mut thumb = None;
         if let Some(duration_ms) = duration_ms {
@@ -541,6 +565,24 @@ mod tests {
             EditorUpdate::Detail { clip: 3, generation: 9, index: 1, .. },
             EditorUpdate::Detail { clip: 3, generation: 9, index: 2, .. },
         ]));
+    }
+
+    #[test]
+    fn jobs_leave_a_clip_alone_while_it_is_being_replaced() {
+        replace_started(41, "replaced.mp4");
+        assert!(being_replaced("replaced.mp4") && !being_replaced("Game/replaced.mp4"));
+        let (mut src, mut out) = (Fake::default(), Vec::new());
+        run_clip_without_wait(&mut src, &job("replaced.mp4", 7), &|| false, &mut |u| out.push(u));
+        assert!(src.calls.borrow().is_empty() && out.is_empty());
+
+        // The gallery goes on with the other clips.
+        let gallery = GalleryJob { names: vec![("replaced.mp4".into(), "1".into()), ("Game/replaced.mp4".into(), "2".into())], generation: 3 };
+        let gate = ThumbGate::new();
+        let context = JobContext { gate: &gate, obsolete: &|| false, wait: &|_| unreachable!() };
+        run_gallery_job_with(&mut src, &gallery, &context, &mut |u| out.push(u));
+        assert!(matches!(out.as_slice(), [EditorUpdate::GalleryItem { name, .. }] if name == "Game/replaced.mp4"));
+        replace_ended(41);
+        assert!(!being_replaced("replaced.mp4"));
     }
 
     #[test]

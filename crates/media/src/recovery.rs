@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod platform;
 #[cfg(target_os = "linux")]
@@ -23,6 +23,8 @@ const STORE_NAME: &str = ".shadowless-recovery";
 const INDEX_NAME: &str = "index.json";
 const INDEX_VERSION: u32 = 1;
 const INDEX_HEADROOM: u64 = 64 * 1024;
+/// How long a replace waits for other programs to close the clip (Windows).
+const IN_USE_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub enum Retention {
@@ -1371,13 +1373,21 @@ impl Replacement<'_> {
             self.store.save()?;
             checkpoint(PublicationStep::BackupDurable, &mut self)?;
         }
-        cancel.check()?;
-        check_pending_parent(&pending)?;
-        self.store.verify_directory()?;
-        if file_stamp(&pending.target)? != original || file_stamp(&self.path)? != pending.staged {
-            return Err(invalid("A clip changed before publication").into());
+        let waiting = Instant::now();
+        loop {
+            cancel.check()?;
+            check_pending_parent(&pending)?;
+            self.store.verify_directory()?;
+            if file_stamp(&pending.target)? != original || file_stamp(&self.path)? != pending.staged {
+                return Err(invalid("A clip changed before publication").into());
+            }
+            match platform::rename(&self.path, &pending.target, original.is_some()) {
+                Ok(()) => break,
+                // A player, a thumbnail or an antivirus scan may be about to close the clip. Every attempt checks it again.
+                Err(error) if in_use(&error) && waiting.elapsed() < IN_USE_WAIT => std::thread::sleep(Duration::from_millis(50)),
+                Err(error) => return Err(replace_error(error)),
+            }
         }
-        platform::rename(&self.path, &pending.target, original.is_some()).map_err(replace_error)?;
         self.committed = true;
         checkpoint(PublicationStep::Replaced, &mut self)?;
         self.store.config.changed.store(true, Ordering::Relaxed);
@@ -1407,8 +1417,13 @@ impl Drop for Replacement<'_> {
     }
 }
 
+/// Windows refuses to replace a file that is still open elsewhere.
+fn in_use(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
 fn replace_error(error: io::Error) -> MediaError {
-    if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+    if in_use(&error) {
         MediaError::InUse
     } else {
         error.into()

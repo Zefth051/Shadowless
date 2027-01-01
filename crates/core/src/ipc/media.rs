@@ -173,6 +173,8 @@ fn audio_gains(value: &str) -> Option<Vec<(String, i16)>> {
 
 struct Worker {
     owner: ClientId,
+    /// The clip it works on; empty for operations without one.
+    name: String,
     cancel: CancellationToken,
     thread: JoinHandle<()>,
 }
@@ -386,6 +388,13 @@ impl Core {
                 self.recovery_roots.insert(dir.clone());
                 self.recovery_config()
             });
+        if cfg!(windows) && matches!(operation, Operation::Trim { overwrite: true, .. }) && self.media.trim.is_none() {
+            // Windows cannot replace a clip that these still read. Their results would be obsolete anyway.
+            for job in [&self.media.probe, &self.media.thumb, &self.media.waveform].into_iter().flatten().filter(|job| job.name == name) {
+                job.cancel.cancel();
+            }
+        }
+        let worker_name = name.clone();
         let slot = self.media.slot(kind);
         if slot.is_some() {
             return Err(match kind {
@@ -427,6 +436,7 @@ impl Core {
             .map_err(|_| "Could not start media worker")?;
         *slot = Some(Worker {
             owner: id,
+            name: worker_name,
             cancel,
             thread,
         });
