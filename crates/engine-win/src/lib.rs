@@ -2,7 +2,7 @@
 //!
 //! Architecture:
 //! - `display`: multi-monitor enumeration via `QueryDisplayConfig` + `EnumDisplayMonitors`.
-//! - `capture`: zero-copy WGC (Win11 / Win10 ≥ 20348, borderless) + DXGI Desktop Duplication fallback
+//! - `capture`: zero-copy DXGI Desktop Duplication + WGC fallback (borderless when Windows allows it)
 //!   with GPU HLSL cursor compositing (zero yellow border on Win10).
 //! - `encode`: zero-copy GPU `BGRA -> NV12` (`ID3D11VideoProcessor`) + Media Foundation HW MFT
 //!   (H.264/HEVC on NVIDIA, AMD, Intel) with software MFT fallback.

@@ -179,7 +179,7 @@ fn run_session(
 
     let fps = config.fps.max(1);
     let t_cap = Instant::now();
-    let mut source = match CaptureSource::open(&device, &context, hmonitor, fps, config.cursor, config.method) {
+    let mut source = match CaptureSource::open(&device, &context, hmonitor, fps, config.cursor, config.method, &|msg| on_diag(msg)) {
         Ok(s) => s,
         Err(e) => {
             let _ = ready_tx.send(Err(format!("CaptureSource::open failed: {e}")));

@@ -181,7 +181,7 @@ fn run() {
     let d3d_ms = t_d3d.elapsed().as_secs_f64() * 1000.0;
 
     let t_cap = Instant::now();
-    let mut source = match CaptureSource::open(&device, &context, hmonitor, fps, true, method) {
+    let mut source = match CaptureSource::open(&device, &context, hmonitor, fps, true, method, &|msg| eprintln!("{msg}")) {
         Ok(s) => s,
         Err(e) => {
             write_report(&empty_err(method_str, storage_str, replay_secs, format!("CaptureSource::open failed: {e}")));

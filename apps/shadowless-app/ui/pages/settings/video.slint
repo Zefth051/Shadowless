@@ -99,11 +99,11 @@ export component VideoSection inherits VerticalLayout {
                 hint: root.win-note != "" && root.win-gpu-current != "Saved GPU not detected"
                     ? root.win-note
                     : root.win-method-current == "Desktop Duplication (DXGI)"
-                        ? @tr("DXGI: lowest overhead and no yellow border; best for single-GPU desktops (cannot cross GPUs on hybrid laptops). Applies on restart.")
+                        ? @tr("DXGI: records with the GPU that drives the display and never shows a yellow border. Applies the next time capture starts.")
                         : root.win-method-current == "Windows Graphics Capture"
-                            ? @tr("WGC: works across GPUs on dual-GPU laptops; hides the yellow border on Windows 11 / Win 10 20348+ when permitted. Applies on restart.")
-                            : @tr("Auto: DXGI on single-GPU desktops (fastest, no border) and borderless WGC on dual-GPU laptops when needed. Applies on restart.");
-                help-body: @tr("Automatic (recommended): uses DXGI on single-GPU desktops for lowest overhead and zero border, and falls back to borderless WGC on dual-GPU/Optimus laptops when DXGI cannot capture across GPUs.\n\nDesktop Duplication (DXGI): fastest and never shows a yellow border, but requires the capture GPU to drive the display.\n\nWindows Graphics Capture (WGC): supports cross-GPU capture on dual-GPU laptops. Shadowless requests Windows Borderless access so the yellow border stays hidden on Windows 11 / Win 10 (build 20348+); older Windows 10 builds may show a yellow border.");
+                            ? @tr("WGC: asks Windows to capture without a border. If Windows refuses, it still records, with a yellow border. Applies the next time capture starts.")
+                            : @tr("Auto: DXGI first (no border); WGC only if DXGI cannot start. Applies the next time capture starts.");
+                help-body: @tr("Automatic (recommended): uses Desktop Duplication (DXGI), which never shows a border. If DXGI cannot start on this display, it uses Windows Graphics Capture instead and writes the reason to the log.\n\nDesktop Duplication (DXGI): always uses the GPU that drives the selected display, also on laptops with two GPUs. It never switches to another method: if it cannot start, you get a message.\n\nWindows Graphics Capture (WGC): asks Windows for permission to capture without a border. If permission is denied, or on Windows 10 before build 20348, Windows draws a yellow border around the display while capturing.");
                 enabled: root.enabled;
                 DarkCombo { menu-width: 320px; labels: root.win-method-labels; values: root.win-method-ids; current: root.win-method-current; picked(v) => { root.stage("capture_method", v); } }
             }

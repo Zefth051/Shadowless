@@ -1,22 +1,25 @@
 //! Zero-copy screen capture for Windows 10 & 11.
 //!
-//! - Windows 11 (and Win10 ≥ Build 20348): Windows Graphics Capture (WGC) with
-//!   `SetIsBorderRequired(false)` (no yellow border).
-//! - Windows 10 (< Build 20348) or fallback: DXGI Desktop Duplication with GPU HLSL cursor
-//!   compositing (zero yellow border, automatic recovery on `DXGI_ERROR_ACCESS_LOST`).
+//! - DXGI Desktop Duplication (first choice of `Auto`): runs on the GPU that drives the display, with GPU
+//!   HLSL cursor compositing. Never shows a yellow border.
+//! - Windows Graphics Capture (WGC, fallback of `Auto`): asks Windows for borderless access. Without it,
+//!   or before build 20348, capture works but Windows draws its yellow border.
 //!
 //! DXGI cursor shader & WGC borderless patterns adapted from `kleo6647/Crust` (MIT).
 
 use crate::{CaptureMethod, SECOND};
 use std::ffi::CStr;
+use std::time::{Duration, Instant};
 use windows::core::{factory, s, Error, Interface, Result, PCSTR};
 use windows::Foundation::TimeSpan;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind,
+    GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
+use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOTIMPL, E_POINTER, HMODULE, POINT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -122,6 +125,68 @@ pub enum CaptureSource {
     Dxgi(DxgiCapture),
 }
 
+/// How long a start may wait for Windows (or the user) to answer the borderless request.
+const BORDERLESS_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn describe(e: &Error) -> String {
+    format!("{:#010x} {}", e.code().0 as u32, e.message())
+}
+
+/// `Auto`: DXGI never shows a border, so WGC is only tried when DXGI cannot start.
+fn open_auto<S>(
+    dxgi: impl FnOnce() -> Result<S>,
+    wgc: impl FnOnce() -> Result<S>,
+    log: &dyn Fn(String),
+) -> Result<S> {
+    let dxgi_error = match dxgi() {
+        Ok(source) => return Ok(source),
+        Err(e) => describe(&e),
+    };
+    log(format!("auto: dxgi failed, falling back to wgc: {dxgi_error}"));
+    wgc().map_err(|e| {
+        Error::new(e.code(), format!("wgc failed: {}; dxgi failed: {dxgi_error}", describe(&e)))
+    })
+}
+
+/// Asks Windows for borderless capture. Fails on builds without the API, on denial and on timeout.
+fn request_borderless_access() -> std::result::Result<(), String> {
+    let request = || -> Result<Option<AppCapabilityAccessStatus>> {
+        let operation = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)?;
+        let deadline = Instant::now() + BORDERLESS_TIMEOUT;
+        // 0 = `AsyncStatus::Started`.
+        while operation.Status()?.0 == 0 {
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        operation.GetResults().map(Some)
+    };
+    match request() {
+        Ok(Some(AppCapabilityAccessStatus::Allowed)) => Ok(()),
+        Ok(Some(AppCapabilityAccessStatus::DeniedBySystem)) => Err("access denied by system".into()),
+        Ok(Some(AppCapabilityAccessStatus::DeniedByUser)) => Err("access denied by user".into()),
+        Ok(Some(status)) => Err(format!("access not granted (status {})", status.0)),
+        Ok(None) => Err("access request timed out".into()),
+        Err(e) => Err(format!("access request failed: {}", describe(&e))),
+    }
+}
+
+/// Without consent `SetIsBorderRequired(false)` succeeds and is ignored, so its result alone proves nothing.
+fn check_borderless(
+    access: std::result::Result<(), String>,
+    set: Result<()>,
+    required: Result<bool>,
+) -> std::result::Result<(), String> {
+    access?;
+    set.map_err(|e| format!("SetIsBorderRequired failed: {}", describe(&e)))?;
+    match required {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("IsBorderRequired is still true".into()),
+        Err(e) => Err(format!("IsBorderRequired failed: {}", describe(&e))),
+    }
+}
+
 impl CaptureSource {
     pub fn open(
         device: &ID3D11Device,
@@ -130,28 +195,18 @@ impl CaptureSource {
         fps: u32,
         cursor: bool,
         method: CaptureMethod,
+        log: &dyn Fn(String),
     ) -> Result<Self> {
+        let dxgi = || DxgiCapture::new(device, context, monitor, cursor).map(Self::Dxgi);
+        let wgc = || {
+            let wgc = WgcCapture::new(device, monitor, fps, cursor, log)?;
+            wgc.start()?;
+            Ok(Self::Wgc(wgc))
+        };
         match method {
-            CaptureMethod::Dxgi => Ok(Self::Dxgi(DxgiCapture::new(device, context, monitor, cursor)?)),
-            CaptureMethod::Wgc => {
-                let wgc = WgcCapture::new(device, monitor, fps, cursor)?;
-                wgc.start()?;
-                Ok(Self::Wgc(wgc))
-            }
-            CaptureMethod::Auto => {
-                let wgc = WgcCapture::new(device, monitor, fps, cursor);
-                if wgc.as_ref().is_ok_and(|w| w.borderless) {
-                    let wgc = wgc?;
-                    wgc.start()?;
-                    return Ok(Self::Wgc(wgc));
-                }
-                if let Ok(dxgi) = DxgiCapture::new(device, context, monitor, cursor) {
-                    return Ok(Self::Dxgi(dxgi));
-                }
-                let wgc = wgc?;
-                wgc.start()?;
-                Ok(Self::Wgc(wgc))
-            }
+            CaptureMethod::Dxgi => dxgi(),
+            CaptureMethod::Wgc => wgc(),
+            CaptureMethod::Auto => open_auto(dxgi, wgc, log),
         }
     }
 
@@ -159,7 +214,7 @@ impl CaptureSource {
         match self {
             Self::Wgc(w) if w.borderless => "wgc-borderless",
             Self::Wgc(_) => "wgc-bordered",
-            Self::Dxgi(_) => "dxgi-duplication",
+            Self::Dxgi(_) => "dxgi",
         }
     }
 
@@ -191,7 +246,13 @@ pub struct WgcCapture {
 }
 
 impl WgcCapture {
-    fn new(device: &ID3D11Device, monitor: HMONITOR, fps: u32, cursor: bool) -> Result<Self> {
+    fn new(
+        device: &ID3D11Device,
+        monitor: HMONITOR,
+        fps: u32,
+        cursor: bool,
+        log: &dyn Fn(String),
+    ) -> Result<Self> {
         unsafe {
             let item: GraphicsCaptureItem =
                 factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForMonitor(monitor)?;
@@ -205,7 +266,18 @@ impl WgcCapture {
                 size,
             )?;
             let session = pool.CreateCaptureSession(&item)?;
-            let borderless = session.SetIsBorderRequired(false).is_ok();
+            let access = request_borderless_access();
+            let set = session.SetIsBorderRequired(false);
+            let borderless = match check_borderless(access, set, session.IsBorderRequired()) {
+                Ok(()) => {
+                    log("wgc: borderless access allowed, IsBorderRequired=false".into());
+                    true
+                }
+                Err(reason) => {
+                    log(format!("wgc: capturing with the yellow border: {reason}"));
+                    false
+                }
+            };
             let _ = session.SetMinUpdateInterval(TimeSpan {
                 Duration: SECOND / fps.max(1) as i64 / 2,
             });
@@ -666,4 +738,50 @@ fn decode_cursor_layers(info: &DXGI_OUTDUPL_POINTER_SHAPE_INFO, data: &[u8]) -> 
         }
     }
     (h as u32, [cover, invert])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
+
+    #[test]
+    fn auto_uses_dxgi_and_never_opens_wgc_when_it_works() {
+        let log = RefCell::new(Vec::new());
+        let got = open_auto(|| Ok("dxgi"), || panic!("wgc must not be opened"), &|m| log.borrow_mut().push(m));
+        assert_eq!(got.unwrap(), "dxgi");
+        assert!(log.borrow().is_empty());
+    }
+
+    #[test]
+    fn auto_logs_the_dxgi_error_and_falls_back_to_wgc() {
+        let log = RefCell::new(Vec::new());
+        let got = open_auto(
+            || Err(DXGI_ERROR_UNSUPPORTED.into()),
+            || Ok("wgc"),
+            &|m| log.borrow_mut().push(m),
+        );
+        assert_eq!(got.unwrap(), "wgc");
+        assert_eq!(log.borrow().len(), 1);
+        assert!(log.borrow()[0].contains("0x887a0004"), "{:?}", log.borrow());
+    }
+
+    #[test]
+    fn auto_reports_both_errors_when_nothing_works() {
+        let got: Result<()> =
+            open_auto(|| Err(DXGI_ERROR_UNSUPPORTED.into()), || Err(E_ACCESSDENIED.into()), &|_| {});
+        let text = got.unwrap_err().message();
+        assert!(text.contains("0x887a0004") && text.contains("0x80070005"), "{text}");
+    }
+
+    #[test]
+    fn borderless_needs_consent_and_a_false_readback() {
+        assert_eq!(check_borderless(Ok(()), Ok(()), Ok(false)), Ok(()));
+        // Windows accepts the setter and ignores it.
+        assert!(check_borderless(Ok(()), Ok(()), Ok(true)).unwrap_err().contains("still true"));
+        assert_eq!(check_borderless(Err("denied".into()), Ok(()), Ok(false)), Err("denied".into()));
+        assert!(check_borderless(Ok(()), Err(E_NOTIMPL.into()), Ok(false)).unwrap_err().contains("0x80004001"));
+        assert!(check_borderless(Ok(()), Ok(()), Err(E_NOTIMPL.into())).is_err());
+    }
 }
