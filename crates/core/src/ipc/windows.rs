@@ -94,6 +94,11 @@ fn serve_inner(
     clips: Option<PathBuf>,
 ) -> io::Result<u64> {
     let settings_override = std::env::var_os("SHADOWLESS_SETTINGS").map(PathBuf::from);
+    // Never the real profile: a running Shadowless holds its lock.
+    #[cfg(test)]
+    let test_profile = tempfile::tempdir()?;
+    #[cfg(test)]
+    let settings_override = settings_override.or_else(|| Some(test_profile.path().join("core-settings")));
     let layout = if settings_override.is_none() { crate::paths::current() } else { None };
     let profile = match &settings_override {
         Some(path) => {

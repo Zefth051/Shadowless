@@ -11,6 +11,7 @@ use crate::capture::{create_d3d11_device_for_monitor, describe, CaptureSource, N
 use crate::display::{self, MonitorInfo};
 use crate::encode::{extract_parameter_sets, is_idr, EncoderSettings, GpuConverter, VideoEncoder};
 use crate::mux;
+use crate::recorder::{Recorded, Recorder};
 use crate::recovery::{Failure, Level, Recovery, Step};
 use crate::ring::{ReplayRing, VideoFormat};
 use crate::{qpc_now, CaptureMethod, ReplayStorage, VideoCodec, SECOND};
@@ -42,6 +43,8 @@ pub struct SessionConfig {
     pub system_audio: bool,
     pub mic_audio: bool,
     pub temp_dir: PathBuf,
+    /// Write everything to this MP4 as it happens, instead of keeping a replay to save.
+    pub record_to: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +79,8 @@ enum SessionCommand {
 }
 
 type Callback = Arc<dyn Fn(String) + Send + Sync>;
+/// Empty for a replay, and once the recording is finished.
+type RecorderSlot = Arc<Mutex<Option<Recorder>>>;
 type Ready = mpsc::Sender<Result<(SessionInfo, Arc<Mutex<ReplayRing>>), String>>;
 
 pub struct CaptureSession {
@@ -84,12 +89,22 @@ pub struct CaptureSession {
     commands: mpsc::Sender<SessionCommand>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    recorder: RecorderSlot,
+    /// Why the recording failed, for a `stop` that arrives before `on_error` is handled.
+    failure: Arc<Mutex<Option<String>>>,
+}
+
+fn finish_recording(slot: &RecorderSlot) -> Option<Recorded> {
+    let recorder = slot.lock().unwrap().take();
+    recorder.map(Recorder::finish)
 }
 
 impl CaptureSession {
+    /// If a recording fails, `on_saved` gets the files it left before `on_error` is called.
     pub fn start(
         config: SessionConfig,
         on_diag: impl Fn(String) + Send + Sync + 'static,
+        on_saved: impl Fn(PathBuf) + Send + Sync + 'static,
         on_error: impl Fn(String) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         crate::enable_per_monitor_dpi_awareness();
@@ -97,14 +112,29 @@ impl CaptureSession {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
-        let (on_diag, on_error): (Callback, Callback) = (Arc::new(on_diag), Arc::new(on_error));
+        let recorder = RecorderSlot::default();
+        let slot = recorder.clone();
+        let failure = Arc::new(Mutex::new(None));
+        let failed = failure.clone();
+        let on_diag: Callback = Arc::new(on_diag);
+        let on_error: Callback = Arc::new(move |mut reason| {
+            if let Some(Recorded { files, error }) = finish_recording(&slot) {
+                files.into_iter().for_each(&on_saved);
+                if let Some(error) = error {
+                    reason = format!("{reason}: {error}");
+                }
+                *failed.lock().unwrap() = Some(reason.clone());
+            }
+            on_error(reason);
+        });
+        let slot = recorder.clone();
 
         let worker = thread::Builder::new()
             .name("engine-win-capture".into())
             .spawn(move || {
                 let started = AtomicBool::new(false);
                 report_panic(&started, &stop_flag, &on_error, || {
-                    run_session(config, ready_tx, cmd_rx, &started, &stop_flag, &on_diag, &on_error)
+                    run_session(config, ready_tx, cmd_rx, &started, &stop_flag, &slot, &on_diag, &on_error)
                 });
             })
             .map_err(|e| format!("failed to spawn capture thread: {e}"))?;
@@ -119,6 +149,8 @@ impl CaptureSession {
             commands: cmd_tx,
             stop,
             worker: Some(worker),
+            recorder,
+            failure,
         })
     }
 
@@ -141,16 +173,22 @@ impl CaptureSession {
             .map_err(SaveError::Failed)
     }
 
-    pub fn stop(mut self) {
-        self.stop_inner();
+    /// Returns what a recording wrote; `None` for a replay. After a failure, only the error: `on_saved` got the files.
+    pub fn stop(mut self) -> Option<Recorded> {
+        self.stop_inner()
     }
 
-    fn stop_inner(&mut self) {
+    fn stop_inner(&mut self) -> Option<Recorded> {
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.commands.send(SessionCommand::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        // After the capture and audio threads, so their last packets are in the file.
+        finish_recording(&self.recorder).or_else(|| {
+            let error = self.failure.lock().unwrap().take()?;
+            Some(Recorded { files: Vec::new(), error: Some(error) })
+        })
     }
 }
 
@@ -190,10 +228,10 @@ fn report_panic(started: &AtomicBool, stop: &AtomicBool, on_error: &Callback, bo
 }
 
 /// COM and Media Foundation for the current thread. Declared first so it is released last.
-struct MediaRuntime;
+pub(crate) struct MediaRuntime;
 
 impl MediaRuntime {
-    fn start() -> Result<Self, String> {
+    pub(crate) fn start() -> Result<Self, String> {
         // Without this, the last `CoUninitialize` unloads GraphicsCapture.dll while WGC's own threads are
         // still leaving it, and the process crashes. Kept for the life of the process on purpose.
         static KEEP_MTA: Once = Once::new();
@@ -327,12 +365,14 @@ impl Video {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_session(
     config: SessionConfig,
     ready_tx: Ready,
     cmd_rx: mpsc::Receiver<SessionCommand>,
     started: &AtomicBool,
     stop: &Arc<AtomicBool>,
+    recorder: &RecorderSlot,
     on_diag: &Callback,
     on_error: &Callback,
 ) {
@@ -381,10 +421,16 @@ fn run_session(
     let encoder = init!(open_encoder(&device, &config, &out), "VideoEncoder::new");
     let encoder_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
 
-    let ring = Arc::new(Mutex::new(init!(
-        ReplayRing::new(config.storage, config.replay_secs.max(5), 2, &config.temp_dir),
-        "ReplayRing::new"
-    )));
+    let ring = Arc::new(Mutex::new(match &config.record_to {
+        Some(_) => ReplayRing::for_recording(2),
+        None => init!(
+            ReplayRing::new(config.storage, config.replay_secs.max(5), 2, &config.temp_dir),
+            "ReplayRing::new"
+        ),
+    }));
+    if let Some(path) = &config.record_to {
+        *recorder.lock().unwrap() = Some(init!(Recorder::start(ring.clone(), path.clone()), "Recorder::start"));
+    }
 
     let info = SessionInfo {
         capture_backend: capture_backend.clone(),
@@ -467,6 +513,10 @@ fn run_session(
             }
         }
         if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if recorder.lock().unwrap().as_ref().is_some_and(Recorder::failed) {
+            on_error("the recording could not be written".into());
             break;
         }
 
@@ -573,7 +623,11 @@ fn run_session(
                         on_diag(format!(
                             "encoder recreated: IDR {:.1}ms after the last buffered frame, replay buffer {}",
                             gap.unwrap_or(0) as f64 / 10_000.0,
-                            if kept { "kept" } else { "emptied (different stream headers)" }
+                            match (kept, config.record_to.is_some()) {
+                                (true, _) => "kept",
+                                (false, true) => "continues in a new file (different stream headers)",
+                                (false, false) => "emptied (different stream headers)",
+                            }
                         ));
                     }
                 }
@@ -651,7 +705,7 @@ mod tests {
         }
     }
 
-    fn real_session(dir: &Path, method: CaptureMethod) -> (CaptureSession, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+    fn real_session(dir: &Path, method: CaptureMethod, record_to: Option<PathBuf>) -> (CaptureSession, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
         let config = SessionConfig {
             monitor_id: String::new(),
             method,
@@ -664,9 +718,17 @@ mod tests {
             system_audio: true,
             mic_audio: false,
             temp_dir: dir.join("ring"),
+            record_to,
         };
         let ((diag, diags), (error, errors)) = (collector(), collector());
-        let session = CaptureSession::start(config, move |m| diag(m), move |m| error(m)).unwrap();
+        let saved = error.clone();
+        let session = CaptureSession::start(
+            config,
+            move |m| diag(m),
+            move |p| saved(format!("saved {}", p.display())),
+            move |m| error(m),
+        )
+        .unwrap();
         (session, diags, errors)
     }
 
@@ -675,7 +737,7 @@ mod tests {
     #[ignore]
     fn real_device_rebuild_keeps_the_buffer_and_continues_with_an_idr() {
         let tmp = tempfile::tempdir().unwrap();
-        let (session, diags, errors) = real_session(tmp.path(), CaptureMethod::Auto);
+        let (session, diags, errors) = real_session(tmp.path(), CaptureMethod::Auto, None);
         thread::sleep(Duration::from_secs(3));
         session.commands.send(SessionCommand::Inject(Level::Device)).unwrap();
         thread::sleep(Duration::from_secs(3));
@@ -711,7 +773,7 @@ mod tests {
     fn real_wgc_stop_after_a_reopen_does_not_crash() {
         let tmp = tempfile::tempdir().unwrap();
         for _ in 0..5 {
-            let (session, diags, errors) = real_session(tmp.path(), CaptureMethod::Wgc);
+            let (session, diags, errors) = real_session(tmp.path(), CaptureMethod::Wgc, None);
             thread::sleep(Duration::from_millis(600));
             session.commands.send(SessionCommand::Inject(Level::Capture)).unwrap();
             thread::sleep(Duration::from_millis(600));
@@ -727,7 +789,7 @@ mod tests {
     #[ignore]
     fn real_panic_is_reported_at_once_and_save_says_not_running() {
         let tmp = tempfile::tempdir().unwrap();
-        let (session, _, errors) = real_session(tmp.path(), CaptureMethod::Auto);
+        let (session, _, errors) = real_session(tmp.path(), CaptureMethod::Auto, None);
         session.commands.send(SessionCommand::Panic).unwrap();
         thread::sleep(Duration::from_secs(1));
         assert_eq!(*errors.lock().unwrap(), vec!["capture thread panicked: injected".to_owned()]);

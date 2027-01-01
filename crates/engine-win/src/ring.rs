@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
 
 /// Target duration of each temporary disk segment file.
 pub const SEGMENT_SECONDS: i64 = 5;
+/// How long a recording's audio waits for video: longer than recovery tries before it gives up. In a longer
+/// stall (a locked screen has no limit) it goes to the file, so it never piles up in RAM.
+const HELD_AUDIO: i64 = 30 * SECOND;
 const TEMP_PREFIX: &str = "shadowless-replay-";
 
 #[derive(Clone)]
@@ -206,6 +209,9 @@ pub struct ReplayRing {
     video: VecDeque<BufferedFrame>,
     audio_tracks: Vec<VecDeque<AudioPacket>>,
     disk: Option<DiskWriter>,
+    last_video_pts: Option<i64>,
+    /// A recording: nothing is dropped, `drain` takes it. Holds the parts an encoder change closed.
+    parts: Option<Vec<Snapshot>>,
 }
 
 impl ReplayRing {
@@ -226,6 +232,48 @@ impl ReplayRing {
             video: VecDeque::new(),
             audio_tracks: (0..num_audio_tracks).map(|_| VecDeque::new()).collect(),
             disk,
+            last_video_pts: None,
+            parts: None,
+        })
+    }
+
+    /// A queue in RAM that `drain` has to empty regularly.
+    pub fn for_recording(num_audio_tracks: usize) -> Self {
+        Self {
+            storage: ReplayStorage::Ram,
+            keep_ticks: i64::MAX / 2,
+            format: None,
+            video: VecDeque::new(),
+            audio_tracks: (0..num_audio_tracks).map(|_| VecDeque::new()).collect(),
+            disk: None,
+            last_video_pts: None,
+            parts: Some(Vec::new()),
+        }
+    }
+
+    /// Takes what was buffered since the last call, one entry per video format. Audio later than the video
+    /// waits: it may belong to the next part, or to nothing if this is the `last` call.
+    pub fn drain(&mut self, last: bool) -> Vec<Snapshot> {
+        let mut parts = self.parts.as_mut().map(std::mem::take).unwrap_or_default();
+        parts.extend(self.take_part(if last { i64::MAX } else { HELD_AUDIO }));
+        parts
+    }
+
+    /// Takes the audio up to the last frame, and any that has waited longer than `held`.
+    /// Before the first keyframe there is no format, and everything waits.
+    fn take_part(&mut self, held: i64) -> Option<Snapshot> {
+        let video_end = self.last_video_pts?;
+        Some(Snapshot {
+            format: self.format.clone()?,
+            video: self.video.drain(..).collect(),
+            audio_tracks: self
+                .audio_tracks
+                .iter_mut()
+                .map(|track| {
+                    let until = video_end.max(track.back().map_or(0, |a| a.pts.saturating_sub(held)));
+                    track.drain(..track.partition_point(|a| a.pts <= until)).collect()
+                })
+                .collect(),
         })
     }
 
@@ -255,12 +303,13 @@ impl ReplayRing {
     }
 
     pub fn last_video_pts(&self) -> Option<i64> {
-        self.video.back().map(|f| f.pts)
+        self.last_video_pts
     }
 
     /// Accepts the first packet of a new or recreated encoder. It must be a keyframe later than everything
     /// buffered, otherwise nothing changes and `None` is returned. Returns whether the buffer was kept:
     /// one MP4 track has one set of parameter sets, so a different format has to start over.
+    /// A recording keeps the old part for `drain` instead.
     pub fn begin_stream(&mut self, format: VideoFormat, first: &VideoPacket) -> Option<bool> {
         let after_buffer = self.last_video_pts().is_none_or(|last| first.pts > last);
         if !first.key || format.header.is_empty() || !after_buffer {
@@ -268,7 +317,18 @@ impl ReplayRing {
         }
         let kept = self.format.as_deref() == Some(&format);
         if !kept {
-            self.set_format(format);
+            if self.parts.is_some() {
+                if let Some(old) = self.take_part(i64::MAX) {
+                    self.parts.as_mut().expect("checked above").push(old);
+                }
+                // The sound of the gap has no picture in either part.
+                for track in &mut self.audio_tracks {
+                    track.retain(|a| a.pts >= first.pts - SECOND / 5);
+                }
+                self.format = Some(Arc::new(format));
+            } else {
+                self.set_format(format);
+            }
         }
         Some(kept)
     }
@@ -291,6 +351,7 @@ impl ReplayRing {
             FramePayload::Memory(packet.data)
         };
 
+        self.last_video_pts = Some(packet.pts);
         let is_key = packet.key;
         self.video.push_back(BufferedFrame {
             pts: packet.pts,
@@ -548,6 +609,45 @@ mod tests {
         ring.push_video(first);
         let snap = ring.snapshot().unwrap();
         assert_eq!((snap.video.len(), snap.video[0].pts), (1, 22 * SECOND));
+    }
+
+    #[test]
+    fn a_recording_loses_nothing_when_the_header_changes() {
+        let mut ring = ReplayRing::for_recording(2);
+        let audio = |ring: &mut ReplayRing, pts| (0..2).for_each(|t| ring.push_audio(t, AudioPacket { pts, data: Arc::from([1u8; 480].as_slice()) }));
+        // Audio from before the first keyframe waits for a part to belong to.
+        audio(&mut ring, SECOND);
+        assert!(ring.drain(false).is_empty());
+        assert_eq!(ring.begin_stream(test_format(), &packet(SECOND, true)), Some(false));
+        ring.push_video(packet(SECOND, true));
+        let parts = ring.drain(false);
+        assert_eq!((parts.len(), parts[0].video.len(), parts[0].audio_tracks[1].len()), (1, 1, 1));
+
+        // Emptied, but a frame that is not later than the last one is still refused.
+        assert_eq!(ring.begin_stream(test_format(), &packet(SECOND, true)), None);
+        ring.push_video(packet(2 * SECOND, false));
+        audio(&mut ring, 2 * SECOND);
+        audio(&mut ring, 3 * SECOND);
+        audio(&mut ring, 5 * SECOND);
+        // Drained before the new encoder's first keyframe arrives: its audio must still be there for it.
+        let parts = ring.drain(false);
+        assert_eq!((parts.len(), parts[0].video[0].pts, parts[0].audio_tracks[0].len()), (1, 2 * SECOND, 1));
+        let mut other = test_format();
+        other.header.push(9);
+        let first = packet(5 * SECOND, true);
+        assert_eq!(ring.begin_stream(other.clone(), &first), Some(false));
+        ring.push_video(first);
+        let parts = ring.drain(false);
+        assert_eq!(parts.len(), 2);
+        assert_eq!((&*parts[0].format, parts[0].video.len(), parts[0].audio_tracks[0].len()), (&test_format(), 0, 0));
+        assert_eq!((&*parts[1].format, parts[1].video[0].pts, parts[1].audio_tracks[0].len()), (&other, 5 * SECOND, 1));
+        assert_eq!(ring.memory_bytes(), 0);
+
+        // No more video: the sound waits, but not for ever, and the end has none without a picture.
+        (6..60).for_each(|s| audio(&mut ring, s * SECOND));
+        let parts = ring.drain(false);
+        assert_eq!(parts[0].audio_tracks[0].last().unwrap().pts, 29 * SECOND);
+        assert!(ring.drain(true)[0].audio_tracks[0].is_empty());
     }
 
     #[test]

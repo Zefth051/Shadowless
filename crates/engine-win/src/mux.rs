@@ -5,7 +5,7 @@
 //! Stream 2: Microphone audio (AAC-LC 48 kHz stereo 192 kbps, when present).
 
 use crate::audio::{BLOCK_ALIGN, CHANNELS, SAMPLE_RATE};
-use crate::ring::{AudioPacket, Snapshot, VideoFormat, VideoPacket};
+use crate::ring::{AudioPacket, BufferedFrame, Snapshot, VideoFormat, VideoPacket};
 use crate::SECOND;
 use std::path::Path;
 use windows::core::{Result, HSTRING};
@@ -78,15 +78,16 @@ fn write_audio_packet(
     stream: u32,
     base_pts: i64,
     pkt: &AudioPacket,
-) -> Result<()> {
+) -> Result<bool> {
     let early_bytes = ((base_pts - pkt.pts).max(0) * SAMPLE_RATE / SECOND * BLOCK_ALIGN) as usize;
     if early_bytes >= pkt.data.len() {
-        return Ok(());
+        return Ok(false);
     }
     let slice = &pkt.data[early_bytes..];
     let duration = (slice.len() as i64 / BLOCK_ALIGN) * SECOND / SAMPLE_RATE;
     let pts = (pkt.pts - base_pts).max(0);
-    unsafe { writer.WriteSample(stream, &create_sample(pts, duration, false, slice)?) }
+    unsafe { writer.WriteSample(stream, &create_sample(pts, duration, false, slice)?)? };
+    Ok(true)
 }
 
 fn configure_video_stream(writer: &IMFSinkWriter, fmt: &VideoFormat) -> Result<u32> {
@@ -109,71 +110,95 @@ fn configure_video_stream(writer: &IMFSinkWriter, fmt: &VideoFormat) -> Result<u
     }
 }
 
-/// Saves a replay `Snapshot` into an MP4 with direct video stream-copy and independent AAC tracks.
-pub fn save_snapshot_mp4(path: &Path, snapshot: &Snapshot) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    unsafe {
-        let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 1)?;
-        let attrs = attrs.unwrap();
-        attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
-        let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, &attrs)?;
+pub(crate) struct Mp4Writer {
+    writer: IMFSinkWriter,
+    video_stream: u32,
+    audio_streams: Vec<u32>,
+    /// Streams that have a sample.
+    sounded: Vec<bool>,
+    frame_dur: i64,
+    /// Time zero of the file: the first keyframe written.
+    base: Option<i64>,
+}
 
-        let video_stream = configure_video_stream(&writer, &snapshot.format)?;
-        let mut audio_streams = Vec::with_capacity(snapshot.audio_tracks.len());
-        for track in &snapshot.audio_tracks {
-            if !track.is_empty() {
-                audio_streams.push((add_aac_track(&writer)?, track));
+impl Mp4Writer {
+    /// `fragmented`: playable up to the last fragment even if `finish` never runs.
+    pub(crate) fn create(path: &Path, format: &VideoFormat, audio_tracks: usize, fragmented: bool) -> Result<Self> {
+        unsafe {
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 2)?;
+            let attrs = attrs.unwrap();
+            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+            if fragmented {
+                attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4)?;
             }
+            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, &attrs)?;
+            let video_stream = configure_video_stream(&writer, format)?;
+            let audio_streams = (0..audio_tracks).map(|_| add_aac_track(&writer)).collect::<Result<_>>()?;
+            writer.BeginWriting()?;
+            Ok(Self {
+                writer,
+                video_stream,
+                sounded: vec![false; audio_tracks],
+                audio_streams,
+                frame_dur: SECOND / format.fps.max(1) as i64,
+                base: None,
+            })
         }
-        writer.BeginWriting()?;
+    }
 
-        let frame_dur = SECOND / snapshot.format.fps.max(1) as i64;
-        let mut base_pts: Option<i64> = None;
-        let mut audio_cursors = vec![0usize; audio_streams.len()];
-
-        for frame in &snapshot.video {
+    /// Appends `video` and `audio` (one list per track), leaving out audio later than `audio_end`.
+    pub(crate) fn write(&mut self, video: &[BufferedFrame], audio: &[&Vec<AudioPacket>], audio_end: i64) -> Result<()> {
+        let mut cursors = vec![0usize; self.audio_streams.len()];
+        for frame in video {
             let pkt: VideoPacket = frame.load().map_err(|e| {
                 windows::core::Error::new(
                     windows::Win32::Foundation::E_FAIL,
                     format!("disk segment read failed: {e}"),
                 )
             })?;
-            if base_pts.is_none() && !pkt.key {
+            if self.base.is_none() && !pkt.key {
                 continue;
             }
-            let base = *base_pts.get_or_insert(pkt.pts);
-            let rel_pts = (pkt.pts - base).max(0);
-            writer.WriteSample(video_stream, &create_sample(rel_pts, frame_dur, pkt.key, &pkt.data)?)?;
-
-            for (idx, (stream_id, track)) in audio_streams.iter().enumerate() {
-                while let Some(apkt) = track.get(audio_cursors[idx]) {
-                    if apkt.pts <= pkt.pts {
-                        write_audio_packet(&writer, *stream_id, base, apkt)?;
-                        audio_cursors[idx] += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
+            let base = *self.base.get_or_insert(pkt.pts);
+            let sample = create_sample((pkt.pts - base).max(0), self.frame_dur, pkt.key, &pkt.data)?;
+            unsafe { self.writer.WriteSample(self.video_stream, &sample)? };
+            self.write_audio(audio, &mut cursors, base, pkt.pts)?;
         }
-
-        if let Some(base) = base_pts {
-            let last_video_pts = snapshot.video.last().map_or(base, |v| v.pts);
-            for (idx, (stream_id, track)) in audio_streams.iter().enumerate() {
-                while let Some(apkt) = track.get(audio_cursors[idx]) {
-                    if apkt.pts <= last_video_pts + frame_dur {
-                        write_audio_packet(&writer, *stream_id, base, apkt)?;
-                        audio_cursors[idx] += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
+        match self.base {
+            Some(base) => self.write_audio(audio, &mut cursors, base, audio_end),
+            None => Ok(()),
         }
-
-        writer.Finalize()
     }
+
+    fn write_audio(&mut self, audio: &[&Vec<AudioPacket>], cursors: &mut [usize], base: i64, until: i64) -> Result<()> {
+        for (i, ((stream, track), cursor)) in self.audio_streams.iter().zip(audio).zip(cursors).enumerate() {
+            while let Some(pkt) = track.get(*cursor).filter(|pkt| pkt.pts <= until) {
+                self.sounded[i] |= write_audio_packet(&self.writer, *stream, base, pkt)?;
+                *cursor += 1;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        // A track without samples cannot be finalized: a file shorter than the first audio packet has one.
+        let silence = AudioPacket { pts: 0, data: vec![0u8; (SAMPLE_RATE / 50 * BLOCK_ALIGN) as usize].into() };
+        for (stream, _) in self.audio_streams.iter().zip(&self.sounded).filter(|(_, sounded)| !**sounded) {
+            write_audio_packet(&self.writer, *stream, 0, &silence)?;
+        }
+        unsafe { self.writer.Finalize() }
+    }
+}
+
+/// Saves a replay `Snapshot` into an MP4 with direct video stream-copy and independent AAC tracks.
+pub fn save_snapshot_mp4(path: &Path, snapshot: &Snapshot) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tracks: Vec<_> = snapshot.audio_tracks.iter().filter(|track| !track.is_empty()).collect();
+    let mut writer = Mp4Writer::create(path, &snapshot.format, tracks.len(), false)?;
+    let audio_end = snapshot.video.last().map_or(0, |last| last.pts) + writer.frame_dur;
+    writer.write(&snapshot.video, &tracks, audio_end)?;
+    writer.finish()
 }

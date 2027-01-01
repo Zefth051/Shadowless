@@ -11,6 +11,7 @@
 //! - `audio`: WASAPI loopback (system) + microphone capture on the shared QPC clock, structured for
 //!   future `PROCESS_LOOPBACK` stems and `crates/dfn-capi` (`DeepFilterNet3`).
 //! - `mux`: `IMFSinkWriter` MP4 writer with direct video stream-copy and independent AAC tracks.
+//! - `recorder`: recordings, written to fragmented MP4 while they happen.
 //!
 //! Certain WinRT/Media Foundation/DXGI HLSL cursor patterns are adapted from `kleo6647/Crust` (MIT).
 
@@ -29,6 +30,8 @@ pub mod capture;
 pub mod encode;
 #[cfg(windows)]
 pub mod mux;
+#[cfg(windows)]
+pub mod recorder;
 #[cfg(windows)]
 pub mod session;
 

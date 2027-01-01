@@ -61,16 +61,16 @@ impl WindowsNativeBackend {
             _ => CaptureMethod::Auto,
         };
         let codec = match config.and_then(|c| c.codec.as_deref()) {
-            Some("hevc") => VideoCodec::Hevc,
+            // A recording is fragmented MP4, which Windows only writes with H.264. Reported as adjusted.
+            Some("hevc") if mode == CaptureMode::Replay => VideoCodec::Hevc,
             _ => VideoCodec::H264,
         };
         let storage = match (mode, config.and_then(|c| c.replay_storage.as_deref())) {
-            (CaptureMode::Recording, _) => ReplayStorage::Disk,
-            (_, Some("ram")) => ReplayStorage::Ram,
+            (CaptureMode::Replay, Some("ram")) => ReplayStorage::Ram,
             _ => ReplayStorage::Disk,
         };
         let replay_secs = match mode {
-            CaptureMode::Recording => 86_400,
+            CaptureMode::Recording => 0,
             _ => config.and_then(|c| c.replay_secs).unwrap_or(120).clamp(5, 900),
         };
         let fps = config.and_then(|c| c.fps).unwrap_or(60).clamp(30, 120);
@@ -95,6 +95,7 @@ impl WindowsNativeBackend {
             system_audio,
             mic_audio,
             temp_dir,
+            record_to: (mode == CaptureMode::Recording).then(|| self.next_clip_path("Shadowless_Rec")),
         }
     }
 
@@ -113,6 +114,7 @@ impl WindowsNativeBackend {
         self.mode = mode;
 
         let sc = self.build_session_config(mode, config);
+        let sink_saved = self.events.clone();
         let sink_diag = self.events.clone();
         let sink_err = self.events.clone();
         let session = CaptureSession::start(
@@ -120,6 +122,11 @@ impl WindowsNativeBackend {
             move |msg| {
                 if let Some(sink) = &sink_diag {
                     sink(Event::Diagnostic(msg));
+                }
+            },
+            move |path| {
+                if let Some(sink) = &sink_saved {
+                    sink(Event::ClipSaved { path, ts: SystemTime::now() });
                 }
             },
             move |msg| {
@@ -141,7 +148,7 @@ impl WindowsNativeBackend {
                 height: session.info.monitor.height,
             }),
             native_resolution: true,
-            replay_secs: Some(sc.replay_secs),
+            replay_secs: (mode == CaptureMode::Replay).then_some(sc.replay_secs),
             replay_storage: Some(match sc.storage {
                 ReplayStorage::Disk => "disk".into(),
                 ReplayStorage::Ram => "ram".into(),
@@ -153,7 +160,11 @@ impl WindowsNativeBackend {
         self.session = Some(session);
         Ok(Some(EffectiveCapture {
             config: actual,
-            adjusted: Vec::new(),
+            adjusted: if mode == CaptureMode::Recording && config.and_then(|c| c.codec.as_deref()) == Some("hevc") {
+                vec!["codec"]
+            } else {
+                Vec::new()
+            },
         }))
     }
 }
@@ -280,25 +291,42 @@ impl CaptureBackend for WindowsNativeBackend {
         let Some(session) = self.session.take() else {
             return Ok(Vec::new());
         };
-        let mut events = Vec::new();
-        if self.mode == CaptureMode::Recording {
-            let path = self.next_clip_path("Shadowless_Rec");
-            match session.save_clip(path) {
-                Ok(saved) => events.push(Event::ClipSaved {
-                    path: saved,
-                    ts: SystemTime::now(),
-                }),
-                Err(e) => {
-                    session.stop();
-                    return Err(save_error(e));
-                }
-            }
+        let Some(recorded) = session.stop() else {
+            return Ok(Vec::new());
+        };
+        if recorded.files.is_empty() {
+            return Err(BackendError::Transient(
+                recorded.error.unwrap_or_else(|| "no video was captured".into()),
+            ));
         }
-        session.stop();
+        let mut events: Vec<_> = recorded
+            .files
+            .into_iter()
+            .map(|path| Event::ClipSaved { path, ts: SystemTime::now() })
+            .collect();
+        if let Some(error) = recorded.error {
+            events.push(Event::Failed(BackendError::Transient(format!("the recording may be incomplete: {error}"))));
+        }
         Ok(events)
     }
 
     fn events(&mut self, sink: EventSink) {
         self.events = Some(sink);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_goes_straight_to_an_h264_file_and_a_replay_does_not() {
+        let backend = WindowsNativeBackend::new(PathBuf::from("clips"));
+        let config = CaptureConfig { codec: Some("hevc".into()), ..Default::default() };
+        let recording = backend.build_session_config(CaptureMode::Recording, Some(&config));
+        assert_eq!(recording.codec, VideoCodec::H264);
+        assert!(recording.record_to.unwrap().starts_with("clips"));
+        let replay = backend.build_session_config(CaptureMode::Replay, Some(&config));
+        assert_eq!((replay.codec, replay.record_to), (VideoCodec::Hevc, None));
     }
 }
