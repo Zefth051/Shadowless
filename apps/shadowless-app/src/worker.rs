@@ -1104,10 +1104,11 @@ impl Session {
                         #[cfg(windows)]
                         Command::RefreshAudioDevices => {
                             let devices = self.load_audio_devices();
-                            if !publish(Update::Audio(devices)) {
+                            if !devices.devices.is_empty() && !publish(Update::Audio(devices)) {
                                 return Ok(());
                             }
-                            ("refresh audio devices", Ok(()))
+                            // Nobody waits for it, and an error on screen is not about this.
+                            continue;
                         }
                         Command::RefreshShortcuts => {
                             self.publish_shortcuts(publish);

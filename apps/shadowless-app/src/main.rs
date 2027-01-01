@@ -1040,7 +1040,12 @@ fn refresh_audio(window: &MainWindow) {
             ModelRc::new(VecModel::from(rows))
         };
         let current = |id: &str, fallback: &slint::SharedString| -> slint::SharedString {
-            a.devices.devices.iter().find(|(d, _)| d == id).map_or_else(|| fallback.clone(), |(_, l)| l.as_str().into())
+            match a.devices.devices.iter().find(|(d, _)| d == id) {
+                Some((_, label)) => label.as_str().into(),
+                // Still chosen, and used again once it is back: the default must stay selectable.
+                None if !id.is_empty() && !a.devices.devices.is_empty() => localize(window, "Not connected"),
+                None => fallback.clone(),
+            }
         };
         window.set_audio_output_labels(labels(true, &default));
         window.set_audio_input_labels(labels(false, &default));
@@ -1068,8 +1073,17 @@ pub(crate) fn apply_audio_choice(window: &MainWindow, actions: &SyncSender<Comma
         })
     };
     let (key, value) = match kind {
-        "output" => ("output_device", if label == default.as_str() { String::new() } else { id_of(label).unwrap_or_default() }),
-        "input" => ("input_device", if label == default.as_str() { String::new() } else { id_of(label).unwrap_or_default() }),
+        "output" | "input" => {
+            let id = if label == default.as_str() { String::new() } else {
+                // Unplugged since it was listed: never record the default as if it had been chosen.
+                let Some(id) = id_of(label) else {
+                    window.set_error_text(localize(window, "That audio device is no longer connected."));
+                    return;
+                };
+                id
+            };
+            (if want_output { "output_device" } else { "input_device" }, id)
+        }
         _ => {
             // "Game+Chat, Music" -> %XX-escaped names, `+` inside a track and `,` between tracks.
             let groups: Vec<String> = label

@@ -85,6 +85,11 @@ fn endpoint_id(device: &IMMDevice) -> Result<String> {
     }
 }
 
+fn is_active(enumerator: &IMMDeviceEnumerator, id: &str) -> bool {
+    unsafe { enumerator.GetDevice(&HSTRING::from(id)).and_then(|device| device.GetState()) }
+        .is_ok_and(|state| state == DEVICE_STATE_ACTIVE)
+}
+
 /// The connected audio devices, outputs first.
 pub fn list_devices() -> Result<Vec<AudioDevice>> {
     let _com = Com::start();
@@ -208,7 +213,7 @@ struct WasapiTrack {
     gain: f32,
     timeline: Timeline,
     device: Option<WasapiDevice>,
-    /// The chosen device is not connected, so the Windows default is recorded.
+    /// The chosen device is not connected or cannot be opened, so the Windows default is recorded.
     fell_back: bool,
     offset: TimestampOffset,
     last_error: String,
@@ -305,15 +310,28 @@ impl WasapiTrack {
     /// Opens the device that should be recorded now, if it is not the open one: another was chosen, the chosen one
     /// was connected or disconnected, or Windows has a new default.
     fn sync_device(&mut self, enumerator: &IMMDeviceEnumerator) -> Result<()> {
-        let chosen = self.settings.device.as_deref().and_then(|id| unsafe {
-            let device = enumerator.GetDevice(&HSTRING::from(id)).ok()?;
-            (device.GetState().ok()? == DEVICE_STATE_ACTIVE).then_some(device)
-        });
-        self.fell_back = self.settings.device.is_some() && chosen.is_none();
-        let device = match chosen {
-            Some(device) => device,
-            None => unsafe { enumerator.GetDefaultAudioEndpoint(self.flow, eConsole)? },
-        };
+        if let Some(id) = self.settings.device.clone() {
+            if self.device.as_ref().is_some_and(|open| open.id == id) && is_active(enumerator, &id) {
+                return Ok(());
+            }
+            // Some drivers refuse a second device while the previous one is open. The default that stands in is kept: this
+            // runs every second until the chosen device can be opened.
+            if !self.fell_back {
+                self.device = None;
+            }
+            // Also when it is connected but cannot be opened (another program holds it in exclusive mode).
+            let opened = unsafe { enumerator.GetDevice(&HSTRING::from(id.as_str())) }
+                .and_then(|device| WasapiDevice::open(&device, id, self.flow));
+            self.fell_back = opened.is_err();
+            if let Ok(device) = opened {
+                self.offset = TimestampOffset::default();
+                self.device = Some(device);
+                return Ok(());
+            }
+        } else {
+            self.fell_back = false;
+        }
+        let device = unsafe { enumerator.GetDefaultAudioEndpoint(self.flow, eConsole)? };
         let id = endpoint_id(&device)?;
         if self.device.as_ref().is_some_and(|open| open.id == id) {
             return Ok(());
@@ -383,8 +401,8 @@ pub fn run_audio_capture(
     let start = qpc_now();
     let initial = settings.lock().unwrap().clone();
     let mut tracks = [
-        (WasapiTrack::new(eRender, initial.system, start), "system", "The chosen audio output is not connected. Recording the Windows default output."),
-        (WasapiTrack::new(eCapture, initial.mic, start), "mic", "The chosen microphone is not connected. Recording the Windows default microphone."),
+        (WasapiTrack::new(eRender, initial.system, start), "system", "The chosen audio output is not available. Recording the Windows default output."),
+        (WasapiTrack::new(eCapture, initial.mic, start), "mic", "The chosen microphone is not available. Recording the Windows default microphone."),
     ];
 
     while !stop.load(Ordering::Relaxed) {

@@ -25,6 +25,8 @@ pub fn classify(text: &str) -> Option<(&'static str, Vec<String>)> {
         "This clip's file was not found in the library folder. It may have been moved or deleted, or the library folder changed.",
         "Cancelling…",
         "System default",
+        "Not connected",
+        "That audio device is no longer connected.",
         "None",
         "No clips folder configured. Launch with --clips-dir to choose a folder.",
         "Update status is unavailable while Core is not connected.",

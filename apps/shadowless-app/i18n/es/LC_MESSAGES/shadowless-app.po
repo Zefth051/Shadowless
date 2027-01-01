@@ -180,6 +180,12 @@ msgid "Application tracks (+ shares a track, comma separates tracks)"
 msgstr "Pistas de aplicaciones (+ comparte pista, la coma separa pistas)"
 msgid "System default"
 msgstr "Predeterminado del sistema"
+
+msgid "Not connected"
+msgstr "No conectado"
+
+msgid "That audio device is no longer connected."
+msgstr "Ese dispositivo de audio ya no está conectado."
 msgid "None"
 msgstr "Ninguna"
 msgid "Global shortcuts"
