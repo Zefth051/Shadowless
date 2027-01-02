@@ -121,7 +121,7 @@ Reconciled on 2026-11-17 against both branches' changelogs and logs.
     application discovery, and editor playback and export of every track. Live PipeWire
     isolation and a real four-track capture are unverified.
   - Windows: partial. The native engine records PC and microphone on two tracks or mixed into
-    one, and adds the output for calls to the PC track. Per-application tracks are open.
+    one, and adds the output for calls to the PC track. Per-application tracks are planned for 0.1.3.
 - [ ] Windows: record audio in the device's own format, if real diagnostics show that the
   conversion by Windows causes noise or silence.
 - [ ] Add camera capture from local webcams (V4L2 on Linux) and compatible virtual-camera
@@ -263,3 +263,30 @@ All changes stay local to the Windows worktree, uncommitted and unpublished.
   about 0 % and 330.1 MB). Keep that file unchanged as the reference, and re-measure with `tools/dev/bench-idle.sh`.
 - **0.4.2: engine context switches during capture.** Unified engine 318/s vs legacy 71/s at equal CPU
   (`docs/perf/CAPTURE_BENCH_20261211.md`). Measure with `tools/dev/bench-lab` before changing anything.
+
+## 0.1.2 and 0.1.3 on Windows (owner decisions, 2027-01-02)
+Work starts on a new branch, only after 0.1.1 is validated and published and `release/v0.1.1` is closed.
+
+**0.1.2: MKV recording and quick Windows parity**
+- [ ] Feasibility test of MKV through `libavformat` (see `HANDOFF.md`). The items below that need MKV depend on it.
+  If it fails, the fallback is a small Matroska writer of our own in Rust.
+- [ ] MKV for recordings and replay saves, with the FFmpeg 9.1 LGPL shared DLLs already in the package and a minimal
+  FFI of our own. MP4 stays available, and is used if the DLLs cannot be loaded.
+  - Encode AAC before the replay buffer. Today the buffer holds PCM and the MP4 writer encodes it.
+  - Name the current tracks, and repair duration and index at startup after an unexpected exit.
+- [ ] HEVC in recordings. Today it works only in Instant Replay, because Media Foundation refuses it in fragmented MP4.
+- [ ] Input sensitivity for the microphone (Linux has it; the native Windows engine has no gate).
+- [ ] Pause and resume a recording. The native engine reports `pause: false`; the Pause/Resume in the 2026-11-16 log
+  above belonged to the earlier Windows engine.
+- [ ] Small robustness ideas from `kleo6647/Crust` (MIT: keep its notice if code is copied). Compare with what
+  `engine-win` already does before adding anything:
+  - Audio packets with timestamps in the future, silence and gaps after sleep.
+  - Detection of an encoder that accepts frames and returns none, and of a frozen picture.
+
+**0.1.3: one track per application and mixer**
+- [ ] Capture audio by process tree (Crust's `audio.rs` is a reference), with sources that start and stop mid-recording.
+- [ ] Settings and contracts for N sources.
+- [ ] Editor mixer with name, volume and mute for each track.
+
+**Later:** AV1 (the Windows engine does not encode it yet) and Opus as an option. AAC stays the default: the codec list
+of DaVinci Resolve 21.1 shows Opus only for MOV and MP4.
