@@ -3736,7 +3736,7 @@ dependencies = [
  "url",
  "wayland-backend",
  "wayland-client",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zbus",
 ]
 
@@ -3755,7 +3755,7 @@ dependencies = [
  "serde_json",
  "shadowless-capture-contracts",
  "shadowless-media",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3774,7 +3774,7 @@ dependencies = [
  "shadowless-media",
  "shadowless-update",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zbus",
 ]
 
@@ -3818,7 +3818,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
