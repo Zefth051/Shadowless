@@ -1,3 +1,29 @@
+# Handoff: v0.1.1, block 7 (anti-cheat safety) and review of block 1
+
+- **Goal:** no risk of a sanction for players, no fight with the EA Javelin splash, and block 1 checked against the owner's list.
+- **Done when:** the owner passes the list under Open on a real PC.
+- **Files:** branch `release/v0.1.1`, not pushed. Block 7 is `c430ffe`. Block 1 is `eb78186` to `8855e4b`.
+- **Cause of the blinking (most likely, not reproduced):** the overlay did not go above elevated windows unless they filled the monitor. The Javelin splash fills it, so it got three raises.
+- **Decisions:**
+  - One raise per foreground change, 200 ms after it. No window-order events, no retries. None with an anti-cheat in front, and never above one (`ANTI_CHEATS` in `order.rs`).
+  - "Hide the overlay from recordings" is gone. A stored `hide_overlay` is ignored.
+  - `AttachThreadInput` is gone. Core passes on the foreground right with `AllowSetForegroundWindow` at the hotkey and logs a failure; the app calls `SetForegroundWindow` once and logs when it gets no focus.
+  - The anti-cheat policy is in `CLAUDE.md`, which git excludes here: it is local only.
+- **Block 1, already in the branch, no code changed now:**
+  1. Installer: `StopShadowless` serves Setup and the uninstaller. The uninstaller calls it after its question (`usAppMutexCheck`), not in `InitializeUninstall`, which runs before: cancelling used to close Shadowless.
+  2. `0x887A0004`: device on the adapter that owns the monitor, then WGC, then WGC on the other GPUs. All in the log.
+  3. Choppy clips: queue of converted frames, MMCSS `Capture`, `THREAD_PRIORITY_HIGHEST`, and a `pacing` line in the log.
+  4. Open folder: `crates/core/src/file_manager.rs`.
+  5. Overlay: its own click-through DirectComposition windows, notifications drawn in them, sounds with a switch.
+- **Verified (2027-01-02):** `tests`: workspace 441, app 139, overlay 10 passed, 0 failed. `Test-SetupClose.ps1` PASS. `test_check_package.py` 25 run, 1 skipped. Real capture was not repeated: `engine-win` did not change since block 6.
+- **Open, for the owner** (package: `artifacts/release/0.1.1-block7/windows`, built from `c430ffe`, not installed or opened):
+  - PvZ GW2: no blinking with the Javelin splash, and the clip in `ffprobe` (stable FPS, 2 AAC tracks if separate tracks are chosen). If it is choppy, the `pacing` line says where frames were lost.
+  - Hotkey over a game: the window opens with the keyboard focus. If not, look for `without the keyboard focus` and `foreground right` in the logs.
+  - The overlay over borderless and fullscreen-optimized games. A game that makes itself topmost more than 200 ms after it comes to the front covers it until the next foreground change.
+  - Setup over an installed version, uninstall, cancelled uninstall. Open folder with RustyFiles. A laptop with two GPUs.
+  - Older open points: `HANDOFF-ARCHIVE.md`.
+- **From/To:** Claude Code to the owner, 2027-01-02.
+
 # Handoff archive
 
 Finished sprints, newest first.

@@ -16,17 +16,17 @@
 ## Download
 
 <p align="center">
-  <a href="https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/Shadowless-0.1.0-Setup-win-x64.exe"><img src="docs/readme-download.svg" alt="Download Shadowless for Windows" width="286"></a>
-  <a href="https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/Shadowless-0.1.0-linux-x86_64.AppImage"><img src="docs/readme-download-linux.svg" alt="Download Shadowless for Linux" width="286"></a>
+  <a href="https://github.com/Zefth051/Shadowless/releases/download/v0.1.1/Shadowless-0.1.1-Setup-win-x64.exe"><img src="docs/readme-download.svg" alt="Download Shadowless for Windows" width="286"></a>
+  <a href="https://github.com/Zefth051/Shadowless/releases/download/v0.1.1/Shadowless-0.1.1-linux-x86_64.AppImage"><img src="docs/readme-download-linux.svg" alt="Download Shadowless for Linux" width="286"></a>
 </p>
 
 | System | File | Needs |
 | --- | --- | --- |
-| **Windows 10 / 11** (recommended) | [Setup](https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/Shadowless-0.1.0-Setup-win-x64.exe) | x64, Windows 10 2004 or newer, GPU with H.264 or HEVC encoding |
-| **Windows 10 / 11**, no install | [Portable ZIP](https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/Shadowless-0.1.0-Portable-win-x64.zip) | Same, plus the [Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) |
-| **Linux** | [AppImage](https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/Shadowless-0.1.0-linux-x86_64.AppImage) | x86_64, Wayland (Hyprland or Plasma 6), PipeWire, FFmpeg, an up-to-date distribution |
+| **Windows 10 / 11** (recommended) | [Setup](https://github.com/Zefth051/Shadowless/releases/download/v0.1.1/Shadowless-0.1.1-Setup-win-x64.exe) | x64, Windows 10 2004 or newer, GPU with H.264 or HEVC encoding |
+| **Windows 10 / 11**, no install | [Portable ZIP](https://github.com/Zefth051/Shadowless/releases/download/v0.1.1/Shadowless-0.1.1-Portable-win-x64.zip) | Same, plus the [Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) |
+| **Linux** | [AppImage](https://github.com/Zefth051/Shadowless/releases/download/v0.1.1/Shadowless-0.1.1-linux-x86_64.AppImage) | x86_64, Wayland (Hyprland or Plasma 6), PipeWire, FFmpeg, an up-to-date distribution |
 
-[Release notes](https://github.com/Zefth051/Shadowless/releases/tag/v0.1.0) · [SHA-256 checksums](https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/SHA256SUMS.txt)
+[Release notes](https://github.com/Zefth051/Shadowless/releases/tag/v0.1.1) · [SHA-256 checksums](https://github.com/Zefth051/Shadowless/releases/download/v0.1.1/SHA256SUMS.txt)
 
 **First clip:** start Shadowless, press `Alt+X`, turn on **Instant Clip**, and press `Ctrl+Shift+F10` when something good happens.
 
