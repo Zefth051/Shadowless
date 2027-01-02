@@ -2,6 +2,33 @@
 
 Finished sprints, newest first.
 
+## v0.1.1, block 3 (noise suppression, settings, one track)
+
+- **Goal:** noise suppression as one switch that also works on Windows, no settings that do nothing on Windows, and one track by default.
+- **Done when:** the owner hears their own voice with noise suppression on, in the package below.
+- **Files:** branch `release/v0.1.1`, `git log ab61bd9..`. Not pushed.
+  - Noise suppression: `crates/engine-win/src/{denoise,audio}.rs`, mapped in `crates/core/src/native_win.rs`
+  - Settings: `apps/shadowless-app/ui/pages/settings/{audio,video}.slint`
+  - Default mode: `crates/core/src/legacy_migration_audio.rs`
+- **Constraints:** tests must not take focus, touch the installed copy or use the main audio device. `guard` before real tests.
+- **Decisions:**
+  - Windows uses RNNoise (`nnnoiseless`, BSD-3-Clause) on the microphone, before gain and mixing. It is fixed when a capture starts. Linux keeps DeepFilterNet3.
+  - The Linux choice "Gate-only" is off in the new switch, and keeps its sensitivity.
+  - HEVC on Windows works in Instant Replay, but recordings are always H.264. The codec is hidden there, except for who already saved HEVC, so they can go back.
+  - Only installs without saved settings start with one track.
+- **Verified (2027-01-02, GTX 1650, Windows 26300):**
+  - Real captures of the virtual monitor with a synthetic voice and room noise through VB-Cable (`real_noise_suppression_keeps_the_voice_whole`): voice at 100 % of its level, weakest 20 ms block 95 %, noise in the pauses down to 20-29 %, no clicks, no gaps. `ffprobe`: 60 fps, 2 AAC, 0 errors.
+  - RNNoise needs about 0.8 % of one core for stereo, measured apart from the app.
+  - `tests`: workspace 440, app 139 and overlay 7 passed, 0 failed.
+  - Code review done, its confirmed finding fixed. Package: `artifacts/release/0.1.1-block3/windows`, not installed or opened.
+- **Open:**
+  - Not tested with a real person's voice or a physical microphone. Very quiet white noise is hardly reduced.
+  - `zbus` (Linux only) was updated to 5.19.3 for RUSTSEC-2026-0752 after the package was built. The advisory check passes; the Linux build with it is not tested.
+  - HEVC, AV1 and MKV recording on Windows.
+  - From blocks 1 and 2 (details in `HANDOFF-ARCHIVE.md`): calls with Discord or Sonar, a refused microphone, the border on Windows 10, a crash while saving, the Setup over an installed 0.1.0, Linux CI for `apps/overlay-layer`.
+- **After 0.1.1:** split `crates/core/src/ipc/core.rs` and `apps/shadowless-app/src/main.rs` into smaller modules.
+- **From/To:** Claude Code to the owner, 2027-01-02.
+
 ## v0.1.1, block 2 (audio, border, safe replay)
 
 - **Goal:** fix what two users reported (call audio missing, microphone, yellow border) and make the next support report enough to find the rest.

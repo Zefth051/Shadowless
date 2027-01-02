@@ -16,10 +16,12 @@ use crate::state::{jbool, jstr, State};
 use crate::tray::{Labels, Tray, TrayAction};
 use crate::tray_icons::TrayVisual;
 use crate::view::SoftwarePlatform;
-use crate::window::{self, Monitor, Surface, DISPLAY_CHANGED, FOREGROUND_CHANGED};
+use crate::window::{self, Monitor, Surface, COMPOSITOR_RESTARTED, DISPLAY_CHANGED, ORDER_CHANGED};
 
 const FRAME: Duration = Duration::from_millis(16);
-const TOPMOST: Duration = Duration::from_millis(250);
+/// Shortest time between two checks of the window order, however many windows move.
+const ORDER: Duration = Duration::from_millis(250);
+const RESET_PAUSE: Duration = Duration::from_millis(250);
 /// Resets of the graphics driver in a row before giving up: Core starts the overlay again.
 const MAX_RESETS: u32 = 10;
 
@@ -50,7 +52,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut resets = 0;
     let mut deadline = None;
     let mut next_frame = Instant::now();
-    let mut next_raise = Instant::now();
+    let mut next_order = Instant::now();
+    let mut order_checks = 0;
+    let mut rebuild = false;
 
     while pump_messages() {
         let mut changed = false;
@@ -93,7 +97,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
         changed |= deadline.is_some_and(|time| time <= now);
         deadline = state.tick(now);
+        if COMPOSITOR_RESTARTED.with(|restarted| restarted.replace(false)) {
+            composition = None;
+            rebuild = true;
+        }
         if DISPLAY_CHANGED.with(|dirty| dirty.replace(false)) {
+            // New windows fade in again, so they are only made when the displays really changed.
+            // No monitors: nothing to show, or every display was off until now.
+            rebuild |= monitors.is_empty() || {
+                let now = Monitor::enumerate()?;
+                monitors.len() != now.len() || !monitors.iter().zip(&now).all(|(old, now)| old.matches(now))
+            };
+        }
+        if std::mem::take(&mut rebuild) {
             monitors.clear();
             changed = true;
         }
@@ -128,21 +144,24 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     if resets > MAX_RESETS {
                         return Err("the graphics device keeps failing".into());
                     }
-                    std::thread::sleep(TOPMOST);
+                    std::thread::sleep(RESET_PAUSE);
                     monitors.clear();
                     composition = None;
                     // The next pass creates everything again.
-                    DISPLAY_CHANGED.with(|dirty| dirty.set(true));
+                    rebuild = true;
                     continue;
                 }
             }
             next_frame = Instant::now() + FRAME;
         }
-        if FOREGROUND_CHANGED.with(|changed| changed.replace(false)) || now >= next_raise {
-            for surface in surfaces_mut(&mut monitors) {
-                surface.raise();
-            }
-            next_raise = now + TOPMOST;
+        if ORDER_CHANGED.with(|changed| changed.replace(false)) {
+            // Once now and once later: a game can come to the front first and fill the screen after that.
+            order_checks = 2;
+        }
+        if order_checks > 0 && now >= next_order {
+            monitors.iter().for_each(Monitor::raise);
+            order_checks -= 1;
+            next_order = now + ORDER;
         }
 
         let mut wait = INFINITE;
@@ -150,12 +169,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         let mut limit = |duration: Duration| {
             wait = wait.min((duration.as_millis() + 1).min(u128::from(INFINITE - 1)) as u32);
         };
+        // Moving a window can report a new DPI in this same pass: do not sleep over it.
+        if DISPLAY_CHANGED.get() || COMPOSITOR_RESTARTED.get() {
+            limit(Duration::ZERO);
+        }
         let mut visible = monitors
             .iter()
             .flat_map(|m| m.surfaces.iter().flatten())
             .peekable();
         if visible.peek().is_some() {
-            limit(next_raise.saturating_duration_since(now));
+            if order_checks > 0 {
+                limit(next_order.saturating_duration_since(now));
+            }
             if skipped || visible.any(Surface::animate) {
                 limit(next_frame.saturating_duration_since(now));
             }

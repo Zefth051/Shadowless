@@ -1,33 +1,30 @@
-# Handoff: v0.1.1, block 3 (noise suppression, settings, one track)
+# Handoff: v0.1.1, block 4 (indicator blinking over games)
 
-- **Goal:** noise suppression as one switch that also works on Windows, no settings that do nothing on Windows, and one track by default.
-- **Done when:** the owner hears their own voice with noise suppression on, in the package below.
-- **Files:** branch `release/v0.1.1`, `git log ab61bd9..`. Not pushed.
-  - Noise suppression: `crates/engine-win/src/{denoise,audio}.rs`, mapped in `crates/core/src/native_win.rs`
-  - Settings: `apps/shadowless-app/ui/pages/settings/{audio,video}.slint`
-  - Default mode: `crates/core/src/legacy_migration_audio.rs`
-- **Constraints:** tests must not take focus, touch the installed copy or use the main audio device. `guard` before real tests.
+- **Goal:** the status indicator stays steady over borderless and fullscreen-optimized games.
+- **Done when:** the owner plays with the package below and sees no blinking.
+- **Files:** `apps/overlay-win/src/{win,window}.rs`, `still` in `apps/overlay-layer/ui/overlay.slint`. Branch `release/v0.1.1`, not pushed.
+- **Cause:** the overlay raised its windows every 250 ms and redrew the turning ring at 60 Hz, over a game that owns a hardware plane. Any `WM_SETTINGCHANGE` also destroyed the windows, which then faded in again.
 - **Decisions:**
-  - Windows uses RNNoise (`nnnoiseless`, BSD-3-Clause) on the microphone, before gain and mixing. It is fixed when a capture starts. Linux keeps DeepFilterNet3.
-  - The Linux choice "Gate-only" is off in the new switch, and keeps its sensitivity.
-  - HEVC on Windows works in Instant Replay, but recordings are always H.264. The codec is hidden there, except for who already saved HEVC, so they can go back.
-  - Only installs without saved settings start with one track.
-- **Verified (2027-01-02, GTX 1650, Windows 26300):**
-  - Real captures of the virtual monitor with a synthetic voice and room noise through VB-Cable (`real_noise_suppression_keeps_the_voice_whole`): voice at 100 % of its level, weakest 20 ms block 95 %, noise in the pauses down to 20-29 %, no clicks, no gaps. `ffprobe`: 60 fps, 2 AAC, 0 errors.
-  - RNNoise needs about 0.8 % of one core for stereo, measured apart from the app.
-  - `tests`: workspace 440, app 139 and overlay 7 passed, 0 failed.
-  - Code review done, its confirmed finding fixed. Package: `artifacts/release/0.1.1-block3/windows`, not installed or opened.
+  - DirectComposition stays (static `IDCompositionSurface`, no swapchain). No DLL injection, no hooks inside games.
+  - The Instant Replay ring does not turn on Windows. Linux still turns it.
+  - The windows are raised only after a foreground or window-order event, at most every 250 ms, and only if another window covers them.
+  - The overlay is left out of every screen capture (`WDA_EXCLUDEFROMCAPTURE`). It was not before.
+- **Verified (2027-01-02, virtual monitor, debug build, before and after):**
+  - Idle for 5 s: 162 different pictures and 20 window-order events before, 1 and 0 after.
+  - `tests`: workspace 440, app 139 and overlay 7 passed, 0 failed. Code review done, its two confirmed findings fixed.
+  - After `WM_SETTINGCHANGE`, the same window stays. Covered by a topmost window, it is back on top in about 0.15 s. Focus kept, clicks go through, no window left after hiding, not in captures.
 - **Open:**
-  - Not tested with a real person's voice or a physical microphone. Very quiet white noise is hardly reduced.
-  - `zbus` (Linux only) was updated to 5.19.3 for RUSTSEC-2026-0752 after the package was built. The advisory check passes; the Linux build with it is not tested.
-  - HEVC, AV1 and MKV recording on Windows.
-  - From blocks 1 and 2 (details in `HANDOFF-ARCHIVE.md`): calls with Discord or Sonar, a refused microphone, the border on Windows 10, a crash while saving, the Setup over an installed 0.1.0, Linux CI for `apps/overlay-layer`.
+  - The blinking itself depends on the hardware planes of the real monitor. It was not reproduced on the virtual one: only the owner can confirm it is gone.
+  - Package: `artifacts/release/0.1.1-block4/windows`, not installed or opened.
+  - Recovery after a crash of the desktop compositor (`dwm.exe`) was not tested.
+  - From block 3 (details in `HANDOFF-ARCHIVE.md`): a real voice and a physical microphone, the Linux build with `zbus` 5.19.3.
+  - From blocks 1 and 2: calls with Discord or Sonar, a refused microphone, the border on Windows 10, a crash while saving, the Setup over an installed 0.1.0, Linux CI for `apps/overlay-layer`.
 - **After 0.1.1:** split `crates/core/src/ipc/core.rs` and `apps/shadowless-app/src/main.rs` into smaller modules.
 - **From/To:** Claude Code to the owner, 2027-01-02.
 
 # Next: v0.1.2, sprint 1 (MKV feasibility test)
 
-**Do not start yet.** First the owner validates block 3 above, 0.1.1 is published and `release/v0.1.1` is closed. Then work on a new branch. Scope of 0.1.2 and 0.1.3: end of `docs/ROADMAP.md`.
+**Do not start yet.** First the owner validates block 4 above, 0.1.1 is published and `release/v0.1.1` is closed. Then work on a new branch. Scope of 0.1.2 and 0.1.3: end of `docs/ROADMAP.md`.
 
 - **Goal:** prove that `libavformat` 9.1, through a minimal FFI, can write our MKV files. Test code only: no change to recording, settings or UI.
 - **Done when:** every check below has a written result, and the owner has a go or no-go. No-go means a small Matroska writer of our own in Rust.
@@ -42,5 +39,5 @@
   4. **Files.** H.264 and HEVC, each with 3 named AAC tracks (full mix, PC, microphone), from `engine-win` packets. Check with `ffprobe`: codecs, names, default flag, stable FPS, duration, A/V sync.
   5. **Abrupt exit.** Clusters of about 1 s and `flush_packets=1`. Kill the writer mid-file, measure how much is lost, then remux to restore duration and index. A process kill does not prove safety in a power cut: that also needs `FlushFileBuffers`.
   6. **Players.** Open the normal, killed and remuxed files in `libmpv`, VLC and DaVinci Resolve: playback, seeking, all tracks and their names. Note the Resolve version and edition. If Resolve is not installed, ask the owner.
-- **Constraints:** same as block 3. `guard` before any capture, virtual monitor and VB-Cable only.
+- **Constraints:** tests must not take focus, touch the installed copy or use the main audio device. `guard` before any capture, virtual monitor and VB-Cable only.
 - **From/To:** Claude Code to the next session, 2027-01-02.

@@ -37,6 +37,8 @@ export component IndicatorView inherits Window {
     // "" | saving | saved | error | marker | unknown
     in property <string> feedback: "";
     in property <color> accent: C.accent;
+    // No turn and no pulse: the picture only changes with the state. Windows sets it, see apps/overlay-win/README.md.
+    in property <bool> still: false;
     width: 30px;
     height: 30px;
     background: transparent;
@@ -52,8 +54,8 @@ export component IndicatorView inherits Window {
     animate pop { duration: 230ms; easing: ease-out-back; }
     // pop is read in every state: a binding first evaluated in the saved state would start at its end value and never animate.
     property <float> sc: (root.feedback == "saved" || root.feedback == "marker") ? 0.78 + 0.22 * root.pop : 1 + 0 * root.pop;
-    property <float> pulse: 0.69 + 0.31 * cos(animation-tick() / 840ms * 360deg);
-    property <angle> turn: mod(animation-tick() / root.period * 360deg, 360deg);
+    property <float> pulse: root.still ? 1 : 0.69 + 0.31 * cos(animation-tick() / 840ms * 360deg);
+    property <angle> turn: root.still ? 0deg : mod(animation-tick() / root.period * 360deg, 360deg);
     // Point on the ring (centre 15,15, r 7.95) at angle a, turned by the current spin.
     pure function rx(a: angle) -> float { return 15 + 7.95 * cos(a + root.turn); }
     pure function ry(a: angle) -> float { return 15 + 7.95 * sin(a + root.turn); }

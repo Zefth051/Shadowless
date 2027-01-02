@@ -16,8 +16,18 @@ Windows places the active indicator and toast stack at their configured
 corners on each monitor. The process uses per-monitor DPI awareness and renders
 Slint in software. It passes premultiplied BGRA pixels to DirectComposition.
 The windows have no redirection bitmap, stay topmost, pass clicks through, and
-leave focus with the foreground application. They are raised again when another
-window comes to the front. The quick menu is handled by the app.
+leave focus with the foreground application. They are left out of clips and of
+every other screen capture (Windows 10 2004 or later). The quick menu is
+handled by the app.
+
+Over a game, every update of the picture or of the window order makes the
+desktop compositor work again, and can blink. So nothing runs while the state
+stays the same:
+
+- The Instant Replay ring does not turn on Windows (`still` in the Slint UI).
+- The windows are raised only after a foreground or window-order event, at most
+  every 250 ms, and only if another window covers them.
+- A system setting change makes new windows only if a display really changed.
 
 With `--exit-with-core`, the overlay exits when the pipe closes. Without it,
 the overlay clears its state on disconnect and retries the pipe. A Core
