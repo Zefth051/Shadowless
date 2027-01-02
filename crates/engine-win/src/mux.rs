@@ -7,9 +7,13 @@
 use crate::audio::{BLOCK_ALIGN, CHANNELS, SAMPLE_RATE};
 use crate::ring::{AudioPacket, BufferedFrame, Snapshot, VideoFormat, VideoPacket};
 use crate::SECOND;
+use std::ffi::OsString;
 use std::path::Path;
+use std::time::Duration;
 use windows::core::{Result, HSTRING};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
 
 const AAC_BYTES_PER_SEC: u32 = 24_000; // 192 kbps
 
@@ -142,9 +146,9 @@ impl Mp4Writer {
             MFCreateAttributes(&mut attrs, 2)?;
             let attrs = attrs.unwrap();
             attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
-            if fragmented {
-                attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4)?;
-            }
+            // Named for both, because a replay is written to a file that does not end in `.mp4`.
+            let container = if fragmented { &MFTranscodeContainerType_FMPEG4 } else { &MFTranscodeContainerType_MPEG4 };
+            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, container)?;
             let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, &attrs)?;
             let video_stream = configure_video_stream(&writer, format)?;
             let audio_streams = (0..audio_tracks).map(|_| add_aac_track(&writer)).collect::<Result<_>>()?;
@@ -223,14 +227,88 @@ impl Mp4Writer {
     }
 }
 
+/// Starts the name of a replay that is still being written. Core removes the ones a crash left behind.
+pub const UNFINISHED_REPLAY: &str = ".shadowless-replay-";
+
 /// Saves a replay `Snapshot` into an MP4 with direct video stream-copy and independent AAC tracks.
+/// The file has its name only once it is complete, so no other program sees half a clip.
 pub fn save_snapshot_mp4(path: &Path, snapshot: &Snapshot) -> Result<()> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tracks: Vec<_> = snapshot.audio_tracks.iter().filter(|track| !track.is_empty()).collect();
-    let mut writer = Mp4Writer::create(path, &snapshot.format, tracks.len(), false)?;
-    let audio_end = snapshot.video.last().map_or(0, |last| last.pts) + writer.frame_dur;
-    writer.write(&snapshot.video, &tracks, audio_end)?;
-    writer.finish()
+    write_then_rename(path, |unfinished| {
+        let tracks: Vec<_> = snapshot.audio_tracks.iter().filter(|track| !track.is_empty()).collect();
+        let mut writer = Mp4Writer::create(unfinished, &snapshot.format, tracks.len(), false)?;
+        let audio_end = snapshot.video.last().map_or(0, |last| last.pts) + writer.frame_dur;
+        writer.write(&snapshot.video, &tracks, audio_end)?;
+        writer.finish()
+    })
+}
+
+fn write_then_rename(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let mut name = OsString::from(UNFINISHED_REPLAY);
+    name.push(path.file_stem().unwrap_or_default());
+    name.push(".part");
+    let unfinished = path.with_file_name(name);
+    let result = write(&unfinished).and_then(|()| {
+        // The content reaches the disk before the name does, also when the power fails.
+        std::fs::OpenOptions::new().write(true).open(&unfinished)?.sync_all()?;
+        rename_new(&unfinished, path)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&unfinished);
+    }
+    result
+}
+
+/// Never replaces a file. Tries for about a second, because an antivirus may hold a file that was just written.
+fn rename_new(from: &Path, to: &Path) -> Result<()> {
+    let (from, to) = (HSTRING::from(from), HSTRING::from(to));
+    let mut tries = 0;
+    loop {
+        let Err(e) = (unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) }) else { return Ok(()) };
+        tries += 1;
+        if tries == 20 || ![ERROR_SHARING_VIOLATION.to_hresult(), ERROR_ACCESS_DENIED.to_hresult()].contains(&e.code()) {
+            return Err(e);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, E_FAIL};
+
+    #[test]
+    fn a_replay_has_its_name_only_when_it_is_complete() {
+        let dir = std::env::temp_dir().join(format!("shadowless-mux-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = || {
+            let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        let clip = dir.join("Clip 1.mp4");
+
+        let failed = write_then_rename(&clip, |path| {
+            std::fs::write(path, b"half")?;
+            Err(E_FAIL.into())
+        });
+        assert_eq!(failed.unwrap_err().code(), E_FAIL);
+        assert!(files().is_empty(), "nothing is left of a failed one");
+
+        write_then_rename(&clip, |path| {
+            std::fs::write(path, b"whole")?;
+            assert_eq!(files(), [".shadowless-replay-Clip 1.part"]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(files(), ["Clip 1.mp4"]);
+
+        let taken = write_then_rename(&clip, |path| Ok(std::fs::write(path, b"other")?));
+        assert_eq!(taken.unwrap_err().code(), ERROR_ALREADY_EXISTS.to_hresult());
+        assert_eq!((files().len(), std::fs::read(&clip).unwrap()), (1, b"whole".to_vec()), "another clip is never replaced");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

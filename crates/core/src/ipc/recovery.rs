@@ -533,11 +533,12 @@ impl Core {
     }
 }
 
-/// Temporary outputs of save-time finalization (category mix, chapters, track layout) left by a crash or power loss.
+/// Temporary outputs of save-time finalization (category mix, chapters, track layout) and replays that were still being
+/// written (`UNFINISHED_REPLAY` of the Windows engine), left by a crash or power loss.
 /// Core is single-instance and runs this before any capture, so none of them can be in use. Checks the clips folder
 /// and its game subfolders; returns whether an interrupted category mix was found.
 fn sweep_interrupted_finalization(clips: &std::path::Path) -> bool {
-    const PREFIXES: [&str; 3] = [".shadowless-categories-", ".shadowless-chapters-", ".shadowless-layout-"];
+    const PREFIXES: [&str; 4] = [".shadowless-categories-", ".shadowless-chapters-", ".shadowless-layout-", ".shadowless-replay-"];
     let mut interrupted_mix = false;
     let mut sweep = |dir: &std::path::Path| {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -570,7 +571,7 @@ mod finalization_sweep_tests {
         let game = clips.path().join("Game");
         std::fs::create_dir(&game).unwrap();
         for path in [clips.path().join(".shadowless-categories-a1"), game.join(".shadowless-chapters-b2"),
-            clips.path().join("Replay.mkv"), clips.path().join(".shadowless-recovery")] {
+            clips.path().join(".shadowless-replay-Clip.part"), clips.path().join("Replay.mkv"), clips.path().join(".shadowless-recovery")] {
             std::fs::write(path, b"x").unwrap();
         }
         assert!(super::sweep_interrupted_finalization(clips.path()));
