@@ -7,8 +7,8 @@
 use crate::audio::{BLOCK_ALIGN, CHANNELS, SAMPLE_RATE};
 use crate::ring::{AudioPacket, BufferedFrame, Snapshot, VideoFormat, VideoPacket};
 use crate::SECOND;
-use std::ffi::OsString;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use windows::core::{Result, HSTRING};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
@@ -246,19 +246,31 @@ pub fn save_snapshot_mp4(path: &Path, snapshot: &Snapshot) -> Result<()> {
 }
 
 fn write_then_rename(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-    let mut name = OsString::from(UNFINISHED_REPLAY);
-    name.push(path.file_stem().unwrap_or_default());
-    name.push(".part");
-    let unfinished = path.with_file_name(name);
+    // Short, so it fits wherever the name of the clip does.
+    static SAVES: AtomicU32 = AtomicU32::new(0);
+    let unfinished = path.with_file_name(format!("{UNFINISHED_REPLAY}{}.part", SAVES.fetch_add(1, Ordering::Relaxed)));
     let result = write(&unfinished).and_then(|()| {
-        // The content reaches the disk before the name does, also when the power fails.
-        std::fs::OpenOptions::new().write(true).open(&unfinished)?.sync_all()?;
-        rename_new(&unfinished, path)
+        // The content reaches the disk before the name does, also when the power fails. Not worth losing the clip for.
+        let _ = std::fs::OpenOptions::new().write(true).open(&unfinished).and_then(|file| file.sync_all());
+        // A program that holds the file can stop the rename, but the clip is complete: it is copied instead.
+        rename_new(&unfinished, path).or_else(|e| copy_new(&unfinished, path).map_err(|_| e))
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&unfinished);
     }
     result
+}
+
+/// Never replaces a file, and leaves nothing if it fails.
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(from)?;
+    let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
+    drop(target);
+    if copied.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 /// Never replaces a file. Tries for about a second, because an antivirus may hold a file that was just written.
@@ -278,6 +290,7 @@ fn rename_new(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, E_FAIL};
 
     #[test]
@@ -300,11 +313,24 @@ mod tests {
 
         write_then_rename(&clip, |path| {
             std::fs::write(path, b"whole")?;
-            assert_eq!(files(), [".shadowless-replay-Clip 1.part"]);
+            assert!(files().len() == 1 && files()[0].starts_with(UNFINISHED_REPLAY));
             Ok(())
         })
         .unwrap();
         assert_eq!(files(), ["Clip 1.mp4"]);
+
+        // Another program reads it and does not let anyone rename it.
+        let (held, mut reader) = (dir.join("Held.mp4"), None);
+        write_then_rename(&held, |path| {
+            std::fs::write(path, b"held")?;
+            reader = Some(std::fs::OpenOptions::new().read(true).share_mode(1).open(path)?);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&held).unwrap(), b"held", "a complete clip is not lost");
+        drop(reader);
+        std::fs::remove_file(held).unwrap();
+        files().iter().filter(|name| name.starts_with(UNFINISHED_REPLAY)).for_each(|name| std::fs::remove_file(dir.join(name)).unwrap());
 
         let taken = write_then_rename(&clip, |path| Ok(std::fs::write(path, b"other")?));
         assert_eq!(taken.unwrap_err().code(), ERROR_ALREADY_EXISTS.to_hresult());

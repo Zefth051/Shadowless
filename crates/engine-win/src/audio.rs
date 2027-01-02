@@ -561,10 +561,11 @@ impl Communications {
         // At once: the PC audio may have moved to this same device.
         if !on || self.open_id().is_some_and(|open| Some(open) == system) {
             self.track = None;
+            return; // the caller must see it closed before another one opens
         }
         let polls = self.polls;
         self.polls = polls.wrapping_add(1);
-        if !on || polls % DEVICE_CHECK_POLLS != 0 {
+        if polls % DEVICE_CHECK_POLLS != 0 {
             return;
         }
         let calls = communications_device(enumerator, eRender);
@@ -596,7 +597,6 @@ impl Communications {
     }
 }
 
-/// Runs WASAPI capture of the PC and the microphone until `stop` is set. `ring` has [`AudioSettings::tracks`] tracks.
 /// How long the microphone may stay closed before the user is told. Shorter than that is a device being changed.
 const MIC_SILENT: Duration = Duration::from_secs(2);
 
@@ -632,6 +632,7 @@ impl MicWatch {
     }
 }
 
+/// Runs WASAPI capture of the PC and the microphone until `stop` is set. `ring` has [`AudioSettings::tracks`] tracks.
 /// `warn`: something the user should know, while the recording goes on.
 pub fn run_audio_capture(
     ring: Arc<Mutex<ReplayRing>>,
@@ -744,8 +745,43 @@ pub fn run_audio_capture(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Plays a 440 Hz tone with this peak on one output, until `stop`.
+    pub(crate) fn play_tone(output: &str, peak: f32, stop: &AtomicBool) -> Result<()> {
+        let _com = Com::start();
+        unsafe {
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let client: IAudioClient = enumerator.GetDevice(&HSTRING::from(output))?.Activate(CLSCTX_ALL, None)?;
+            let format = WAVEFORMATEX {
+                wFormatTag: 1,
+                nChannels: CHANNELS,
+                nSamplesPerSec: SAMPLE_RATE as u32,
+                nAvgBytesPerSec: (SAMPLE_RATE * BLOCK_ALIGN) as u32,
+                nBlockAlign: BLOCK_ALIGN as u16,
+                wBitsPerSample: 16,
+                cbSize: 0,
+            };
+            let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, SECOND / 5, 0, &format, None)?;
+            let (size, render) = (client.GetBufferSize()?, client.GetService::<IAudioRenderClient>()?);
+            client.Start()?;
+            let mut frame = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                let free = size - client.GetCurrentPadding()?;
+                let out = std::slice::from_raw_parts_mut(render.GetBuffer(free)?.cast::<[i16; 2]>(), free as usize);
+                for sample in out {
+                    let phase = (frame * 440 % SAMPLE_RATE as u64) as f32 / SAMPLE_RATE as f32;
+                    *sample = [((phase * std::f32::consts::TAU).sin() * peak * 32767.0) as i16; 2];
+                    frame += 1;
+                }
+                render.ReleaseBuffer(free, 0)?;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            client.Stop()
+        }
+    }
 
     fn pcm(samples: &[i16]) -> Vec<u8> {
         samples.iter().flat_map(|s| s.to_le_bytes()).collect()

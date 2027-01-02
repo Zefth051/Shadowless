@@ -890,6 +890,58 @@ mod tests {
         assert!(std::fs::metadata(clip).unwrap().len() > 0);
     }
 
+    /// Real capture of a display and a virtual cable chosen by name, so it never uses the ones someone works with:
+    /// `SHADOWLESS_TEST_MONITOR`, `SHADOWLESS_TEST_OUTPUT` and `SHADOWLESS_TEST_INPUT`. The clips go to
+    /// `SHADOWLESS_TEST_OUT` for ffprobe.
+    #[test]
+    #[ignore]
+    fn real_clip_has_both_devices_in_one_or_two_tracks() {
+        let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let dir = PathBuf::from(env("SHADOWLESS_TEST_OUT"));
+        let monitor = display::list_monitors().into_iter().find(|m| m.name.contains(&env("SHADOWLESS_TEST_MONITOR"))).expect("no such monitor");
+        let device = |output: bool, name: String| {
+            audio::list_devices().unwrap().into_iter().find(|d| d.output == output && d.name.starts_with(&name)).expect("no such device").id
+        };
+        let (output, input) = (device(true, env("SHADOWLESS_TEST_OUTPUT")), device(false, env("SHADOWLESS_TEST_INPUT")));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let tone = thread::spawn({
+            let (output, stop) = (output.clone(), stop.clone());
+            move || audio::tests::play_tone(&output, 0.25, &stop)
+        });
+        for single in [true, false] {
+            let mut config = config(&dir, CaptureMethod::Auto, None, 8_000);
+            config.monitor_id = monitor.id.clone();
+            // The microphone hears the same tone a little later. At half its level it can never cancel it.
+            let track = |id: &str, gain| TrackSettings { enabled: true, device: Some(id.to_owned()), gain };
+            // The output for calls may be the real one of this PC.
+            config.audio = AudioSettings { single, communications: false, system: track(&output, 1.0), mic: track(&input, 0.5) };
+            let ((diag, diags), (error, errors)) = (collector(), collector());
+            let warned = error.clone();
+            let session = CaptureSession::start(config, move |m| diag(m), move |m| warned(m), |_| {}, move |m| error(m)).unwrap();
+            thread::sleep(Duration::from_secs(6));
+            let snap = session.ring.lock().unwrap().snapshot().unwrap();
+            let clip = dir.join(if single { "single.mp4" } else { "dual.mp4" });
+            let _ = std::fs::remove_file(&clip);
+            session.save_clip(clip).unwrap();
+            session.stop();
+            println!("{}", diags.lock().unwrap().join("\n"));
+            assert_eq!(*errors.lock().unwrap(), Vec::<String>::new());
+            assert_eq!(snap.audio_tracks.len(), if single { 1 } else { 2 });
+            // The tone peaks at 8192: half of it in the microphone, and one half more or less in the mix.
+            let peaks = if single { vec![4000..12_400] } else { vec![8100..8300, 4000..4200] };
+            for (track, expected) in snap.audio_tracks.iter().zip(peaks) {
+                let second = &track[track.len() / 2..];
+                let peak = second.iter().flat_map(|p| p.data.chunks_exact(2)).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap();
+                println!("single={single} peak={peak}");
+                assert!(expected.contains(&peak), "{peak} is not in {expected:?}");
+                assert!(track.windows(2).all(|w| w[1].pts > w[0].pts && w[1].pts - w[0].pts < SECOND / 10));
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        tone.join().unwrap().unwrap();
+    }
+
     /// Windows used to unload GraphicsCapture.dll under its own threads and crash the whole process.
     #[test]
     #[ignore]
