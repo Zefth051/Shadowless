@@ -2,10 +2,12 @@
 //!
 //! Track 0: System loopback (`eRender` + `AUDCLNT_STREAMFLAGS_LOOPBACK`).
 //! Track 1: Microphone (`eCapture`).
+//! [`AudioSettings::single`] mixes both into track 0.
 //!
 //! Level, mute and device changes reach a running capture through the shared [`AudioSettings`].
 
 use crate::capture::describe;
+use crate::mix::Mixer;
 use crate::ring::{AudioPacket, ReplayRing};
 use crate::{qpc_now, SECOND};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +52,15 @@ impl Default for TrackSettings {
 pub struct AudioSettings {
     pub system: TrackSettings,
     pub mic: TrackSettings,
+    /// Both in one track instead of one each. Fixed when the capture starts.
+    pub single: bool,
+}
+
+impl AudioSettings {
+    /// How many audio tracks the clip has.
+    pub fn tracks(&self) -> usize {
+        if self.single { 1 } else { 2 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -478,8 +489,8 @@ fn is_communications_device(enumerator: Option<&IMMDeviceEnumerator>, flow: EDat
         .is_some_and(|communications| communications == id)
 }
 
-/// Runs WASAPI capture for Track 0 (system loopback) and Track 1 (microphone) until `stop` is set.
-/// `warn`: something the user should know, while both tracks go on.
+/// Runs WASAPI capture of the PC and the microphone until `stop` is set. `ring` has [`AudioSettings::tracks`] tracks.
+/// `warn`: something the user should know, while the recording goes on.
 pub fn run_audio_capture(
     ring: Arc<Mutex<ReplayRing>>,
     settings: Arc<Mutex<AudioSettings>>,
@@ -497,16 +508,25 @@ pub fn run_audio_capture(
         (WasapiTrack::new(eRender, initial.system, start), "system", "The chosen audio output is not available. Recording the Windows default output."),
         (WasapiTrack::new(eCapture, initial.mic, start), "mic", "The chosen microphone is not available. Recording the Windows default microphone."),
     ];
+    // With a single track, both inputs share its mixer. A disabled input is silence, so the track is always written.
+    let mut mixers = if initial.single { vec![Mixer::new(start, 2)] } else { vec![Mixer::new(start, 1), Mixer::new(start, 1)] };
+    let place = |index: usize| if initial.single { (0, index) } else { (index, 0) };
+    for index in 0..tracks.len() {
+        let (output, input) = place(index);
+        mixers[output].join(input, start);
+    }
 
     let mut next_levels = Instant::now() + LEVELS_EVERY;
-    while !stop.load(Ordering::Relaxed) {
+    loop {
         std::thread::sleep(POLL);
+        let stopping = stop.load(Ordering::Relaxed);
         let wanted = settings.lock().unwrap().clone();
         let mut packets = Vec::new();
         for (index, (track, name, missing)) in tracks.iter_mut().enumerate() {
             track.set(if index == 0 { &wanted.system } else { &wanted.mic });
             let (fell_back, open) = (track.fell_back, track.device.as_ref().map(|d| d.id.clone()));
-            if let Some(err) = track.poll(enumerator.as_ref(), |p| packets.push((index, p))) {
+            let (output, input) = place(index);
+            if let Some(err) = track.poll(enumerator.as_ref(), |p| mixers[output].push(input, &p, &mut |p| packets.push((output, p)))) {
                 log(&format!("WASAPI {name} audio: {err}"));
             }
             if track.fell_back && !fell_back {
@@ -526,19 +546,24 @@ pub fn run_audio_capture(
                 _ => {}
             }
         }
+        for (output, mixer) in mixers.iter_mut().enumerate() {
+            let mut send = |p| packets.push((output, p));
+            if stopping { mixer.flush(&mut send) } else { mixer.drain(&mut send) }
+        }
         if !packets.is_empty() {
             let mut guard = ring.lock().unwrap();
-            for (index, packet) in packets {
-                guard.push_audio(index, packet);
+            for (output, packet) in packets {
+                guard.push_audio(output, packet);
             }
         }
-        // Also at the end, when the loop leaves.
-        let stopping = stop.load(Ordering::Relaxed);
         if stopping || Instant::now() >= next_levels {
             next_levels = Instant::now() + LEVELS_EVERY;
             for (track, name, _) in tracks.iter().filter(|(track, ..)| track.settings.enabled) {
                 log(&format!("levels track={name} {}", track.levels.describe(&track.timeline)));
             }
+        }
+        if stopping {
+            return;
         }
     }
 }

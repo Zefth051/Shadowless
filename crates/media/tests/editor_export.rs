@@ -93,6 +93,41 @@ fn merge_audio_mixes_the_selected_tracks_into_one() {
     assert!(matches!(service.export(one, &CancellationToken::new(), |_| {}), Err(MediaError::InvalidSource(_))));
 }
 
+/// What Windows records with one track: a single AAC stream without a title, tagged as the PC and the microphone together.
+#[test]
+fn a_clip_with_one_mixed_track_exports_in_every_mode() {
+    use shadowless_media::{AudioExportMode, AudioLayout, LayoutGroup, LayoutStream};
+    let Some((dir, service, tools)) = setup() else { return };
+    let cancel = CancellationToken::new();
+    let source = dir.path().join("single.mp4");
+    let status = Command::new(&tools.ffmpeg)
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(dir.path().join("a.mp4"))
+        .args(["-map", "0:v", "-map", "0:a:0", "-c", "copy", "-metadata:s:a:0", "title=", "-metadata:s:a:0", "handler_name=SoundHandler", "-y"])
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let tracks = |path: &Path| service.probe(path, &cancel).unwrap().streams.iter().filter(|s| s.kind == StreamKind::Audio).count();
+    assert_eq!(tracks(&source), 1);
+
+    let plain = ExportSettings::default();
+    let out = service.export(request(&source, &plain, false, Destination::NewFile, TrimMode::Fast), &cancel, |_| {}).unwrap();
+    assert_eq!(tracks(&out), 1, "before the clip is tagged");
+
+    let layout = AudioLayout {
+        version: 1,
+        groups: vec![LayoutGroup { id: "mixed".into(), name: "Mixed audio".into(), individual: false }],
+        streams: vec![LayoutStream { audio_index: 0, group_id: "mixed".into(), sources: vec!["system".into(), "mic".into()] }],
+    };
+    service.write_audio_layout(&source, &layout, &cancel).unwrap();
+    for audio_mode in [AudioExportMode::Streams, AudioExportMode::Grouped, AudioExportMode::Individual, AudioExportMode::SingleMix] {
+        let settings = ExportSettings { audio_mode, ..Default::default() };
+        let out = service.export(request(&source, &settings, false, Destination::NewFile, TrimMode::Fast), &cancel, |_| {}).unwrap();
+        assert_eq!(tracks(&out), 1, "{audio_mode:?}");
+    }
+}
+
 #[test]
 fn overwrite_replaces_the_original_atomically_and_leaves_no_work_files() {
     let Some((dir, service, _)) = setup() else { return };

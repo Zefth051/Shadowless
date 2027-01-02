@@ -2,7 +2,7 @@
 //! (WGC / DXGI + D3D11 + Media Foundation + WASAPI). Zero `.NET`, zero `libobs`.
 
 use contracts::{
-    AudioCapabilities, AudioConfig, AudioEntry, AudioEntryKind, AudioPlan, BackendError, Capabilities, CaptureBackend,
+    AudioCapabilities, AudioConfig, AudioEntry, AudioEntryKind, AudioMode, AudioPlan, BackendError, Capabilities, CaptureBackend,
     CaptureCapabilities, CaptureConfig, CaptureMode, EffectiveCapture, Event, EventSink, LiveGainRoles, Monitor,
     Range, Resolution, WindowsCaptureCapabilities,
 };
@@ -197,7 +197,8 @@ fn audio_settings(audio: &AudioConfig) -> AudioSettings {
     };
     let levels = &audio.levels;
     AudioSettings {
-        system: track(true, &audio.output_device, levels.system_gain, levels.system_mute, 0),
+        single: audio.mode == AudioMode::Single,
+        system: track(audio.system_enabled.unwrap_or(true), &audio.output_device, levels.system_gain, levels.system_mute, 0),
         mic: track(
             audio.mic_enabled.unwrap_or(true),
             &audio.input_device,
@@ -414,6 +415,11 @@ mod tests {
         settings.set("mic_mute", "on").unwrap();
         let audio = used(&settings);
         assert_eq!((audio.system.gain, audio.mic.gain, audio.mic.enabled), (0.5, 0.0, true), "a muted track is still written");
+        assert!(!audio.single && audio.system.enabled);
+        settings.set("audio_mode", "single").unwrap();
+        settings.set("system_audio", "off").unwrap();
+        let audio = used(&settings);
+        assert!(audio.single && !audio.system.enabled);
     }
 
     #[test]

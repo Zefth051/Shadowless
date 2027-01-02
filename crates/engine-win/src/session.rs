@@ -470,9 +470,9 @@ fn run_session(
     );
 
     let ring = Arc::new(Mutex::new(match &config.record_to {
-        Some(_) => ReplayRing::for_recording(2),
+        Some(_) => ReplayRing::for_recording(config.audio.tracks()),
         None => init!(
-            ReplayRing::new(config.storage, config.replay_secs.max(5), 2, &config.temp_dir),
+            ReplayRing::new(config.storage, config.replay_secs.max(5), config.audio.tracks(), &config.temp_dir),
             "ReplayRing::new"
         ),
     }));

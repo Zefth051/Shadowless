@@ -231,7 +231,7 @@ fn run() {
     let audio_ring = ring.clone();
     let audio_stop = stop.clone();
     let track = |enabled| audio::TrackSettings { enabled, ..Default::default() };
-    let audio_settings = Arc::new(Mutex::new(audio::AudioSettings { system: track(sys_audio), mic: track(mic_audio) }));
+    let audio_settings = Arc::new(Mutex::new(audio::AudioSettings { system: track(sys_audio), mic: track(mic_audio), ..Default::default() }));
     let audio_thread = std::thread::spawn(move || {
         let log = |msg: &str| eprintln!("{msg}");
         audio::run_audio_capture(audio_ring, audio_settings, audio_stop, log, log);

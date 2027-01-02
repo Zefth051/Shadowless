@@ -28,6 +28,8 @@ pub mod capture;
 #[cfg(windows)]
 pub mod encode;
 #[cfg(windows)]
+mod mix;
+#[cfg(windows)]
 pub mod mux;
 #[cfg(windows)]
 pub mod priority;

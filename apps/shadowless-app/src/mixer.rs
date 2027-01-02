@@ -633,7 +633,8 @@ fn build_groups_from_layout(layout: &AudioLayout, tracks: &[TrackDescriptor]) ->
         let expandable = canonical.can_expand() && any_individual && has_app_stems;
         groups.push(MixerGroup {
             id: canonical,
-            label: canonical.label().to_string(),
+            // A clip recorded as one track has the microphone in it too: "PC" would be wrong.
+            label: if matching_lgs.iter().all(|lg| lg.id == "mixed") { "Mixed audio" } else { canonical.label() }.to_string(),
             contributing_apps,
             volume: 1.0,
             muted: false,
@@ -831,6 +832,20 @@ mod tests {
                 title: t.to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_clip_recorded_as_one_track_is_one_mixed_row() {
+        let layout = AudioLayout {
+            version: 1,
+            groups: vec![LayoutGroup { id: "mixed".into(), name: "Mixed audio".into(), individual: false }],
+            streams: vec![LayoutStream { audio_index: 0, group_id: "mixed".into(), sources: vec!["system".into(), "mic".into()] }],
+        };
+        let mixer = SharedMixer::from_tracks(&tracks(&[""]), Some(&layout));
+        let rows = mixer.visible_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Mixed audio");
+        assert!(!rows[0].expandable);
     }
 
     #[test]
