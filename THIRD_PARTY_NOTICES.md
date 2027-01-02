@@ -96,6 +96,14 @@ around `deep_filter` (pure-Rust `tract` inference engine pinned to `0.21.4`) int
 are in `licenses/linux/0.4/gpu-screen-recorder/source-licenses/external_licenses/deepfilternet/`
 and `licenses/linux/0.4/CRATES.md`.
 
+## nnnoiseless (Windows microphone noise suppression)
+
+- Project: https://github.com/jneem/nnnoiseless (version `0.5.2`), a Rust port of RNNoise
+- License: BSD 3-Clause
+
+`crates/engine-win` uses it without its command line tools. Its license and the notices of the crates
+it needs are in `licenses/third-party/ffmpeg/rust/CRATE_NOTICES.txt`.
+
 ## Crust (Windows capture reference patterns)
 
 - Project: https://github.com/kleo6647/Crust

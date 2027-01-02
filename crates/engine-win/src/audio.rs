@@ -7,6 +7,7 @@
 //! Level, mute and device changes reach a running capture through the shared [`AudioSettings`].
 
 use crate::capture::describe;
+use crate::denoise::Denoiser;
 use crate::mix::Mixer;
 use crate::ring::{AudioPacket, ReplayRing};
 use crate::{qpc_now, SECOND};
@@ -24,7 +25,7 @@ pub const SAMPLE_RATE: i64 = 48_000;
 pub const CHANNELS: u16 = 2;
 pub const BLOCK_ALIGN: i64 = 4; // stereo S16LE
 
-const DRIFT_TOLERANCE: i64 = SECOND / 25; // 40 ms
+pub(crate) const DRIFT_TOLERANCE: i64 = SECOND / 25; // 40 ms
 const POLL: Duration = Duration::from_millis(20);
 /// Polls between two checks of which device should be open (1 s), and between two attempts to open one (200 ms).
 const DEVICE_CHECK_POLLS: u32 = 50;
@@ -59,11 +60,13 @@ pub struct AudioSettings {
     pub single: bool,
     /// Adds the output Windows uses for calls to the PC audio when it is another device.
     pub communications: bool,
+    /// Removes noise from the microphone. Fixed when the capture starts.
+    pub noise_suppression: bool,
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { system: TrackSettings::default(), mic: TrackSettings::default(), single: false, communications: true }
+        Self { system: TrackSettings::default(), mic: TrackSettings::default(), single: false, communications: true, noise_suppression: false }
     }
 }
 
@@ -292,6 +295,7 @@ struct WasapiTrack {
     last_error: String,
     polls: u32,
     levels: Levels,
+    denoiser: Option<Denoiser>,
 }
 
 /// The format the device works in and what kind of device it is, without its name.
@@ -378,6 +382,7 @@ impl WasapiTrack {
             last_error: String::new(),
             polls: 0,
             levels: Levels::default(),
+            denoiser: None,
         }
     }
 
@@ -474,18 +479,25 @@ impl WasapiTrack {
                 let pcm = if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
                     vec![0u8; byte_len]
                 } else {
-                    let mut pcm = std::slice::from_raw_parts(ptr, byte_len).to_vec();
+                    let pcm = std::slice::from_raw_parts(ptr, byte_len).to_vec();
                     self.levels.received(&pcm);
-                    apply_gain(&mut pcm, self.gain, self.settings.gain);
-                    self.levels.recorded(&pcm);
                     pcm
                 };
                 if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32) != 0 {
                     self.levels.discontinuities += 1;
                 }
-                self.gain = self.settings.gain;
-                self.timeline.push(ts, &pcm, on_packet);
                 dev.capture.ReleaseBuffer(frames)?;
+                // Before the gain: the noise is easier to tell apart while nothing is clipped.
+                let ready = match &mut self.denoiser {
+                    Some(denoiser) => denoiser.push(ts, &pcm),
+                    None => vec![(ts, pcm)],
+                };
+                for (ts, mut pcm) in ready {
+                    apply_gain(&mut pcm, self.gain, self.settings.gain);
+                    self.gain = self.settings.gain;
+                    self.levels.recorded(&pcm);
+                    self.timeline.push(ts, &pcm, on_packet);
+                }
             }
         }
         Ok(())
@@ -651,6 +663,7 @@ pub fn run_audio_capture(
         (WasapiTrack::new(eRender, initial.system.clone(), start), "system", "The chosen audio output is not available. Recording the Windows default output."),
         (WasapiTrack::new(eCapture, initial.mic.clone(), start), "mic", "The chosen microphone is not available. Recording the Windows default microphone."),
     ];
+    tracks[1].0.denoiser = initial.noise_suppression.then(Denoiser::new);
     let mut communications = Communications { track: None, last_used: Instant::now(), last_error: String::new(), polls: 0 };
     // With a single track, both inputs share its mixer. A disabled input is silence, so the track is always written.
     // The output for calls is one more input of the first one, and only while it is open.
@@ -750,6 +763,14 @@ pub(crate) mod tests {
 
     /// Plays a 440 Hz tone with this peak on one output, until `stop`.
     pub(crate) fn play_tone(output: &str, peak: f32, stop: &AtomicBool) -> Result<()> {
+        play(output, stop, |frame| {
+            let phase = (frame * 440 % SAMPLE_RATE as u64) as f32 / SAMPLE_RATE as f32;
+            (phase * std::f32::consts::TAU).sin() * peak * 32767.0
+        })
+    }
+
+    /// Plays what `sample` gives for each frame, in the range of an `i16`, until `stop`.
+    pub(crate) fn play(output: &str, stop: &AtomicBool, mut sample: impl FnMut(u64) -> f32) -> Result<()> {
         let _com = Com::start();
         unsafe {
             let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -771,9 +792,8 @@ pub(crate) mod tests {
             while !stop.load(Ordering::Relaxed) {
                 let free = size - client.GetCurrentPadding()?;
                 let out = std::slice::from_raw_parts_mut(render.GetBuffer(free)?.cast::<[i16; 2]>(), free as usize);
-                for sample in out {
-                    let phase = (frame * 440 % SAMPLE_RATE as u64) as f32 / SAMPLE_RATE as f32;
-                    *sample = [((phase * std::f32::consts::TAU).sin() * peak * 32767.0) as i16; 2];
+                for both in out {
+                    *both = [sample(frame) as i16; 2];
                     frame += 1;
                 }
                 render.ReleaseBuffer(free, 0)?;

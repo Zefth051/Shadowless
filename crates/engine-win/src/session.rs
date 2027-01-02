@@ -915,7 +915,7 @@ mod tests {
             // The microphone hears the same tone a little later. At half its level it can never cancel it.
             let track = |id: &str, gain| TrackSettings { enabled: true, device: Some(id.to_owned()), gain };
             // The output for calls may be the real one of this PC.
-            config.audio = AudioSettings { single, communications: false, system: track(&output, 1.0), mic: track(&input, 0.5) };
+            config.audio = AudioSettings { single, communications: false, system: track(&output, 1.0), mic: track(&input, 0.5), ..Default::default() };
             let ((diag, diags), (error, errors)) = (collector(), collector());
             let warned = error.clone();
             let session = CaptureSession::start(config, move |m| diag(m), move |m| warned(m), |_| {}, move |m| error(m)).unwrap();
@@ -940,6 +940,78 @@ mod tests {
         }
         stop.store(true, Ordering::Relaxed);
         tone.join().unwrap().unwrap();
+    }
+
+    /// A voice with room noise through the virtual cable, without and with noise suppression. The PC track records what is
+    /// played, so each microphone track is compared with it. Same variables as the test above.
+    #[test]
+    #[ignore]
+    fn real_noise_suppression_keeps_the_voice_whole() {
+        let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let dir = PathBuf::from(env("SHADOWLESS_TEST_OUT"));
+        let monitor = display::list_monitors().into_iter().find(|m| m.name.contains(&env("SHADOWLESS_TEST_MONITOR"))).expect("no such monitor");
+        let device = |output: bool, name: String| {
+            audio::list_devices().unwrap().into_iter().find(|d| d.output == output && d.name.starts_with(&name)).expect("no such device").id
+        };
+        let (output, input) = (device(true, env("SHADOWLESS_TEST_OUTPUT")), device(false, env("SHADOWLESS_TEST_INPUT")));
+        let stop = Arc::new(AtomicBool::new(false));
+        let player = thread::spawn({
+            let (output, stop) = (output.clone(), stop.clone());
+            let mut room = crate::denoise::tests::noise(1500.0);
+            move || audio::tests::play(&output, &stop, |frame| crate::denoise::tests::voice(frame, 16_000.0) + room())
+        });
+        let rms = crate::denoise::tests::rms;
+        for noise_suppression in [false, true] {
+            let mut config = config(&dir, CaptureMethod::Auto, None, 8_000);
+            config.monitor_id = monitor.id.clone();
+            let track = |id: &str| TrackSettings { enabled: true, device: Some(id.to_owned()), gain: 1.0 };
+            config.audio = AudioSettings { single: false, communications: false, system: track(&output), mic: track(&input), noise_suppression };
+            let ((diag, diags), (error, errors)) = (collector(), collector());
+            let warned = error.clone();
+            let session = CaptureSession::start(config, move |m| diag(m), move |m| warned(m), |_| {}, move |m| error(m)).unwrap();
+            thread::sleep(Duration::from_secs(10));
+            let snap = session.ring.lock().unwrap().snapshot().unwrap();
+            let clip = dir.join(if noise_suppression { "noise-on.mp4" } else { "noise-off.mp4" });
+            let _ = std::fs::remove_file(&clip);
+            session.save_clip(clip).unwrap();
+            session.stop();
+            println!("{}", diags.lock().unwrap().iter().filter(|m| m.starts_with("levels")).cloned().collect::<Vec<_>>().join("\n"));
+            assert_eq!(*errors.lock().unwrap(), Vec::<String>::new());
+
+            // Both tracks from the same moment, without the first seconds.
+            let from = snap.audio_tracks.iter().map(|t| t[0].pts).max().unwrap() + 3 * SECOND;
+            let [pc, mic] = [0, 1].map(|index: usize| {
+                let track = &snap.audio_tracks[index];
+                let time = |bytes: usize| (bytes / 4) as i64 * SECOND / 48_000;
+                assert!(track.windows(2).all(|w| (w[1].pts - w[0].pts - time(w[0].data.len())).abs() < SECOND / 1000), "a gap in track {index}");
+                let samples: Vec<f32> = track.iter().flat_map(|p| p.data.chunks_exact(4)).map(|f| f32::from(i16::from_le_bytes([f[0], f[1]]))).collect();
+                samples[((from - track[0].pts) * 48_000 / SECOND) as usize..].to_vec()
+            });
+            // How much later the microphone hears the cable, from 200 ms before to 400 ms after.
+            let pc = &pc[9_600..];
+            let score = |lag: usize| (0..48_000).step_by(7).map(|i| mic[i + lag] * pc[i]).sum::<f32>();
+            let shift = (0..28_800).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap();
+            let (mic, lag) = (&mic[shift..], shift as i64 - 9_600);
+            let blocks: Vec<(f32, f32)> = pc.chunks_exact(960).zip(mic.chunks_exact(960)).map(|(pc, mic)| (rms(pc), rms(mic))).collect();
+            let voice: Vec<f32> = blocks.iter().filter(|(pc, _)| *pc > 1500.0).map(|(pc, mic)| mic / pc).collect();
+            let pauses: Vec<f32> = blocks.iter().filter(|(pc, _)| *pc < 400.0).map(|(pc, mic)| mic / pc).collect();
+            let average = |list: &[f32]| list.iter().sum::<f32>() / list.len() as f32;
+            let weakest = voice.iter().copied().fold(f32::MAX, f32::min);
+            // A click is a corner that the sound itself does not have.
+            let corner = |sound: &[f32]| sound.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max);
+            let (heard, played) = (corner(mic), corner(pc));
+            println!("noise_suppression={noise_suppression} lag_ms={:.1} voice: blocks={} average={:.2} weakest={weakest:.2} pauses: blocks={} average={:.3} corner={heard:.0} played={played:.0}",
+                lag as f32 / 48.0, voice.len(), average(&voice), pauses.len(), average(&pauses));
+            assert!(voice.len() > 100 && pauses.len() > 20);
+            assert!(average(&voice) > 0.8 && weakest > 0.4, "the voice is cut");
+            assert!(heard < played * 1.5, "a click");
+            assert!(if noise_suppression { average(&pauses) < 0.3 } else { average(&pauses) > 0.8 });
+            // The start of each track moves by some 50 ms from one capture to the next, also without noise suppression.
+            // The tests of `denoise` check its exact time.
+            assert!(lag.abs() < 4_800, "the voice moved");
+        }
+        stop.store(true, Ordering::Relaxed);
+        player.join().unwrap().unwrap();
     }
 
     /// Windows used to unload GraphicsCapture.dll under its own threads and crash the whole process.

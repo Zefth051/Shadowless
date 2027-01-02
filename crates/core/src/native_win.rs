@@ -199,6 +199,7 @@ fn audio_settings(audio: &AudioConfig) -> AudioSettings {
     AudioSettings {
         single: audio.mode == AudioMode::Single,
         communications: audio.communications.unwrap_or(true),
+        noise_suppression: levels.mic_noise_suppression.unwrap_or(false),
         // Always on: the Windows settings have a mute but no switch, so a stored "off" could not be undone there.
         system: track(true, &audio.output_device, levels.system_gain, levels.system_mute, 0),
         mic: track(
@@ -423,6 +424,11 @@ mod tests {
         settings.set("system_audio", "off").unwrap();
         let audio = used(&settings);
         assert!(audio.single && audio.system.enabled && audio.communications, "a stored off cannot silence the PC");
+        // "rnnoise" was a choice of older versions.
+        for (value, on) in [("rnnoise", true), ("off", false), ("on", true)] {
+            settings.set("mic_noise_suppression", value).unwrap();
+            assert_eq!(used(&settings).noise_suppression, on, "{value}");
+        }
         settings.set("communications_audio", "off").unwrap();
         assert!(!used(&settings).communications && settings.line().contains(" communications_audio=off"));
     }

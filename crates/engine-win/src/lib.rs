@@ -26,6 +26,8 @@ pub mod audio;
 #[cfg(windows)]
 pub mod capture;
 #[cfg(windows)]
+mod denoise;
+#[cfg(windows)]
 pub mod encode;
 #[cfg(windows)]
 mod mix;
