@@ -120,8 +120,6 @@ export component SegmentStrip inherits Rectangle {
     in property <[string]> values;
     in property <string> current;
     in property <bool> enabled: true;
-    // Options that are shown but cannot be chosen here (same order; missing means available).
-    in property <[bool]> unavailable;
     callback picked(string);
     height: 32px;
     border-radius: 9px;
@@ -133,7 +131,6 @@ export component SegmentStrip inherits Rectangle {
         spacing: 2px;
         for label[i] in root.labels : Rectangle {
             border-radius: 7px;
-            opacity: root.unavailable[i] ? 0.35 : 1.0;
             background: root.values[i] == root.current ? Theme.accent-chip-bg : (seg.has-hover && seg.enabled ? Theme.chip : transparent);
             border-width: 1px;
             border-color: root.values[i] == root.current ? Theme.accent-dim : transparent;
@@ -144,7 +141,7 @@ export component SegmentStrip inherits Rectangle {
             accessible-enabled: seg.enabled;
             accessible-action-default => { if (seg.enabled) { root.picked(root.values[i]); } }
             Text { text: label; font-size: 11.5px; font-weight: 700; color: root.values[i] == root.current ? Theme.accent : Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
-            seg := TouchArea { enabled: root.enabled && !root.unavailable[i]; clicked => { root.picked(root.values[i]); } }
+            seg := TouchArea { enabled: root.enabled; clicked => { root.picked(root.values[i]); } }
         }
     }
 }

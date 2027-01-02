@@ -3337,12 +3337,15 @@ mod editor_ui_shots {
         capture_shot(&window, 1280, 900, "dashboard-windows-volume.png");
         window.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
         window.set_page("settings".into());
+        window.set_advanced_app_audio(false);
         window.set_settings_category(3);
         capture_shot(&window, 1280, 900, "settings-audio-windows.png");
         window.set_settings_category(2);
         capture_shot(&window, 1280, 900, "settings-video-locked.png");
         window.set_replay(false);
         capture_shot(&window, 1280, 900, "settings-video-idle.png");
+        window.set_setting_codec("h264".into());
+        capture_shot(&window, 1280, 900, "settings-video-h264.png");
     }
 
     /// The Windows engine records one track or two, so the choice must work here, except while it captures.
@@ -3365,7 +3368,7 @@ mod editor_ui_shots {
         window.on_stage_setting(move |key, value| seen.borrow_mut().push(format!("{key}={value}")));
         let click = || {
             capture_shot(&window, 1280, 900, "settings-recording-mode.png");
-            let (position, button) = (slint::LogicalPosition::new(530.0, 754.0), slint::platform::PointerEventButton::Left);
+            let (position, button) = (slint::LogicalPosition::new(541.0, 574.0), slint::platform::PointerEventButton::Left);
             window.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
             window.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
         };

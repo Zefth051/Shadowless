@@ -48,13 +48,13 @@ export component AudioSection inherits VerticalLayout {
     callback exclusion-changed(string, bool);
     property <bool> show-excluded;
     property <string> mode: root.prefs[15];
-    // The Windows engine keeps the tracks it started with, like the microphone switch.
+    // The Windows engine keeps the tracks and the noise suppression it started with, like the microphone switch.
     property <bool> mode-enabled: root.windows ? root.mic-enabled : root.enabled;
     callback stage(string, string);
     callback stage-audio(string, string);
     spacing: 8px;
     SectionHeader { text: @tr("AUDIO"); }
-    if root.windows : SettingsNotice { text: @tr("Devices and boost also change while capturing. The dimmed options are not available on Windows yet."); }
+    if root.windows : SettingsNotice { text: @tr("Devices and boost also change while capturing."); }
     if root.windows : SettingsGroup {
         VerticalLayout {
             ToggleRow { divider: false; label: @tr("Record microphone"); enabled: root.mic-enabled; checked: root.mic; toggled(v) => { root.stage("mic", v ? "on" : "off"); } }
@@ -88,37 +88,22 @@ export component AudioSection inherits VerticalLayout {
                 enabled: root.live-enabled;
                 DarkCombo { enabled: root.live-enabled; labels: ["0 dB", "5 dB", "10 dB", "15 dB", "20 dB"]; values: ["0", "5", "10", "15", "20"]; current: root.boost-label(root.prefs[6]); picked(v) => { root.stage("mic_boost_db", v); } }
             }
-            StackedRow {
-                label: @tr("Noise suppression");
-                help-body: @tr("Off: raw microphone audio. Gate-only: mutes background noise below the sensitivity threshold with near-zero CPU. DeepFilterNet3: neural noise suppression that automatically bypasses inference during silence.");
-                enabled: root.enabled;
-                SegmentStrip {
-                    enabled: root.enabled;
-                    labels: [@tr("Off"), @tr("Gate-only"), "DeepFilterNet3"];
-                    values: ["off", "gate", "dfn3"];
-                    current: root.ns-enabled ? "dfn3" : ((root.auto-sens || root.manual-sens-db > -60) ? "gate" : "off");
-                    picked(v) => {
-                        if (v == "off") {
-                            root.stage("mic_noise_suppression", "off");
-                            root.stage("mic_auto_sensitivity", "off");
-                            root.stage("mic_sensitivity_db", "-60");
-                        } else if (v == "gate") {
-                            root.stage("mic_noise_suppression", "off");
-                            root.stage("mic_auto_sensitivity", "on");
-                        } else {
-                            root.stage("mic_noise_suppression", "on");
-                        }
-                    }
-                }
-            }
             ToggleRow {
+                label: @tr("Noise suppression");
+                hint: @tr("Reduces background noise, such as fans, in your microphone.");
+                enabled: root.mode-enabled;
+                checked: root.ns-enabled;
+                toggled(v) => { root.stage("mic_noise_suppression", v ? "on" : "off"); }
+            }
+            // The Windows engine has no gate, AAC is its only codec and it chooses the audio bitrate.
+            if !root.windows : ToggleRow {
                 label: @tr("Automatic input sensitivity");
                 hint: @tr("Automatically mutes background noise when you are not speaking");
                 enabled: root.enabled;
                 checked: root.auto-sens;
                 toggled(v) => { root.stage("mic_auto_sensitivity", v ? "on" : "off"); }
             }
-            VerticalLayout {
+            if !root.windows : VerticalLayout {
                 opacity: root.enabled ? 1.0 : 0.4;
                 Rectangle { height: 1px; Rectangle { x: 13px; width: parent.width - 26px; background: Theme.divider; } }
                 VerticalLayout {
@@ -252,13 +237,13 @@ export component AudioSection inherits VerticalLayout {
                 Text { text: root.tracks-summary; font-size: 12px; font-weight: 700; color: Theme.text; wrap: word-wrap; }
                 if root.mode-notice != "" : Text { text: root.mode-notice; font-size: 11.5px; color: Theme.error; wrap: word-wrap; }
             }
-            SettingRow {
+            if !root.windows : SettingRow {
                 label: @tr("Audio codec");
                 help-body: @tr("AAC saves as MP4 and works with almost every player and editor. Opus is efficient and sounds good at lower bitrates, but uses MKV and may need a modern editor.");
                 enabled: root.enabled;
                 DarkCombo { enabled: root.enabled; labels: ["AAC", "Opus"]; values: ["aac", "opus"]; current: root.prefs[7] == "opus" ? "Opus" : "AAC"; picked(v) => { root.stage("audio_codec", v); } }
             }
-            SettingRow {
+            if !root.windows : SettingRow {
                 label: @tr("Audio bitrate");
                 help-body: @tr("Per track. Auto lets the recorder choose. A higher value costs about 0.7 MB per minute for every 96 kbps and per track.");
                 enabled: root.enabled;
