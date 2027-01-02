@@ -1,4 +1,8 @@
-# Handoff: v0.1.1, block 7 (anti-cheat safety) and review of block 1
+# Handoff archive
+
+Finished sprints, newest first.
+
+## v0.1.1, block 7 (anti-cheat safety) and review of block 1
 
 - **Goal:** no risk of a sanction for players, no fight with the EA Javelin splash, and block 1 checked against the owner's list.
 - **Done when:** the owner passes the list under Open on a real PC.
@@ -23,10 +27,6 @@
   - Setup over an installed version, uninstall, cancelled uninstall. Open folder with RustyFiles. A laptop with two GPUs.
   - Older open points: `HANDOFF-ARCHIVE.md`.
 - **From/To:** Claude Code to the owner, 2027-01-02.
-
-# Handoff archive
-
-Finished sprints, newest first.
 
 ## v0.1.1, block 6 (end of clips, track migration, cancelled uninstall)
 
