@@ -111,18 +111,19 @@ Reconciled on 2026-11-17 against both branches' changelogs and logs.
   - Linux: done. Opt-in, near-lossless HEVC with `ffprobe` and SSIM checks before a
     replacement; long-run behavior is unverified.
   - Windows: open.
-- [x] ~~Allow saving replay clips during continuous recording.~~
+- [ ] Allow saving replay clips during continuous recording.
   - Linux: done (one GSR process).
-  - Windows: done (shared encoders, shared pause). Native lifecycle QA exists; actual
-    Windows execution is pending.
+  - Windows: open. Only the OBS engine had it. The native engine of 0.1.0 runs a replay or a
+    recording, not both.
 - [ ] Complete separate audio tracks and independent controls for PC, game, music and
   microphone. Define PC as the remainder when app sources are separated.
   - Linux: done. Four-track mode with independent Game and Music levels, dynamic
     application discovery, and editor playback and export of every track. Live PipeWire
     isolation and a real four-track capture are unverified.
-  - Windows: partial. Per-application routing to tracks 1-6, a System track for "all
-    audio except the selected apps", and microphone fallback; there is no PC/Game/Music/
-    Microphone role model. Real audio verification is pending.
+  - Windows: partial. The native engine records PC and microphone on two tracks or mixed into
+    one, and adds the output for calls to the PC track. Per-application tracks are open.
+- [ ] Windows: record audio in the device's own format, if real diagnostics show that the
+  conversion by Windows causes noise or silence.
 - [ ] Add camera capture from local webcams (V4L2 on Linux) and compatible virtual-camera
   sources, including Camo/DroidCam-style network cameras. Assess source discovery,
   synchronization, permissions and platform support before choosing the capture path.
@@ -173,7 +174,7 @@ scroll crash remains under investigation, without a speculative fix.
 
 ## Recording, audio and Discord follow-up — 2026-11-16
 
-- [x] ~~Implement Windows replay saves during continuous recording using shared encoders.~~ Native lifecycle and WPF control QA added; actual Windows execution remains pending.
+- [x] ~~Implement Windows replay saves during continuous recording using shared encoders.~~ In the OBS engine only; the native engine does not have it yet. Native lifecycle and WPF control QA added; actual Windows execution remains pending.
 - [x] ~~Add Windows recording Pause/Resume and retain the same recording file.~~ Pause also pauses shared replay capture; clip saves are disabled until resume. Forced/failed finalization is reported as an error.
 - [x] ~~Implement basic Discord Rich Presence on both platform branches.~~ Uses public Application ID `1571906955054948393` and sends capture state, a recognized game name and public artwork through local IPC, without a timer or periodic unchanged updates. Client absence does not block capture. Protocol fixtures exist; real Discord verification is pending.
 - [ ] Run Windows Release build, `--recording-replay`, `--recording-controls`, and `tools/DiscordPresenceQa` on a supported host. The current environment lacks .NET and PowerShell.

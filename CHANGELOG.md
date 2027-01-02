@@ -4,13 +4,23 @@ All notable user-facing changes are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **Call audio (Windows):** voice chat that plays on the communications device of Windows is recorded with the PC audio. Turn it off in **Settings > Audio** if a virtual mixer such as Sonar causes an echo.
+
 ### Improved
+
+- **Support report (Windows):** it has the Windows build, graphics adapters, capture method, error codes, and audio formats and levels, without names of devices or personal paths.
+- **Yellow border (Windows):** when Windows keeps its border around the capture, **Settings > Video** says why and what to do.
+- **Microphone (Windows):** a notification says when it cannot be opened, instead of recording silence without a word.
 
 - **Sounds:** capture changes and errors have a quiet sound too, for games in exclusive fullscreen that hide every notification. The switch is in **Settings > Appearance**.
 - **Diagnostics:** the log shows the graphics adapter, the capture method, the Windows build, and how many frames were captured, encoded and dropped.
 
 ### Fixed
 
+- **Single track (Windows):** the option mixes the PC and the microphone into one track, with their levels and mutes, and without clipping. It used to record two tracks.
+- **Broken clips (Windows):** a clip appears only when it is complete, so a crash while saving leaves no broken file.
 - **Choppy clips in demanding games (Windows):** clips keep their frame rate when the game uses all of the GPU, and saving one no longer pauses the capture.
 - **Capture error `0x887A0004` (Windows):** when Windows refuses Desktop Duplication, Shadowless captures with Windows Graphics Capture instead.
 - **Open folder (Windows):** it works with file managers other than Explorer.
