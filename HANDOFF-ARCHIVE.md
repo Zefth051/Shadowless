@@ -2,6 +2,31 @@
 
 Finished sprints, newest first.
 
+## v0.1.1, block 6 (end of clips, track migration, cancelled uninstall)
+
+- **Goal:** check three review findings before closing 0.1.1, and fix the real ones.
+- **Done when:** the owner validates the package below.
+- **Files:** `crates/engine-win/src/{session,ring}.rs` (`complete`, `ReplayRing::extend`), `installer/Shadowless.iss` (`CurUninstallStepChanged`). Branch `release/v0.1.1`, not pushed.
+- **Findings:**
+  1. Sound missing at the end of a saved clip: **real**. Compared with the last frame, 23 to 36 ms on average and up to 53 ms with sources that are on, 129 ms on average and up to 180 ms with the microphone off. The last frame was another 18 to 34 ms before the save. Now 0 ms.
+  2. Two tracks turned into one by an update: **false positive**. A stored `audio_mode` returns early in `migrate_audio_modes`, and 0.1.0 already stored it at its first start. No code changed.
+  3. Cancelling the uninstall closed Shadowless: **real**. Inno runs `InitializeUninstall` before its question. The app now closes at `usAppMutexCheck`, after it. If it cannot be closed, nothing is removed.
+- **Decisions:**
+  - The save thread waits for what is missing, 400 ms at most. The capture, the mixer and the communications output did not change.
+  - A recording that stops loses one frame (17 ms) in the encoder: under the limit of 20 ms, not changed. Measured with an idle GPU only.
+- **Verified (2027-01-02, virtual monitor and VB-Cable):**
+  - `real_end_of_a_clip_has_its_sound` (ignored by default): five layouts, 40 saves each, 0 ms missing. A real two-track clip: 60 FPS, 6.04 s, 2 AAC tracks, 0 errors.
+  - `Test-SetupClose.ps1` passes. A copy of it in which the app cannot be closed: exit 1, programs and files kept. The cancel button itself was not pressed: the order comes from the Inno source.
+  - `tests`: workspace 441, app 139 and overlay 10 passed, 0 failed. Code review: no bug found in the change.
+- **Open:**
+  - Package: `artifacts/release/0.1.1-block6/windows`, not installed or opened.
+  - From block 5 (details in `HANDOFF-ARCHIVE.md`): only the owner can confirm that the indicator no longer blinks under an elevated or anti-cheat window. If it does, read `overlay.log`.
+  - Recovery after a crash of the desktop compositor (`dwm.exe`) was not tested.
+  - From block 3: a real voice and a physical microphone, the Linux build with `zbus` 5.19.3.
+  - From blocks 1 and 2: calls with Discord or Sonar, a refused microphone, the border on Windows 10, a crash while saving, the Setup over an installed 0.1.0, Linux CI for `apps/overlay-layer`.
+- **After 0.1.1:** split `crates/core/src/ipc/core.rs` and `apps/shadowless-app/src/main.rs` into smaller modules.
+- **From/To:** Claude Code to the owner, 2027-01-02.
+
 ## v0.1.1, block 5 (indicator blinking under elevated windows)
 
 - **Goal:** the status indicator does not blink when an elevated or anti-cheat window comes on top.
