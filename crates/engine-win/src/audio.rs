@@ -597,6 +597,41 @@ impl Communications {
 }
 
 /// Runs WASAPI capture of the PC and the microphone until `stop` is set. `ring` has [`AudioSettings::tracks`] tracks.
+/// How long the microphone may stay closed before the user is told. Shorter than that is a device being changed.
+const MIC_SILENT: Duration = Duration::from_secs(2);
+
+/// Tells the user once that the microphone records silence, until it works again.
+#[derive(Default)]
+struct MicWatch {
+    closed_since: Option<Instant>,
+    /// It has recorded since capture started, so a missing microphone is news and not a PC without one.
+    worked: bool,
+    warned: bool,
+}
+
+impl MicWatch {
+    /// `error`: the last one of the microphone, starting with its code.
+    fn check(&mut self, enabled: bool, open: bool, error: &str, now: Instant) -> Option<&'static str> {
+        if !enabled || open {
+            self.worked |= open;
+            self.closed_since = None;
+            self.warned = false;
+            return None;
+        }
+        let closed = now.duration_since(*self.closed_since.get_or_insert(now));
+        // 0x80070490 = not found: this PC has no microphone.
+        if self.warned || closed < MIC_SILENT || (!self.worked && error.starts_with("0x80070490")) {
+            return None;
+        }
+        self.warned = true;
+        Some(if error.starts_with("0x80070005") {
+            "Windows does not let Shadowless use the microphone. Allow desktop apps in Settings > Privacy & security > Microphone. Your voice is not being recorded."
+        } else {
+            "The microphone cannot be opened. Your voice is not being recorded. Check that it is connected and that no other program is using it exclusively."
+        })
+    }
+}
+
 /// `warn`: something the user should know, while the recording goes on.
 pub fn run_audio_capture(
     ring: Arc<Mutex<ReplayRing>>,
@@ -625,6 +660,9 @@ pub fn run_audio_capture(
         mixers[output].join(input, start);
     }
 
+    let mut mic = MicWatch::default();
+    // Whether the user knows that the default device stands in for the chosen one.
+    let mut told = [false; 2];
     let mut next_levels = Instant::now() + LEVELS_EVERY;
     loop {
         std::thread::sleep(POLL);
@@ -633,13 +671,21 @@ pub fn run_audio_capture(
         let mut packets = Vec::new();
         for (index, (track, name, missing)) in tracks.iter_mut().enumerate() {
             track.set(if index == 0 { &wanted.system } else { &wanted.mic });
-            let (fell_back, open) = (track.fell_back, track.device.as_ref().map(|d| d.id.clone()));
+            let open = track.device.as_ref().map(|d| d.id.clone());
             let (output, input) = place(index);
             if let Some(err) = track.poll(enumerator.as_ref(), |p| mixers[output].push(input, &p, &mut |p| packets.push((output, p)))) {
                 log(&format!("WASAPI {name} audio: {err}"));
             }
-            if track.fell_back && !fell_back {
+            if !track.fell_back {
+                told[index] = false;
+            } else if track.device.is_some() && !told[index] {
+                told[index] = true;
                 warn(missing);
+            }
+            if index == 1 {
+                if let Some(text) = mic.check(track.settings.enabled, track.device.is_some(), &track.last_error, Instant::now()) {
+                    warn(text);
+                }
             }
             match &track.device {
                 Some(device) if open.as_ref() != Some(&device.id) => {
@@ -738,6 +784,31 @@ mod tests {
         ] {
             assert_eq!(step(open, calls, system, idle), expected, "{open:?} {calls:?} {system:?} {idle:?}");
         }
+    }
+
+    #[test]
+    fn a_microphone_that_stays_closed_is_reported_once() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let (denied, missing, busy) = ("0x80070005 denied", "0x80070490 not found", "0x8889000a in use");
+
+        let mut mic = MicWatch::default();
+        assert_eq!(mic.check(true, false, denied, at(0)), None);
+        assert_eq!(mic.check(true, false, denied, at(1)), None, "may be a device being changed");
+        assert!(mic.check(true, false, denied, at(2)).unwrap().contains("Privacy"));
+        assert_eq!(mic.check(true, false, denied, at(60)), None, "only once");
+        assert_eq!(mic.check(true, true, denied, at(61)), None);
+        assert_eq!(mic.check(true, false, busy, at(62)), None);
+        assert!(mic.check(true, false, busy, at(64)).unwrap().contains("cannot be opened"), "again after it worked");
+
+        let mut mic = MicWatch::default();
+        assert!([0, 5, 60].iter().all(|s| mic.check(true, false, missing, at(*s)).is_none()), "a PC without a microphone");
+        assert_eq!(mic.check(true, true, "", at(61)), None);
+        assert_eq!(mic.check(true, false, missing, at(62)), None);
+        assert!(mic.check(true, false, missing, at(64)).is_some(), "unplugged while recording");
+
+        let mut mic = MicWatch::default();
+        assert!([0, 5].iter().all(|s| mic.check(false, false, denied, at(*s)).is_none()), "turned off");
     }
 
     #[test]
