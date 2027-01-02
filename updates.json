@@ -4,29 +4,29 @@
     "stable": {
       "windows": {
         "version": "0.1.0",
-        "build": 1,
-        "runtime_epoch": "0.1.0-r1",
+        "build": 2,
+        "runtime_epoch": "0.1.0-r2",
         "files": [],
         "full": {
           "setup": {
             "url": "https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/Shadowless-0.1.0-Setup-win-x64.exe",
-            "sha256": "ee003ad8e9c70760c0a36c4e4c26c32dcdc5c071a83389df5459e799c1aa8b15",
-            "size": 100934353
+            "sha256": "728b31f781be1f0e87422b68904c2b4d4e97287be4971920b9fc52a3add2b3ed",
+            "size": 103143745
           },
           "portable": {
             "url": "https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/Shadowless-0.1.0-Portable-win-x64.zip",
-            "sha256": "1d7d9471d2a905570be7bc1ea26e903882b4a962cae9040beb3483cf1c907152",
-            "size": 143810359
+            "sha256": "efc013ce254b2f57e850dfa31559b5bfe4228ba146689c9b0da31b7e89c54748",
+            "size": 141545434
           }
         }
       },
       "linux": {
         "version": "0.1.0",
-        "build": 1,
+        "build": 2,
         "full": {
           "url": "https://github.com/Zefth051/Shadowless/releases/download/v0.1.0/Shadowless-0.1.0-linux-x86_64.AppImage",
-          "sha256": "510d1740555971507c24e9a132e4ab51ce441aa134d877ed7fdc7fc3394e4ba6",
-          "size": 156371448
+          "sha256": "2f9e07a149b247887f9b9cea7ef0c774bce1ba539b718cba207978700c020bac",
+          "size": 147261944
         },
         "deltas": []
       }
