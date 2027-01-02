@@ -294,7 +294,7 @@ pub(super) struct Core {
 /// Settings for the support report, fail-closed: allowlisted keys with enum or number values are shown; chosen
 /// sources, devices, apps, rules and paths only say `<set>`; any other key is only counted.
 pub(super) fn report_settings(line: &str) -> String {
-    const SHOWN: [&str; 26] = ["audio_mode", "system_gain", "system_mute", "mic_gain", "mic_boost_db", "mic", "replay_secs", "codec", "fps", "autostart", "presence", "clip_while_recording",
+    const SHOWN: [&str; 27] = ["audio_mode", "communications_audio", "system_gain", "system_mute", "mic_gain", "mic_boost_db", "mic", "replay_secs", "codec", "fps", "autostart", "presence", "clip_while_recording",
         "recovery_retention", "isolate_apps", "game_folders", "audio_routing", "container", "capture_method",
         "video_bitrate_kbps", "resolution", "replay_on_launch", "system_audio", "mic_mute", "audio_codec",
         "audio_bitrate_kbps", "quality"];

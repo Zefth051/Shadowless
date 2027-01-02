@@ -1710,8 +1710,12 @@ msgstr "La repetición instantánea usa HEVC. La grabación siempre usa H.264 en
 msgid "Not available on Windows yet."
 msgstr "Todavía no disponible en Windows."
 
-msgid "System audio and the microphone are recorded on separate tracks. Devices and boost also change while capturing. The dimmed options are not available on Windows yet."
-msgstr "El audio del sistema y el micrófono se graban en pistas separadas. Los dispositivos y la amplificación también se pueden cambiar durante la captura. Las opciones atenuadas todavía no están disponibles en Windows."
+msgid "Include the communications output"
+msgstr "Incluir la salida de comunicaciones"
+msgid "Records calls that play on another device. Turn it off if a virtual mixer such as Sonar causes an echo."
+msgstr "Graba las llamadas que suenan en otro dispositivo. Desactívalo si un mezclador virtual como Sonar causa eco."
+msgid "Devices and boost also change while capturing. The dimmed options are not available on Windows yet."
+msgstr "Los dispositivos y la amplificación también se pueden cambiar durante la captura. Las opciones atenuadas todavía no están disponibles en Windows."
 
 msgid "Record microphone"
 msgstr "Grabar micrófono"

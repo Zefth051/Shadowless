@@ -287,6 +287,8 @@ pub struct AudioConfig {
     /// None leaves the launch default. An empty string explicitly selects the OS default.
     pub output_device: Option<String>,
     pub input_device: Option<String>,
+    /// Windows: also record the output for calls when it is another device. None is on.
+    pub communications: Option<bool>,
     pub levels: AudioLevels,
     pub codec: Option<String>,
     pub bitrate_kbps: Option<u32>,
@@ -333,6 +335,7 @@ impl Default for AudioConfig {
             isolate_apps: false,
             output_device: None,
             input_device: None,
+            communications: None,
             levels: AudioLevels::default(),
             codec: None,
             bitrate_kbps: None,
@@ -395,6 +398,7 @@ impl AudioConfig {
             "isolate_apps" => isolate_apps,
             "output_device" => output_device,
             "input_device" => input_device,
+            "communications_audio" => communications,
             "system_gain" => levels.system_gain,
             "system_mute" => levels.system_mute,
             "mic_gain" => levels.mic_gain,

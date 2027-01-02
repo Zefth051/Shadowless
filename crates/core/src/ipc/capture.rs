@@ -144,8 +144,8 @@ const LOCKED_KEYS: [&str; 9] = [
 ];
 
 /// The audio settings the Windows engine takes while it captures.
-const LIVE_AUDIO_KEYS: [&str; 7] = [
-    "system_gain", "system_mute", "mic_gain", "mic_mute", "mic_boost_db", "output_device", "input_device",
+const LIVE_AUDIO_KEYS: [&str; 8] = [
+    "system_gain", "system_mute", "mic_gain", "mic_mute", "mic_boost_db", "output_device", "input_device", "communications_audio",
 ];
 
 pub(super) struct ApplyError {

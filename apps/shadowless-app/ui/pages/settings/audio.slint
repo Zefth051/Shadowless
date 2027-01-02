@@ -52,7 +52,7 @@ export component AudioSection inherits VerticalLayout {
     callback stage-audio(string, string);
     spacing: 8px;
     SectionHeader { text: @tr("AUDIO"); }
-    if root.windows : SettingsNotice { text: @tr("System audio and the microphone are recorded on separate tracks. Devices and boost also change while capturing. The dimmed options are not available on Windows yet."); }
+    if root.windows : SettingsNotice { text: @tr("Devices and boost also change while capturing. The dimmed options are not available on Windows yet."); }
     if root.windows : SettingsGroup {
         VerticalLayout {
             ToggleRow { divider: false; label: @tr("Record microphone"); enabled: root.mic-enabled; checked: root.mic; toggled(v) => { root.stage("mic", v ? "on" : "off"); } }
@@ -66,6 +66,13 @@ export component AudioSection inherits VerticalLayout {
                 hint: @tr("Changes apply live");
                 enabled: root.live-enabled;
                 DarkCombo { enabled: root.live-enabled; labels: root.output-labels; values: root.output-labels; current: root.output-current; menu-width: 260px; picked(v) => { root.stage-audio("output", v); } }
+            }
+            if root.windows : ToggleRow {
+                label: @tr("Include the communications output");
+                hint: @tr("Records calls that play on another device. Turn it off if a virtual mixer such as Sonar causes an echo.");
+                enabled: root.live-enabled;
+                checked: (root.prefs.length > 25 ? root.prefs[25] : "on") != "off";
+                toggled(v) => { root.stage("communications_audio", v ? "on" : "off"); }
             }
             SettingRow {
                 label: @tr("Microphone device");

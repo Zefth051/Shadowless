@@ -2,7 +2,7 @@
 //!
 //! Track 0: System loopback (`eRender` + `AUDCLNT_STREAMFLAGS_LOOPBACK`).
 //! Track 1: Microphone (`eCapture`).
-//! [`AudioSettings::single`] mixes both into track 0.
+//! [`AudioSettings::single`] mixes both into track 0, and [`AudioSettings::communications`] adds the output for calls to it.
 //!
 //! Level, mute and device changes reach a running capture through the shared [`AudioSettings`].
 
@@ -13,8 +13,7 @@ use crate::{qpc_now, SECOND};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::core::Result;
-use windows::core::HSTRING;
+use windows::core::{Interface, Result, HSTRING};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{
@@ -31,6 +30,10 @@ const POLL: Duration = Duration::from_millis(20);
 const DEVICE_CHECK_POLLS: u32 = 50;
 const REOPEN_POLLS: u32 = 10;
 const LEVELS_EVERY: Duration = Duration::from_secs(60);
+/// The output for calls is closed after this time without sound from any program.
+const COMMUNICATIONS_IDLE: Duration = Duration::from_secs(30);
+/// Its place in the first mixer, after the PC and the microphone.
+const COMMUNICATIONS_INPUT: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackSettings {
@@ -48,12 +51,20 @@ impl Default for TrackSettings {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioSettings {
     pub system: TrackSettings,
     pub mic: TrackSettings,
     /// Both in one track instead of one each. Fixed when the capture starts.
     pub single: bool,
+    /// Adds the output Windows uses for calls to the PC audio when it is another device.
+    pub communications: bool,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { system: TrackSettings::default(), mic: TrackSettings::default(), single: false, communications: true }
+    }
 }
 
 impl AudioSettings {
@@ -481,12 +492,108 @@ impl WasapiTrack {
     }
 }
 
-/// Whether the device Windows uses for calls is `id`.
-fn is_communications_device(enumerator: Option<&IMMDeviceEnumerator>, flow: EDataFlow, id: &str) -> bool {
-    enumerator
-        .and_then(|e| unsafe { e.GetDefaultAudioEndpoint(flow, eCommunications) }.ok())
-        .and_then(|device| endpoint_id(&device).ok())
-        .is_some_and(|communications| communications == id)
+/// The device Windows uses for calls, with its id.
+fn communications_device(enumerator: Option<&IMMDeviceEnumerator>, flow: EDataFlow) -> Option<(IMMDevice, String)> {
+    let device = unsafe { enumerator?.GetDefaultAudioEndpoint(flow, eCommunications) }.ok()?;
+    let id = endpoint_id(&device).ok()?;
+    Some((device, id))
+}
+
+/// Whether another program is playing on this output now.
+fn in_use(device: &IMMDevice) -> Result<bool> {
+    unsafe {
+        let sessions = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+        for index in 0..sessions.GetCount()? {
+            // One session that ends meanwhile must not hide the others.
+            let Ok(session) = sessions.GetSession(index) else { continue };
+            let ours = session.cast::<IAudioSessionControl2>().and_then(|s| s.GetProcessId()).is_ok_and(|pid| pid == std::process::id());
+            if !ours && session.GetState().is_ok_and(|state| state == AudioSessionStateActive) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Keep,
+    Open,
+    Close,
+}
+
+/// What to do with the output for calls. `open`: the one being recorded. `calls`: the one Windows uses now. `system`: the
+/// output recorded as PC audio, which must never be recorded twice. `idle`: how long nothing has played on it.
+fn step(open: Option<&str>, calls: Option<&str>, system: Option<&str>, idle: Duration) -> Step {
+    // Without knowing the system output, a duplicate cannot be ruled out.
+    let wanted = calls.filter(|id| system.is_some_and(|system| system != *id));
+    match open {
+        Some(id) if wanted != Some(id) || idle > COMMUNICATIONS_IDLE => Step::Close,
+        None if wanted.is_some() && idle.is_zero() => Step::Open,
+        _ => Step::Keep,
+    }
+}
+
+/// The output for calls, recorded only while a program plays on it: an open loopback would keep a Bluetooth headset in
+/// its call mode. Whatever fails here is only logged, and the PC audio goes on without it.
+struct Communications {
+    track: Option<WasapiTrack>,
+    last_used: Instant,
+    last_error: String,
+    polls: u32,
+}
+
+impl Communications {
+    fn open_id(&self) -> Option<&str> {
+        self.track.as_ref()?.device.as_ref().map(|device| device.id.as_str())
+    }
+
+    fn fail(&mut self, error: &windows::core::Error, log: &impl Fn(&str)) {
+        let error = describe(error);
+        if error != self.last_error {
+            log(&format!("WASAPI communications audio: {error}"));
+            self.last_error = error;
+        }
+    }
+
+    /// Opens or closes the device. `system` is the id of the open system output.
+    fn sync(&mut self, enumerator: Option<&IMMDeviceEnumerator>, on: bool, system: Option<&str>, log: &impl Fn(&str)) {
+        // At once: the PC audio may have moved to this same device.
+        if !on || self.open_id().is_some_and(|open| Some(open) == system) {
+            self.track = None;
+        }
+        let polls = self.polls;
+        self.polls = polls.wrapping_add(1);
+        if !on || polls % DEVICE_CHECK_POLLS != 0 {
+            return;
+        }
+        let calls = communications_device(enumerator, eRender);
+        let now = Instant::now();
+        if let Some((device, _)) = calls.as_ref().filter(|(_, id)| Some(id.as_str()) != system) {
+            match in_use(device) {
+                Ok(true) => self.last_used = now,
+                Ok(false) => {}
+                Err(error) => self.fail(&error, log),
+            }
+        }
+        // Never used yet counts as idle: `last_used` starts in the past.
+        let idle = now - self.last_used;
+        match (step(self.open_id(), calls.as_ref().map(|(_, id)| id.as_str()), system, idle), calls) {
+            (Step::Close, _) => self.track = None,
+            (Step::Open, Some((device, id))) => match WasapiDevice::open(&device, id, eRender) {
+                Ok(device) => {
+                    log(&format!("WASAPI communications audio: recording {}", device.id));
+                    log(&format!("format track=communications {}", device.facts));
+                    let mut track = WasapiTrack::new(eRender, TrackSettings::default(), qpc_now());
+                    track.device = Some(device);
+                    self.track = Some(track);
+                    self.last_error.clear();
+                }
+                Err(error) => self.fail(&error, log),
+            },
+            _ => {}
+        }
+    }
 }
 
 /// Runs WASAPI capture of the PC and the microphone until `stop` is set. `ring` has [`AudioSettings::tracks`] tracks.
@@ -505,11 +612,13 @@ pub fn run_audio_capture(
     let start = qpc_now();
     let initial = settings.lock().unwrap().clone();
     let mut tracks = [
-        (WasapiTrack::new(eRender, initial.system, start), "system", "The chosen audio output is not available. Recording the Windows default output."),
-        (WasapiTrack::new(eCapture, initial.mic, start), "mic", "The chosen microphone is not available. Recording the Windows default microphone."),
+        (WasapiTrack::new(eRender, initial.system.clone(), start), "system", "The chosen audio output is not available. Recording the Windows default output."),
+        (WasapiTrack::new(eCapture, initial.mic.clone(), start), "mic", "The chosen microphone is not available. Recording the Windows default microphone."),
     ];
+    let mut communications = Communications { track: None, last_used: Instant::now(), last_error: String::new(), polls: 0 };
     // With a single track, both inputs share its mixer. A disabled input is silence, so the track is always written.
-    let mut mixers = if initial.single { vec![Mixer::new(start, 2)] } else { vec![Mixer::new(start, 1), Mixer::new(start, 1)] };
+    // The output for calls is one more input of the first one, and only while it is open.
+    let mut mixers: Vec<Mixer> = (0..initial.tracks()).map(|_| Mixer::new(start, COMMUNICATIONS_INPUT + 1)).collect();
     let place = |index: usize| if initial.single { (0, index) } else { (index, 0) };
     for index in 0..tracks.len() {
         let (output, input) = place(index);
@@ -540,11 +649,30 @@ pub fn run_audio_capture(
                         device.facts,
                         track.settings.device.is_some(),
                         track.fell_back,
-                        is_communications_device(enumerator.as_ref(), track.flow, &device.id),
+                        communications_device(enumerator.as_ref(), track.flow).is_some_and(|(_, id)| id == device.id),
                     ));
                 }
                 _ => {}
             }
+        }
+        let was_open = communications.track.is_some();
+        let system = tracks[0].0.device.as_ref().map(|device| device.id.as_str());
+        communications.sync(enumerator.as_ref(), wanted.communications && wanted.system.enabled, system, &log);
+        if let Some(track) = &mut communications.track {
+            if !was_open {
+                track.gain = wanted.system.gain;
+                mixers[0].join(COMMUNICATIONS_INPUT, track.timeline.start);
+            }
+            track.settings.gain = wanted.system.gain;
+            // Without an enumerator it never moves to another device by itself.
+            let error = track.poll(None, |p| mixers[0].push(COMMUNICATIONS_INPUT, &p, &mut |p| packets.push((0, p))));
+            if let Some(error) = error {
+                log(&format!("WASAPI communications audio: {error}"));
+                communications.track = None;
+            }
+        }
+        if communications.track.is_none() {
+            mixers[0].leave(COMMUNICATIONS_INPUT);
         }
         for (output, mixer) in mixers.iter_mut().enumerate() {
             let mut send = |p| packets.push((output, p));
@@ -558,7 +686,8 @@ pub fn run_audio_capture(
         }
         if stopping || Instant::now() >= next_levels {
             next_levels = Instant::now() + LEVELS_EVERY;
-            for (track, name, _) in tracks.iter().filter(|(track, ..)| track.settings.enabled) {
+            let open = tracks.iter().filter(|(track, ..)| track.settings.enabled).map(|(track, name, _)| (track, *name));
+            for (track, name) in open.chain(communications.track.iter().map(|track| (track, "communications"))) {
                 log(&format!("levels track={name} {}", track.levels.describe(&track.timeline)));
             }
         }
@@ -590,6 +719,25 @@ mod tests {
         let mut data = pcm(&[1000; 8]);
         apply_gain(&mut data, 1.0, 0.0);
         assert_eq!(data, pcm(&[750, 750, 500, 500, 250, 250, 0, 0]));
+    }
+
+    #[test]
+    fn the_output_for_calls_is_recorded_only_when_it_is_another_device_in_use() {
+        let (now, short, long) = (Duration::ZERO, Duration::from_secs(5), Duration::from_secs(31));
+        for (open, calls, system, idle, expected) in [
+            (None, Some("headset"), Some("speakers"), now, Step::Open),
+            (None, Some("headset"), Some("speakers"), short, Step::Keep),
+            (None, Some("speakers"), Some("speakers"), now, Step::Keep),
+            (None, Some("headset"), None, now, Step::Keep),
+            (None, None, Some("speakers"), now, Step::Keep),
+            (Some("headset"), Some("headset"), Some("speakers"), short, Step::Keep),
+            (Some("headset"), Some("headset"), Some("speakers"), long, Step::Close),
+            (Some("headset"), Some("headset"), Some("headset"), now, Step::Close),
+            (Some("headset"), Some("other"), Some("speakers"), now, Step::Close),
+            (Some("headset"), None, Some("speakers"), now, Step::Close),
+        ] {
+            assert_eq!(step(open, calls, system, idle), expected, "{open:?} {calls:?} {system:?} {idle:?}");
+        }
     }
 
     #[test]

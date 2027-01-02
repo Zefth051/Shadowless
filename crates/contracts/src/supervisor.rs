@@ -642,7 +642,7 @@ impl<B: CaptureBackend> Worker<B> {
             "system_gain" | "system_mute" | "mic_gain" | "mic_mute" | "mic_boost_db" |
             "mic_noise_suppression" | "mic_auto_sensitivity" | "mic_sensitivity_db" |
             "game_gain" | "game_mute" | "music_gain" | "music_mute" |
-            "output_device" | "input_device" | "audio_rules" | "audio_app_choices" | "app_audio_disabled"
+            "output_device" | "input_device" | "communications_audio" | "audio_rules" | "audio_app_choices" | "app_audio_disabled"
         )) {
             return commit().map_err(AudioApplyError::Persist);
         }
@@ -671,7 +671,7 @@ impl<B: CaptureBackend> Worker<B> {
         if candidate.config.routing == crate::AudioRouting::Dynamic {
             replace_live!(live_app_choices, apps.choices, apps.rules, apps.disabled);
         }
-        replace_live!(live_devices, output_device, input_device);
+        replace_live!(live_devices, output_device, input_device, communications);
         if !live {
             return commit().map_err(AudioApplyError::Persist);
         }

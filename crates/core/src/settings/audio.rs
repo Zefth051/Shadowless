@@ -12,7 +12,7 @@ use std::num::NonZeroU8;
 pub(crate) const AUDIO_KEYS: &[&str] = &[
     "audio_mode", "audio_separate",
     "audio_routes", "audio_groups", "system_audio", "mic", "app_audio", "app_audio_disabled", "isolate_apps", "output_device",
-    "input_device", "system_gain", "system_mute", "mic_gain", "mic_mute", "mic_boost_db",
+    "input_device", "communications_audio", "system_gain", "system_mute", "mic_gain", "mic_mute", "mic_boost_db",
     "mic_noise_suppression", "mic_auto_sensitivity", "mic_sensitivity_db",
     "audio_codec", "audio_bitrate_kbps",
     "audio_routing", "audio_rules", "audio_app_choices", "game_gain", "game_mute", "music_gain", "music_mute",
@@ -30,6 +30,7 @@ pub struct AudioPreferences {
     /// Legacy manual groups retained for migration and older clients.
     pub(crate) groups: Option<GroupSet>,
     pub(crate) system_enabled: Option<bool>,
+    pub(crate) communications: Option<bool>,
     pub(crate) disabled_apps: Vec<String>,
     pub(crate) levels: AudioLevels,
     pub(crate) codec: Option<String>,
@@ -102,6 +103,7 @@ impl AudioPreferences {
                 Some(routing)
             },
             "system_audio" => self.system_enabled = Some(parse_flag(value)?),
+            "communications_audio" => self.communications = Some(parse_flag(value)?),
             "app_audio_disabled" => self.disabled_apps = disabled_apps(value)?,
             "system_gain" => self.levels.system_gain = Some(percent(value)?),
             "system_mute" => self.levels.system_mute = Some(parse_flag(value)?),
@@ -196,6 +198,7 @@ impl AudioPreferences {
         }
         for (key, value) in [
             ("system_audio", self.system_enabled),
+            ("communications_audio", self.communications),
             ("system_mute", self.levels.system_mute),
             ("mic_mute", self.levels.mic_mute),
             ("mic_noise_suppression", self.levels.mic_noise_suppression),
@@ -289,6 +292,7 @@ impl Settings {
                 apps,
                 output_device: self.output_device.clone().or_else(|| prefs.output_default.then(String::new)),
                 input_device: self.input_device.clone().or_else(|| prefs.input_default.then(String::new)),
+                communications: prefs.communications,
                 levels: prefs.levels.clone(),
                 codec: prefs.codec.clone(),
                 bitrate_kbps: prefs.bitrate_kbps,
@@ -376,6 +380,7 @@ impl Settings {
             isolate_apps: isolate,
             output_device: self.output_device.clone().or_else(|| prefs.output_default.then(String::new)),
             input_device: self.input_device.clone().or_else(|| prefs.input_default.then(String::new)),
+            communications: prefs.communications,
             levels: prefs.levels.clone(),
             codec: prefs.codec.clone(),
             bitrate_kbps: prefs.bitrate_kbps,

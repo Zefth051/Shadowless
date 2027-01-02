@@ -463,7 +463,7 @@ fn effective_json(effective: &EffectiveAudio) -> Value {
         "track_names": config.track_names.iter().map(|(_, title)| title).collect::<Vec<_>>(),
         "routing": config.routing.as_str(),
         "tracks": tracks,
-        "system_audio": config.system_enabled, "mic": config.mic_enabled,
+        "system_audio": config.system_enabled, "mic": config.mic_enabled, "communications_audio": config.communications,
         "isolate_apps": config.isolate_apps,
         "output_device": config.output_device, "input_device": config.input_device,
         "system_gain": config.levels.system_gain, "system_mute": config.levels.system_mute,

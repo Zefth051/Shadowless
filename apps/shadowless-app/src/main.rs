@@ -878,11 +878,11 @@ const PREF_KEYS: [(&str, &str); 9] = [
 /// Input overlay settings, appended to `prefs` after the display label (indices 10..14); Core stores none by default.
 /// Audio plan inputs, appended after the input keys (indices 15..18): mode and separation are read by the Audio
 /// section; mic and system audio only feed the clip-track summary.
-const AUDIO_PREF_KEYS: [(&str, &str); 10] = [
+const AUDIO_PREF_KEYS: [(&str, &str); 11] = [
     ("audio_mode", "dual"), ("audio_separate", "game,chat,music,mic"), ("mic", "on"), ("system_audio", "on"),
     ("audio_app_choices", ""), ("app_audio_disabled", ""),
     ("mic_noise_suppression", "off"), ("mic_auto_sensitivity", "on"), ("mic_sensitivity_db", "-45"),
-    ("replay_storage", "disk"),
+    ("replay_storage", "disk"), ("communications_audio", "on"),
 ];
 
 const INPUT_PREF_KEYS: [(&str, &str); 5] = [
