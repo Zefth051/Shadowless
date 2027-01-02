@@ -195,10 +195,10 @@ jobs:
           # Runs against the shipped LGPL FFmpeg: an editor route that needed a GPL codec would fail here.
           cargo test --locked --workspace
           if ($LASTEXITCODE) { throw "Windows workspace tests failed" }
-      - name: "[compile] overlay-win (Win32 layered window) - release link"
+      - name: "[compile] overlay-win (DirectComposition window) - release link"
         if: needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true'
         run: cargo build --release --manifest-path apps/overlay-win/Cargo.toml
-      - name: "[ran: window-API readback only] overlay-win --selftest (styles, layered paint call, size). NOT a visibility test"
+      - name: "[ran: window-API readback only] overlay-win --selftest (styles, paint call, size). NOT a visibility test"
         if: needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true'
         run: ./apps/overlay-win/target/release/shadowless-overlay.exe --selftest
       - name: "[compile] shadowless-app (Slint app, no libmpv) - release build"

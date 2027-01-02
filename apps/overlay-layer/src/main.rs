@@ -27,7 +27,7 @@ thread_local! { static FRAMES: std::cell::Cell<u32> = const { std::cell::Cell::n
 mod state;
 #[path = "../../overlay-common/view.rs"]
 mod view;
-use state::{corner_axes, jbool, jnum, jstr, State, INDICATOR_SIZE, MARGIN, SAVED_WAV};
+use state::{corner_axes, jbool, jnum, jstr, Sound, State, INDICATOR_SIZE, MARGIN};
 use view::{update_indicator, update_toasts, SoftwarePlatform};
 
 #[allow(dead_code)]
@@ -236,8 +236,11 @@ impl App {
         }
     }
 
-    fn play_saved(&self) {
+    fn play(&self, sound: Sound) {
         let Some(path) = &self.sound_path else { return };
+        // A player that is still reading the last sound keeps the old file.
+        let _ = std::fs::remove_file(path);
+        if std::fs::write(path, sound.wav()).is_err() { return; }
         for player in ["pw-play", "paplay", "aplay"] {
             if std::process::Command::new(player).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok() { return; }
         }
@@ -245,7 +248,7 @@ impl App {
 
     fn ipc(&mut self, line: &str) {
         let event = jstr(line, "ev").unwrap_or_default();
-        if self.state.apply_event(&event, line, Instant::now()) { self.play_saved(); }
+        if let Some(sound) = self.state.apply_event(&event, line, Instant::now()) { self.play(sound); }
         match event.as_str() {
             "dialog" => {
                 if let Some(serial) = jstr(line, "serial").and_then(|s| s.parse::<u64>().ok()) {
@@ -434,7 +437,7 @@ impl ProvidesRegistryState for App { fn registry(&mut self) -> &mut RegistryStat
 fn sound_file() -> Option<std::path::PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let path = dir.join(format!("shadowless-replaysaved-{}.wav", std::process::id()));
-    std::fs::write(&path, SAVED_WAV).ok()?;
+    std::fs::write(&path, Sound::Saved.wav()).ok()?;
     Some(path)
 }
 

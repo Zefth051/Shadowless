@@ -15,7 +15,7 @@ fn indicator_tracks_capture_and_feedback_until_it_expires() {
 
     state.apply(r#"{"ev":"saving"}"#, now);
     assert_eq!(state.indicator_feedback(), "saving");
-    assert!(!state.apply(r#"{"ev":"clip-saved"}"#, now));
+    assert_eq!(state.apply(r#"{"ev":"clip-saved"}"#, now), None);
     assert_eq!(state.indicator_feedback(), "saved");
     assert!(state.indicator_visible());
     assert_eq!(
@@ -33,15 +33,15 @@ fn saved_toasts_play_once_even_with_indicator_disabled_and_respect_sound_setting
     state.apply(r#"{"ev":"config","indicator":false,"nstyle":"glass","nsize":"large","npos":"bottom-left","nms":100}"#, now);
     let saved =
         r#"{"ev":"toast","kind":"saved","title":"Clip saved","detail":"A \"quote\" and \\ path"}"#;
-    assert!(state.apply(saved, now));
+    assert_eq!(state.apply(saved, now), Some(Sound::Saved));
     assert!(!state.indicator_visible());
     assert_eq!(state.cfg.nstyle, "glass");
     assert_eq!(state.toasts[0].detail, "A \"quote\" and \\ path");
     assert_eq!(state.toast_size(), (420, 402));
     assert_eq!(state.toast_margin(), 12);
     state.apply(r#"{"ev":"config","sound":false}"#, now);
-    assert!(!state.apply(saved, now));
-    assert!(!state.apply(r#"{"ev":"toast","kind":"error"}"#, now));
+    assert_eq!(state.apply(saved, now), None);
+    assert_eq!(state.apply(r#"{"ev":"toast","kind":"error"}"#, now), None);
     assert_eq!(state.indicator_feedback(), "error");
     assert!(!state.indicator_visible());
 }
@@ -84,4 +84,19 @@ fn keyed_toast_updates_in_place() {
     state.apply(r#"{"ev":"toast","kind":"saved","title":"Clip saved"}"#, now);
     state.apply(r#"{"ev":"toast","kind":"saved","title":"Clip saved"}"#, now);
     assert_eq!(state.toasts.len(), 3);
+}
+
+#[test]
+fn capture_changes_and_errors_have_their_own_sound() {
+    let now = Instant::now();
+    let sound = |kind: &str| State::default().apply(&format!(r#"{{"ev":"toast","kind":"{kind}"}}"#), now);
+    assert_eq!([sound("rec-on"), sound("replay-on"), sound("resume")], [Some(Sound::On); 3]);
+    assert_eq!([sound("rec-off"), sound("replay-off"), sound("pause")], [Some(Sound::Off); 3]);
+    assert_eq!([sound("error"), sound("device")], [Some(Sound::Error); 2]);
+    assert_eq!(sound("export"), None, "progress repeats");
+    for sound in [Sound::Saved, Sound::On, Sound::Off, Sound::Error] {
+        let wav = sound.wav();
+        assert_eq!((&wav[..4], &wav[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
+        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize, wav.len() - 8);
+    }
 }

@@ -524,7 +524,7 @@ export component MenuView inherits Window {
                             Choice { label: "15 min"; on: root.buffer == 900; focused: root.view == "replay" && root.fi == 8; activated => { root.fi = 8; root.activate(); } hovered => { root.fi = 8; } }
                         }
                         Text { text: "A new length applies the next time the replay starts."; color: C.tx3; font-size: 12px; }
-                        HorizontalLayout { spacing: 14px; Switch { on: root.sound; focused: root.view == "replay" && root.fi == 9; activated => { root.fi = 9; root.activate(); } hovered => { root.fi = 9; } } Text { text: "Play a sound when a clip is saved"; color: C.tx; font-size: 14px; vertical-alignment: center; } }
+                        HorizontalLayout { spacing: 14px; Switch { on: root.sound; focused: root.view == "replay" && root.fi == 9; activated => { root.fi = 9; root.activate(); } hovered => { root.fi = 9; } } Text { text: "Play a sound for saved clips, capture changes and errors"; color: C.tx; font-size: 14px; vertical-alignment: center; } }
                         HorizontalLayout { spacing: 14px; Switch { on: root.indicator; focused: root.view == "replay" && root.fi == 10; activated => { root.fi = 10; root.activate(); } hovered => { root.fi = 10; } } Text { text: "Show the status indicator"; color: C.tx; font-size: 14px; vertical-alignment: center; } }
                         HorizontalLayout { alignment: start; PanelButton { label: "Show clips"; focused: root.view == "replay" && root.fi == 11; height: 44px; width: 200px; activated => { root.fi = 11; root.activate(); } hovered => { root.fi = 11; } } }
                     }

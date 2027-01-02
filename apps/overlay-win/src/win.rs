@@ -10,15 +10,18 @@ use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NO
 use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::composition::Composition;
 use crate::pipe::{self, Feed};
-use crate::state::{jbool, jstr, State, SAVED_WAV};
+use crate::state::{jbool, jstr, State};
 use crate::tray::{Labels, Tray, TrayAction};
 use crate::tray_icons::TrayVisual;
 use crate::view::SoftwarePlatform;
-use crate::window::{self, Monitor, Surface, DISPLAY_CHANGED};
+use crate::window::{self, Monitor, Surface, DISPLAY_CHANGED, FOREGROUND_CHANGED};
 
 const FRAME: Duration = Duration::from_millis(16);
 const TOPMOST: Duration = Duration::from_millis(250);
+/// Resets of the graphics driver in a row before giving up: Core starts the overlay again.
+const MAX_RESETS: u32 = 10;
 
 pub fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -43,6 +46,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut tray: Option<Tray> = None;
     let mut state = State::default();
     let mut monitors: Vec<Monitor> = Vec::new();
+    let mut composition = None;
+    let mut resets = 0;
     let mut deadline = None;
     let mut next_frame = Instant::now();
     let mut next_raise = Instant::now();
@@ -66,11 +71,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         }
                         continue;
                     }
-                    if state.apply_event(&event, &line, Instant::now()) {
+                    if let Some(sound) = state.apply_event(&event, &line, Instant::now()) {
                         // SND_MEMORY | SND_ASYNC requires the WAV to outlive playback.
                         unsafe {
                             PlaySoundW(
-                                SAVED_WAV.as_ptr().cast(),
+                                sound.wav().as_ptr().cast(),
                                 null_mut(),
                                 SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
                             );
@@ -96,24 +101,44 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         if changed {
             if !state.indicator_visible() && state.toasts.is_empty() {
                 monitors.clear();
+                composition = None;
             } else {
                 if monitors.is_empty() {
                     monitors = Monitor::enumerate()?;
                 }
+                let composition = match &composition {
+                    Some(composition) => composition,
+                    None => composition.insert(Composition::new()?),
+                };
                 for monitor in &mut monitors {
-                    monitor.sync(&platform, &state)?;
+                    monitor.sync(&platform, composition, &state)?;
                 }
             }
         }
 
         let skipped = now < next_frame;
         if !skipped {
-            for surface in surfaces_mut(&mut monitors) {
-                surface.render()?;
+            let drawn = surfaces_mut(&mut monitors).try_for_each(Surface::render);
+            let lost = composition.as_ref().is_some_and(|composition| composition.lost());
+            match drawn {
+                Ok(()) if !lost => resets = 0,
+                result => {
+                    resets += 1;
+                    eprintln!("overlay-win: drawing again after a graphics reset: lost={lost} {result:?}");
+                    if resets > MAX_RESETS {
+                        return Err("the graphics device keeps failing".into());
+                    }
+                    std::thread::sleep(TOPMOST);
+                    monitors.clear();
+                    composition = None;
+                    // The next pass creates everything again.
+                    DISPLAY_CHANGED.with(|dirty| dirty.set(true));
+                    continue;
+                }
             }
             next_frame = Instant::now() + FRAME;
         }
-        if now >= next_raise {
+        if FOREGROUND_CHANGED.with(|changed| changed.replace(false)) || now >= next_raise {
             for surface in surfaces_mut(&mut monitors) {
                 surface.raise();
             }
@@ -228,7 +253,7 @@ fn self_test(platform: &SoftwarePlatform) -> Result<(), Box<dyn Error>> {
     state.apply_event("replay", r#"{"ev":"replay","on":true}"#, now);
     let mut monitors = Monitor::enumerate()?;
     let monitor = monitors.first_mut().ok_or("self-test requires a display")?;
-    monitor.sync(platform, &state)?;
+    monitor.sync(platform, &Composition::new()?, &state)?;
     let surface = monitor.surfaces[0]
         .as_mut()
         .ok_or("indicator was not created")?;
@@ -262,7 +287,7 @@ fn self_test(platform: &SoftwarePlatform) -> Result<(), Box<dyn Error>> {
         && height == surface.size.height as i32;
     let status = if ok { "pass" } else { "fail" };
     println!(
-        r#"{{"selftest":"{status}","update_layered_window":{painted},"ex_style_ok":{style_ok},"visible_flag":{visible},"size":[{width},{height}],"note":"window-API readback only; not a visibility test"}}"#,
+        r#"{{"selftest":"{status}","composition":{painted},"ex_style_ok":{style_ok},"visible_flag":{visible},"size":[{width},{height}],"note":"window-API readback only; not a visibility test"}}"#,
     );
     if ok {
         Ok(())

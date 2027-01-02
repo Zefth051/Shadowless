@@ -8,6 +8,8 @@ mod state;
 #[cfg(windows)]
 slint::include_modules!();
 #[cfg(windows)]
+mod composition;
+#[cfg(windows)]
 mod pipe;
 // The tray icon of the app, shown from here while the app is closed.
 #[cfg(windows)]

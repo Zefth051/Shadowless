@@ -57,7 +57,7 @@ export component AppearanceSection inherits VerticalLayout {
                     picked(v) => { root.stage("notify_pos", v); }
                 }
             }
-            ToggleRow { label: @tr("Play a sound when a clip is saved"); enabled: root.enabled; checked: root.sound; toggled(v) => { root.stage("sound", v ? "on" : "off"); } }
+            ToggleRow { label: @tr("Play a sound for saved clips, capture changes and errors"); enabled: root.enabled; checked: root.sound; toggled(v) => { root.stage("sound", v ? "on" : "off"); } }
         }
     }
 }

@@ -10,22 +10,30 @@ use slint::platform::{
 };
 use slint::{ComponentHandle, PhysicalSize};
 use windows_sys::core::w;
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::composition::{Composition, Layer};
 use crate::state::{corner_axes, State, INDICATOR_SIZE, MARGIN};
 use crate::view::{self, SoftwarePlatform};
 use crate::{IndicatorView, ToastView};
 
 pub(super) const STYLE: u32 =
-    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+    WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
 const CLASS: windows_sys::core::PCWSTR = w!("ShadowlessOverlay");
 
 thread_local! {
     pub(super) static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
+    pub(super) static FOREGROUND_CHANGED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A borderless game that comes to the front can cover the overlay until it is raised again.
+unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    FOREGROUND_CHANGED.with(|changed| changed.set(true));
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -61,6 +69,12 @@ pub(super) fn register() -> io::Result<()> {
         };
         if RegisterClassW(&class) == 0 {
             return Err(io::Error::last_os_error());
+        }
+        // Delivered to this thread's message loop, for as long as the process lives.
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        let event = EVENT_SYSTEM_FOREGROUND;
+        if SetWinEventHook(event, event, null_mut(), Some(foreground_changed), 0, 0, flags).is_null() {
+            eprintln!("overlay-win: no foreground events, the overlay is only raised periodically");
         }
     }
     Ok(())
@@ -122,6 +136,7 @@ impl Monitor {
     pub fn sync(
         &mut self,
         platform: &SoftwarePlatform,
+        composition: &Rc<Composition>,
         state: &State,
     ) -> Result<(), Box<dyn std::error::Error>> {
         for (i, indicator) in [true, false].into_iter().enumerate() {
@@ -146,7 +161,7 @@ impl Monitor {
                 continue;
             }
             if slot.is_none() {
-                *slot = Some(Surface::new(platform, self.bounds, indicator)?);
+                *slot = Some(Surface::new(platform, composition, self.bounds, indicator)?);
             }
             let surface = slot.as_mut().unwrap();
             match &surface.view {
@@ -175,12 +190,14 @@ pub(super) struct Surface {
     moved: bool,
     pub shown: bool,
     rgba: Vec<PremultipliedRgbaColor>,
-    dib: Option<Dib>,
+    bgra: Vec<u8>,
+    layer: Layer,
 }
 
 impl Surface {
     fn new(
         platform: &SoftwarePlatform,
+        composition: &Rc<Composition>,
         bounds: RECT,
         indicator: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -214,6 +231,12 @@ impl Surface {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error().into());
         }
+        // WS_EX_TRANSPARENT only lets clicks through to other programs on a layered window. The attributes make it visible.
+        let layer = unsafe { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) };
+        let layer = if layer == 0 { Err(io::Error::last_os_error().into()) } else { Layer::new(composition, hwnd) };
+        let layer = layer.inspect_err(|_| unsafe {
+            DestroyWindow(hwnd);
+        })?;
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let dpi = if dpi == 0 { 96 } else { dpi } as f32;
         Ok(Self {
@@ -230,7 +253,8 @@ impl Surface {
             moved: false,
             shown: false,
             rgba: Vec::new(),
-            dib: None,
+            bgra: Vec::new(),
+            layer,
         })
     }
 
@@ -256,7 +280,7 @@ impl Surface {
         if self.size != size {
             self.size = size;
             self.win.set_size(size);
-            self.dib = None;
+            self.moved = true;
         }
         let x = if left {
             bounds.left + margin_x
@@ -286,13 +310,13 @@ impl Surface {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
             }
         }
     }
 
-    pub fn render(&mut self) -> io::Result<()> {
+    pub fn render(&mut self) -> windows::core::Result<()> {
         let size = self.size;
         let width = size.width as usize;
         let clear = PremultipliedRgbaColor {
@@ -310,59 +334,21 @@ impl Surface {
         if !drew && !self.moved {
             return Ok(());
         }
-        let new_dib = self.dib.is_none();
-        if new_dib {
-            self.dib = Some(Dib::new(size)?);
-        }
-        let dib = self.dib.as_mut().unwrap();
-        if drew || new_dib {
-            // Both buffers already use premultiplied alpha. Win32 needs BGRA byte order.
-            let bgra = unsafe { std::slice::from_raw_parts_mut(dib.bits, rgba.len() * 4) };
-            for (src, dst) in rgba.iter().zip(bgra.chunks_exact_mut(4)) {
+        if drew {
+            // Both buffers already use premultiplied alpha. DirectComposition needs BGRA byte order.
+            self.bgra.resize(rgba.len() * 4, 0);
+            for (src, dst) in rgba.iter().zip(self.bgra.chunks_exact_mut(4)) {
                 dst.copy_from_slice(&[src.blue, src.green, src.red, src.alpha]);
             }
+            self.layer.draw(size.width, size.height, &self.bgra)?;
         }
-        let size = SIZE {
-            cx: size.width as i32,
-            cy: size.height as i32,
-        };
-        let src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        unsafe {
-            if UpdateLayeredWindow(
-                self.hwnd,
-                null_mut(),
-                &self.pos,
-                &size,
-                dib.dc,
-                &src,
-                0,
-                &blend,
-                ULW_ALPHA,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
+        if self.moved || !self.shown {
+            let POINT { x, y } = self.pos;
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, size.width as i32, size.height as i32, flags) } == 0 {
+                return Err(io::Error::last_os_error().into());
             }
-            if !self.shown {
-                if SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                ) == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                self.shown = true;
-            }
+            self.shown = true;
         }
         self.moved = false;
         Ok(())
@@ -382,66 +368,6 @@ impl Drop for Surface {
         };
         unsafe {
             DestroyWindow(self.hwnd);
-        }
-    }
-}
-
-struct Dib {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
-    bits: *mut u8,
-}
-
-impl Dib {
-    fn new(size: PhysicalSize) -> io::Result<Self> {
-        unsafe {
-            let mut dib = Self {
-                dc: CreateCompatibleDC(null_mut()),
-                bitmap: null_mut(),
-                previous: null_mut(),
-                bits: null_mut(),
-            };
-            if dib.dc.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let mut info: BITMAPINFO = zeroed();
-            info.bmiHeader = BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size.width as i32,
-                biHeight: -(size.height as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..zeroed()
-            };
-            let mut bits = null_mut();
-            dib.bitmap = CreateDIBSection(dib.dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if dib.bitmap.is_null() || bits.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            dib.bits = bits.cast();
-            dib.previous = SelectObject(dib.dc, dib.bitmap);
-            if dib.previous.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(dib)
-        }
-    }
-}
-
-impl Drop for Dib {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.previous.is_null() {
-                SelectObject(self.dc, self.previous);
-            }
-            if !self.bitmap.is_null() {
-                DeleteObject(self.bitmap);
-            }
-            if !self.dc.is_null() {
-                DeleteDC(self.dc);
-            }
         }
     }
 }

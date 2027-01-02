@@ -1,7 +1,71 @@
 //! Passive indicator and notification state for both overlay processes.
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub(crate) const SAVED_WAV: &[u8] = include_bytes!("../overlay-layer/ui/assets/ReplaySaved.wav");
+/// What the user hears, for when the notification cannot be seen: an exclusive fullscreen game covers every window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sound {
+    Saved,
+    On,
+    Off,
+    Error,
+}
+
+impl Sound {
+    fn of(toast: &str) -> Option<Self> {
+        match toast {
+            "saved" => Some(Self::Saved),
+            "rec-on" | "replay-on" | "resume" => Some(Self::On),
+            "rec-off" | "replay-off" | "pause" => Some(Self::Off),
+            "error" | "device" => Some(Self::Error),
+            _ => None,
+        }
+    }
+
+    pub fn wav(self) -> &'static [u8] {
+        static TONES: OnceLock<[Vec<u8>; 3]> = OnceLock::new();
+        let [on, off, error] = TONES.get_or_init(|| [tones(&[660.0, 880.0]), tones(&[880.0, 660.0]), tones(&[330.0, 330.0])]);
+        match self {
+            Self::Saved => include_bytes!("../overlay-layer/ui/assets/ReplaySaved.wav"),
+            Self::On => on,
+            Self::Off => off,
+            Self::Error => error,
+        }
+    }
+}
+
+/// A quiet WAV (16-bit mono) with one short, fading note after another.
+fn tones(notes: &[f32]) -> Vec<u8> {
+    const RATE: u32 = 44_100;
+    const NOTE: u32 = RATE / 9;
+    let data = notes.len() as u32 * NOTE * 2;
+    let mut wav = Vec::with_capacity(44 + data as usize);
+    wav.extend(b"RIFF");
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    for half in [1u16, 1] {
+        wav.extend(half.to_le_bytes()); // PCM, mono
+    }
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 2).to_le_bytes());
+    for half in [2u16, 16] {
+        wav.extend(half.to_le_bytes()); // bytes per sample, bits
+    }
+    wav.extend(b"data");
+    wav.extend(data.to_le_bytes());
+    for note in notes {
+        for i in 0..NOTE {
+            let at = i as f32 / NOTE as f32;
+            // Fades in over 5 % of the note, so that it does not click, and out over the rest.
+            let volume = 0.15 * (at / 0.05).min(1.0) * (1.0 - at).powi(2);
+            let wave = (i as f32 / RATE as f32 * note * std::f32::consts::TAU).sin();
+            wav.extend(((wave * volume * f32::from(i16::MAX)) as i16).to_le_bytes());
+        }
+    }
+    wav
+}
+
 pub(crate) const INDICATOR_SIZE: u32 = 30;
 pub(crate) const MARGIN: u32 = 12;
 const FEEDBACK: Duration = Duration::from_millis(1600);
@@ -109,12 +173,12 @@ impl State {
     }
 
     #[cfg(test)]
-    pub fn apply(&mut self, line: &str, now: Instant) -> bool {
+    pub fn apply(&mut self, line: &str, now: Instant) -> Option<Sound> {
         self.apply_event(&jstr(line, "ev").unwrap_or_default(), line, now)
     }
 
-    /// Apply a Core frame. Returns true when the platform should play the saved sound.
-    pub fn apply_event(&mut self, event: &str, line: &str, now: Instant) -> bool {
+    /// Apply a Core frame. Returns the sound the platform should play, if any.
+    pub fn apply_event(&mut self, event: &str, line: &str, now: Instant) -> Option<Sound> {
         match event {
             "replay" => self.replay = jbool(line, "on").unwrap_or(false),
             "recording" => {
@@ -153,7 +217,7 @@ impl State {
             }
             "toast" => {
                 let kind = jstr(line, "kind").unwrap_or_default();
-                let play_sound = kind == "saved" && self.cfg.sound;
+                let sound = Sound::of(&kind).filter(|_| self.cfg.sound);
                 if kind == "error" {
                     self.feedback = Some((now + FEEDBACK, "error"));
                 }
@@ -164,7 +228,7 @@ impl State {
                     live.title = jstr(line, "title").unwrap_or_default();
                     live.detail = jstr(line, "detail").unwrap_or_default();
                     live.born = now;
-                    return play_sound;
+                    return sound;
                 }
                 self.next_id += 1;
                 self.toasts.push(Toast {
@@ -180,11 +244,11 @@ impl State {
                 while self.toasts.len() > MAX_TOASTS {
                     self.toasts.remove(0);
                 }
-                return play_sound;
+                return sound;
             }
             _ => {}
         }
-        false
+        None
     }
 
     /// Update time-based transitions and return the next deadline.
