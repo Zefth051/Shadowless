@@ -17,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod display;
+pub mod pacing;
 pub mod recovery;
 pub mod ring;
 
@@ -28,6 +29,8 @@ pub mod capture;
 pub mod encode;
 #[cfg(windows)]
 pub mod mux;
+#[cfg(windows)]
+pub mod priority;
 #[cfg(windows)]
 pub mod recorder;
 #[cfg(windows)]

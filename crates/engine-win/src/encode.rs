@@ -7,6 +7,7 @@ use crate::mux::set_video_attributes;
 use crate::ring::VideoPacket;
 use crate::{VideoCodec, SECOND};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 use windows::core::{Error, Interface, Result, GUID};
@@ -20,7 +21,17 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 
-const MAX_CACHED_VIEWS: usize = 16;
+/// Converted frames that can wait for the encoder. Under a game that fills the GPU, conversions finish late and several
+/// at once: a short queue turns that into a delay, which a replay does not notice, instead of missing frames.
+const MAX_QUEUE: usize = 24;
+/// Textures beyond the queue: the kept sample and those inside the encoder.
+const SPARE: usize = 8;
+const MAX_CACHED_VIEWS: usize = MAX_QUEUE + SPARE;
+
+/// At most about 100 MB of video memory, and never so short that it stops helping.
+fn queue_len(width: u32, height: u32) -> usize {
+    (100_000_000 / (width as usize * height as usize * 3 / 2).max(1)).clamp(8, MAX_QUEUE)
+}
 const KEPT_SAMPLE_KEY: GUID = GUID::from_u128(0x7c4e91a2_3b60_4e1f_9d22_8a5f1e7b0c14);
 
 pub struct GpuConverter {
@@ -232,6 +243,10 @@ pub struct VideoEncoder {
     transform: IMFTransform,
     kind: EncoderKind,
     frame_duration: i64,
+    max_queue: usize,
+    /// What `pump` found, for the next `poll`.
+    ready: Vec<VideoPacket>,
+    failed: Option<Error>,
     pub hevc: bool,
     pub hardware: bool,
     pub name: String,
@@ -243,6 +258,8 @@ enum EncoderKind {
         events: IMFMediaEventGenerator,
         allocator: IMFVideoSampleAllocatorEx,
         wanted: u32,
+        /// Converted, with their time set, oldest first.
+        queue: VecDeque<IMFSample>,
         last_sample: Option<IMFSample>,
     },
     Software(SoftwareState),
@@ -418,11 +435,12 @@ impl VideoEncoder {
                 MFCreateAttributes(&mut attrs, 1)?;
                 let attrs = attrs.unwrap();
                 attrs.SetUINT32(&MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET.0 as u32)?;
-                allocator.InitializeSampleAllocatorEx(2, 10, &attrs, &in_type)?;
+                allocator.InitializeSampleAllocatorEx(2, (queue_len(settings.width, settings.height) + SPARE) as u32, &attrs, &in_type)?;
                 EncoderKind::Hardware {
                     events: transform.cast()?,
                     allocator,
                     wanted: 0,
+                    queue: VecDeque::new(),
                     last_sample: None,
                 }
             } else {
@@ -441,6 +459,9 @@ impl VideoEncoder {
                 transform,
                 kind,
                 frame_duration: SECOND / settings.fps.max(1) as i64,
+                max_queue: queue_len(settings.width, settings.height),
+                ready: Vec::new(),
+                failed: None,
                 hevc,
                 hardware,
                 name,
@@ -449,19 +470,34 @@ impl VideoEncoder {
         }
     }
 
+    /// Everything encoded since the last call.
+    pub fn poll(&mut self, on_packet: impl FnMut(VideoPacket)) -> Result<()> {
+        self.pump();
+        self.ready.drain(..).for_each(on_packet);
+        self.failed.take().map_or(Ok(()), Err)
+    }
+
+    /// Takes finished packets and feeds the queue, between two calls to `poll`.
+    pub fn pump(&mut self) {
+        if self.failed.is_none() {
+            self.failed = self.exchange().err();
+        }
+    }
+
     #[allow(non_upper_case_globals)]
-    pub fn poll(&mut self, mut on_packet: impl FnMut(VideoPacket)) -> Result<()> {
-        let (events, wanted) = match &mut self.kind {
-            EncoderKind::Hardware { events, wanted, .. } => (events, wanted),
+    fn exchange(&mut self) -> Result<()> {
+        let ready = &mut self.ready;
+        let (events, wanted, queue) = match &mut self.kind {
+            EncoderKind::Hardware { events, wanted, queue, .. } => (events, wanted, queue),
             EncoderKind::Software(sw) => {
-                sw.done.drain(..).for_each(on_packet);
+                ready.append(&mut sw.done);
                 return Ok(());
             }
         };
         loop {
             let event = match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
                 Ok(e) => e,
-                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(()),
+                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return feed(&self.transform, wanted, queue),
                 Err(e) => return Err(e),
             };
             unsafe {
@@ -470,7 +506,7 @@ impl VideoEncoder {
                     METransformNeedInput => *wanted += 1,
                     METransformHaveOutput => {
                         if let Some(pkt) = take_output(&self.transform, None)? {
-                            on_packet(pkt);
+                            ready.push(pkt);
                         }
                     }
                     _ => {}
@@ -479,20 +515,27 @@ impl VideoEncoder {
         }
     }
 
+    /// Frames are waiting for the encoder: `pump` again soon.
+    pub fn has_queue(&self) -> bool {
+        matches!(&self.kind, EncoderKind::Hardware { queue, .. } if !queue.is_empty())
+    }
+
+    /// Queues the converter's picture. `false`: the encoder is so far behind that there is no room.
     pub fn encode(&mut self, converter: &GpuConverter, is_new: bool, pts: i64) -> Result<bool> {
-        let (allocator, wanted, last_sample) = match &mut self.kind {
+        let (allocator, wanted, queue, last_sample) = match &mut self.kind {
             EncoderKind::Hardware {
                 allocator,
                 wanted,
+                queue,
                 last_sample,
                 ..
-            } => (allocator, wanted, last_sample),
+            } => (allocator, wanted, queue, last_sample),
             EncoderKind::Software(sw) => {
                 sw.encode(&self.transform, converter, is_new, pts, self.frame_duration)?;
                 return Ok(true);
             }
         };
-        if *wanted == 0 {
+        if queue.len() >= self.max_queue {
             return Ok(false);
         }
         unsafe {
@@ -517,9 +560,9 @@ impl VideoEncoder {
             };
             sample.SetSampleTime(pts)?;
             sample.SetSampleDuration(self.frame_duration)?;
-            self.transform.ProcessInput(0, &sample, 0)?;
+            queue.push_back(sample);
         }
-        *wanted -= 1;
+        feed(&self.transform, wanted, queue)?;
         Ok(true)
     }
 
@@ -662,6 +705,16 @@ impl SoftwareState {
     }
 }
 
+/// Hands over as many queued frames as the encoder has asked for.
+fn feed(transform: &IMFTransform, wanted: &mut u32, queue: &mut VecDeque<IMFSample>) -> Result<()> {
+    while *wanted > 0 {
+        let Some(sample) = queue.pop_front() else { break };
+        unsafe { transform.ProcessInput(0, &sample, 0)? };
+        *wanted -= 1;
+    }
+    Ok(())
+}
+
 fn take_output(transform: &IMFTransform, alloc_size: Option<u32>) -> Result<Option<VideoPacket>> {
     unsafe {
         let mut out = [MFT_OUTPUT_DATA_BUFFER::default()];
@@ -750,6 +803,11 @@ mod tests {
         assert!(!is_idr(&sps_pps, false));
         assert!(is_idr(&[0, 0, 1, 19 << 1, 1], true));
         assert!(!is_idr(&[0, 0, 1, 1 << 1, 1], true));
+    }
+
+    #[test]
+    fn the_queue_is_shorter_for_bigger_videos() {
+        assert_eq!([queue_len(1280, 720), queue_len(1920, 1080), queue_len(2560, 1440), queue_len(7680, 4320)], [24, 24, 18, 8]);
     }
 
     fn size(w: u32, h: u32) -> (u32, u32) {

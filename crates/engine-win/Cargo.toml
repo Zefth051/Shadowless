@@ -15,6 +15,7 @@ shadowless-game-identity = { path = "../game-identity" }
 version = "0.62"
 features = [
     "Foundation",
+    "Wdk_Graphics_Direct3D",
     "Graphics",
     "Graphics_Capture",
     "Graphics_DirectX",

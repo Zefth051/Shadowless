@@ -11,9 +11,11 @@ use crate::capture::{describe, list_adapters, open_monitor, windows_build, Captu
 use crate::display::{self, MonitorInfo};
 use crate::encode::{extract_parameter_sets, is_idr, output_size, EncoderSettings, GpuConverter, VideoEncoder};
 use crate::mux;
+use crate::pacing::{Pacing, Stage};
+use crate::priority::{raise_gpu_priority, CaptureThread};
 use crate::recorder::{Recorded, Recorder};
 use crate::recovery::{Failure, Level, Recovery, Step};
-use crate::ring::{ReplayRing, VideoFormat, PART_GAP};
+use crate::ring::{ReplayRing, Snapshot, VideoFormat, PART_GAP};
 use crate::{qpc_now, CaptureMethod, ReplayStorage, VideoCodec, SECOND};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -86,6 +88,7 @@ enum SessionCommand {
 }
 
 type Callback = Arc<dyn Fn(String) + Send + Sync>;
+const ENCODER_POLL: i64 = SECOND / 1000;
 /// Empty for a replay, and once the recording is finished.
 type RecorderSlot = Arc<Mutex<Option<Recorder>>>;
 type Ready = mpsc::Sender<Result<(SessionInfo, Arc<Mutex<ReplayRing>>), String>>;
@@ -217,15 +220,11 @@ impl Drop for CaptureSession {
     }
 }
 
-fn save_from_ring(ring: &Arc<Mutex<ReplayRing>>, path: &Path) -> Result<PathBuf, String> {
+fn save_snapshot(snap: Option<Snapshot>, path: &Path) -> Result<PathBuf, String> {
+    let snap = snap.ok_or_else(|| "no video keyframe buffered yet".to_owned())?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot create output folder: {e}"))?;
     }
-    let snap = ring
-        .lock()
-        .unwrap()
-        .snapshot()
-        .ok_or_else(|| "no video keyframe buffered yet".to_owned())?;
     mux::save_snapshot_mp4(path, &snap).map_err(|e| format!("MP4 mux failed: {e}"))?;
     Ok(path.to_path_buf())
 }
@@ -367,7 +366,10 @@ impl Video {
                     .map(|source| (device, context, source))
             }
             Level::Device => open_monitor(hmonitor, out.fps, config.cursor, method, 1, &log)
-                .map(|opened| (opened.device, opened.context, opened.source)),
+                .map(|opened| {
+                    raise_gpu_priority(&opened.device);
+                    (opened.device, opened.context, opened.source)
+                }),
         }
         .map_err(|e| fail("reopening capture", e))?;
         let (src_w, src_h) = source.size();
@@ -440,6 +442,8 @@ fn run_session(
         open_monitor(hmonitor, fps, config.cursor, config.method, 3, &|msg| on_diag(msg)),
         "CaptureSource::open"
     );
+    let thread = CaptureThread::start();
+    on_diag(format!("priority: mmcss={} {}", thread.registered(), raise_gpu_priority(&device)));
     let capture_ms = t_cap.elapsed().as_secs_f64() * 1000.0;
     let capture_backend = source.backend_name().to_owned();
     let mut working_method = source.method();
@@ -503,6 +507,7 @@ fn run_session(
         handle: thread::Builder::new()
             .name("engine-win-audio".into())
             .spawn(move || {
+                let _thread = CaptureThread::start();
                 audio::run_audio_capture(
                     audio_ring,
                     live_audio,
@@ -543,6 +548,8 @@ fn run_session(
     let mut source_fed = false;
     let mut logged_first = false;
     let mut last_turn = qpc_now();
+    let mut pacing = Pacing::new(fps, wall_start);
+    let mut saves: Vec<JoinHandle<()>> = Vec::new();
 
     while !stop.load(Ordering::Relaxed) {
         let mut lost: Option<(Level, String)> = None;
@@ -555,7 +562,15 @@ fn run_session(
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 SessionCommand::SaveClip { path, reply } => {
-                    let _ = reply.send(save_from_ring(&ring, &path));
+                    on_diag(pacing.report(qpc_now()));
+                    // On its own thread: writing a long replay takes long enough to miss frames.
+                    let snap = ring.lock().unwrap().snapshot();
+                    saves.retain(|save| !save.is_finished());
+                    let save = thread::Builder::new().name("engine-win-save".into()).spawn(move || {
+                        let saved = MediaRuntime::start().and_then(|_runtime| save_snapshot(snap, &path));
+                        let _ = reply.send(saved);
+                    });
+                    saves.extend(save);
                 }
                 SessionCommand::SetReplaySecs(secs) => {
                     ring.lock().unwrap().set_replay_secs(secs);
@@ -579,14 +594,24 @@ fn run_session(
 
         // Always on the wall clock shared with the audio tracks, so a gap in capture never shifts them.
         let next_idx = (frame_idx + 1).max((qpc_now() - wall_start) * fps as i64 / SECOND);
+        pacing.slots(next_idx - frame_idx);
         frame_idx = next_idx;
         let pts = wall_start + frame_idx * SECOND / fps as i64;
         if let Some(Timer(t)) = timer {
-            let left = pts - qpc_now();
-            if left > 0 {
+            loop {
+                let left = pts - qpc_now();
+                if left <= 0 {
+                    break;
+                }
+                // An encoder that is behind gets its next frame as soon as it finishes one, not once per frame slot.
+                let behind = video.encoder.as_mut().filter(|encoder| encoder.has_queue());
+                let step = if behind.is_some() { left.min(ENCODER_POLL) } else { left };
                 unsafe {
-                    let _ = SetWaitableTimer(t, &-left, 0, None, None, false);
+                    let _ = SetWaitableTimer(t, &-step, 0, None, None, false);
                     let _ = WaitForSingleObject(t, 200);
+                }
+                if let Some(encoder) = behind {
+                    encoder.pump();
                 }
             }
         } else {
@@ -634,9 +659,15 @@ fn run_session(
         }
 
         if let (None, Some(source)) = (&lost, &mut video.source) {
-            match source.next() {
+            let before = qpc_now();
+            let next = source.next();
+            pacing.spent(Stage::Acquire, qpc_now() - before);
+            match next {
                 Ok((NextFrame::New, Some(tex))) => match video.converter.set_input(&tex) {
-                    Ok(()) => is_new = true,
+                    Ok(()) => {
+                        pacing.captured();
+                        is_new = true;
+                    }
                     Err(e) => lost = Some(video.level_for(&e, Level::Capture)),
                 },
                 Ok((NextFrame::Changed, _)) => {
@@ -651,6 +682,7 @@ fn run_session(
             let (hevc, bitrate_bps) = (encoder.hevc, encoder.bitrate_bps);
             let mut pushed = false;
             let mut disk_error = None;
+            let before = qpc_now();
             let mut result = encoder.poll(|pkt| {
                 let mut guard = ring.lock().unwrap();
                 if !in_stream {
@@ -689,10 +721,12 @@ fn run_session(
                         ));
                     }
                 }
+                pacing.packet(pkt.pts);
                 guard.push_video(pkt);
                 disk_error = guard.take_disk_error().or(disk_error.take());
                 pushed = true;
             });
+            pacing.spent(Stage::Poll, qpc_now() - before);
             if let Some(error) = disk_error {
                 on_warning(format!("The replay cannot be written to disk and is using memory instead: {error}"));
             }
@@ -713,8 +747,14 @@ fn run_session(
                 }
             }
             if result.is_ok() && (fed || video.converter.has_input()) {
-                result = encoder.encode(&video.converter, is_new, pts - SECOND / fps as i64).map(|taken| {
-                    if taken {
+                let before = qpc_now();
+                let taken = encoder.encode(&video.converter, is_new, pts - SECOND / fps as i64);
+                pacing.spent(Stage::Convert, qpc_now() - before);
+                result = taken.map(|taken| {
+                    if !taken {
+                        pacing.encoder_busy();
+                    } else {
+                        pacing.submitted(is_new);
                         fed = true;
                         source_fed |= is_new;
                         is_new = false;
@@ -738,9 +778,17 @@ fn run_session(
                 None => recovery = Some(Recovery::new(level, reason, qpc_now())),
             }
         }
+        if let Some(line) = pacing.due(qpc_now()) {
+            on_diag(line);
+        }
     }
+    on_diag(pacing.report(qpc_now()));
 
     drop(audio);
+    // They read the buffer's files.
+    for save in saves {
+        let _ = save.join();
+    }
     drop(ring);
     drop(video);
     let _ = std::fs::remove_dir(&config.temp_dir);
