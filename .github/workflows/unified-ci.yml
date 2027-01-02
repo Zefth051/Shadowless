@@ -120,12 +120,13 @@ jobs:
         if: needs.changes.outputs.app == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libegl1-mesa-dev libasound2-dev libfontconfig-dev
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libegl1-mesa-dev libasound2-dev libfontconfig-dev libmpv-dev
       - name: "[ran] shadowless-app unit tests + --selftest against the in-process Core (headless, software path)"
         if: needs.changes.outputs.app == 'true'
         run: |
-          cargo test --locked --manifest-path apps/shadowless-app/Cargo.toml
-          cargo run --locked --manifest-path apps/shadowless-app/Cargo.toml -- --selftest
+          # layer: the configuration of the AppImage (the Linux app does not compile without it)
+          cargo test --locked --manifest-path apps/shadowless-app/Cargo.toml --features layer
+          cargo run --locked --manifest-path apps/shadowless-app/Cargo.toml --features layer -- --selftest
       - name: "[ran] restore-token store reference model"
         run: python3 -I tools/portal-lab/test_tokenstore.py
       - name: "[typecheck] shared crates still build for Windows (fast portability guard)"
