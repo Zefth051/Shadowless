@@ -15,6 +15,8 @@
   - Out of this block: MKV, GPU use, replay during a recording.
 - **Verified (2027-01-02, GTX 1650, Windows 26300):**
   - Real capture of the virtual monitor with VB-Cable (`real_clip_has_both_devices_in_one_or_two_tracks`): expected levels in one and two tracks, `ffprobe` 60 fps, no gap over 16.7 ms, 0 errors.
+  - `tests`: workspace 437, app 139 and overlay 7 passed, 0 failed. Code review done and its confirmed findings fixed.
+  - `build release` at `6860f8a`: Setup, portable ZIP and `SHA256SUMS.txt` in `artifacts/release/0.1.1-block2/windows`. Not installed or opened. `artifacts/release/0.1.1` is the older build.
 - **Open:**
   - Not tested for real: the output for calls with Discord or Sonar, a microphone that Windows refuses, the border text on Windows 10, a crash while a replay is saved.
   - No cause is confirmed for the two reports. Needed: a new support report with 0.1.1, the output Discord uses, `winver`, and what the microphone does.
