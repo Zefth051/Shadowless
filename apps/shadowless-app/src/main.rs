@@ -3345,6 +3345,38 @@ mod editor_ui_shots {
         capture_shot(&window, 1280, 900, "settings-video-idle.png");
     }
 
+    /// The Windows engine records one track or two, so the choice must work here, except while it captures.
+    #[cfg(windows)]
+    #[test]
+    fn the_recording_mode_can_be_chosen() {
+        let _ = slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+            threading: false,
+            renderer_name: Some("software".into()),
+            ..Default::default()
+        })));
+        let window = MainWindow::new().expect("MainWindow::new");
+        crate::refresh_prefs(&window);
+        window.set_connection("Connected".into());
+        window.set_advanced_app_audio(false);
+        window.set_page("settings".into());
+        window.set_settings_category(3);
+        let staged = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = staged.clone();
+        window.on_stage_setting(move |key, value| seen.borrow_mut().push(format!("{key}={value}")));
+        let click = || {
+            capture_shot(&window, 1280, 900, "settings-recording-mode.png");
+            let (position, button) = (slint::LogicalPosition::new(530.0, 754.0), slint::platform::PointerEventButton::Left);
+            window.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+            window.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+        };
+        window.set_replay(true);
+        click();
+        assert!(staged.borrow().is_empty(), "changed while capturing");
+        window.set_replay(false);
+        click();
+        assert_eq!(*staged.borrow(), ["audio_mode=single"]);
+    }
+
     /// The help card stays while the cursor is anywhere on the icon, and leaves with it.
     #[cfg(windows)]
     #[test]
@@ -3364,16 +3396,16 @@ mod editor_ui_shots {
             i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
             window.global::<HelpTip>().get_shown()
         };
-        // "Boost": the icon is 16 px wide, centred at (389, 384).
+        // "Boost": the icon is 16 px wide, centred at (389, 422).
         for step in 0..25 {
-            assert!(hover(377.0 + step as f32, 384.0), "closed {step} px along the icon");
+            assert!(hover(377.0 + step as f32, 422.0), "closed {step} px along the icon");
         }
-        for _ in 0..20 { assert!(hover(389.0, 384.0), "closed while resting on the icon"); }
+        for _ in 0..20 { assert!(hover(389.0, 422.0), "closed while resting on the icon"); }
         capture_shot(&window, 1280, 900, "settings-help-open.png");
-        assert!(!hover(460.0, 384.0), "on the card, away from the icon");
+        assert!(!hover(460.0, 422.0), "on the card, away from the icon");
         // An icon that is removed while hovered never says that the cursor left.
         window.global::<HelpTip>().set_shown(true);
-        for _ in 0..20 { hover(460.0, 384.0); }
+        for _ in 0..20 { hover(460.0, 422.0); }
         assert!(!window.global::<HelpTip>().get_shown(), "the card outlived its icon");
     }
 

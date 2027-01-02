@@ -48,6 +48,8 @@ export component AudioSection inherits VerticalLayout {
     callback exclusion-changed(string, bool);
     property <bool> show-excluded;
     property <string> mode: root.prefs[15];
+    // The Windows engine keeps the tracks it started with, like the microphone switch.
+    property <bool> mode-enabled: root.windows ? root.mic-enabled : root.enabled;
     callback stage(string, string);
     callback stage-audio(string, string);
     spacing: 8px;
@@ -208,9 +210,9 @@ export component AudioSection inherits VerticalLayout {
             }
             if !root.advanced-app-audio : StackedRow {
                 label: @tr("Recording mode");
-                enabled: root.enabled;
+                enabled: root.mode-enabled;
                 SegmentStrip {
-                    enabled: root.enabled;
+                    enabled: root.mode-enabled;
                     labels: [@tr("Single track"), @tr("Dual track")];
                     values: ["single", "dual"];
                     current: root.mode == "single" ? "single" : "dual";
