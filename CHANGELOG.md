@@ -6,10 +6,14 @@ All notable user-facing changes are documented here.
 
 ### Added
 
+- **Noise suppression (Windows):** **Settings > Audio** can remove steady background noise from the microphone. It is off by default.
 - **Call audio (Windows):** voice chat that plays on the communications device of Windows is recorded with the PC audio. Turn it off in **Settings > Audio** if a virtual mixer such as Sonar causes an echo.
 
 ### Improved
 
+- **One track by default:** new installs record the PC and the microphone on one track, because Discord and most media players only play track 1. A saved choice does not change.
+- **Noise suppression:** one switch instead of three choices.
+- **Settings (Windows):** options that do nothing on Windows are hidden. HEVC is one of them, because recordings are H.264 there for now. It stays visible if it was already chosen, and replays keep using it.
 - **Support report (Windows):** it has the Windows build, graphics adapters, capture method, error codes, and audio formats and levels, without names of devices or personal paths.
 - **Yellow border (Windows):** when Windows keeps its border around the capture, **Settings > Video** says why and what to do.
 - **Microphone (Windows):** a notification says when it cannot be opened, instead of recording silence without a word.

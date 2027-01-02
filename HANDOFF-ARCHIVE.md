@@ -2,6 +2,34 @@
 
 Finished sprints, newest first.
 
+## v0.1.1, block 2 (audio, border, safe replay)
+
+- **Goal:** fix what two users reported (call audio missing, microphone, yellow border) and make the next support report enough to find the rest.
+- **Done when:** the checks under Open pass on a real PC.
+- **Files:** branch `release/v0.1.1`, `git log 80673c1..`. Not pushed.
+  - Support report: `crates/core/src/engine_log.rs`
+  - Audio: `crates/engine-win/src/{audio,mix}.rs`; settings in `crates/core/src/settings/audio.rs`
+  - Border: `border_reason` in `crates/engine-win/src/capture.rs`, `apps/shadowless-app/src/win_capture.rs`
+  - Replay file: `write_then_rename` in `crates/engine-win/src/mux.rs`, startup sweep in `crates/core/src/ipc/recovery.rs`
+- **Constraints:** tests must not take focus, touch the installed copy or use the main audio device. `guard` before real tests.
+- **Decisions:**
+  - The output for calls joins the PC track, on by default. It opens only while another program plays on it, never when it is the same endpoint, and a failure is only logged.
+  - A PC without any microphone gets a log line, not a warning.
+  - The WASAPI format stays as it is until the reports of real users show a problem.
+  - Out of this block: MKV, GPU use, replay during a recording.
+- **Verified (2027-01-02, GTX 1650, Windows 26300):**
+  - Real capture of the virtual monitor with VB-Cable (`real_clip_has_both_devices_in_one_or_two_tracks`): expected levels in one and two tracks, `ffprobe` 60 fps, no gap over 16.7 ms, 0 errors.
+  - `tests`: workspace 437, app 139 and overlay 7 passed, 0 failed. Code review done and its confirmed findings fixed.
+  - `build release` at `6860f8a`: Setup, portable ZIP and `SHA256SUMS.txt` in `artifacts/release/0.1.1-block2/windows`. Not installed or opened. `artifacts/release/0.1.1` is the older build.
+- **Open:**
+  - Not tested for real: the output for calls with Discord or Sonar, a microphone that Windows refuses, the border text on Windows 10, a crash while a replay is saved.
+  - No cause is confirmed for the two reports. Needed: a new support report with 0.1.1, the output Discord uses, `winver`, and what the microphone does.
+  - Translations of the new texts: only Spanish.
+  - Merging an old clip with two tracks and a new one with a single track is refused.
+  - From block 1 (details in `HANDOFF-ARCHIVE.md`): PvZ GW2 clip, overlay over borderless and exclusive fullscreen, open folder with RustyFiles, the Setup over an installed 0.1.0, and Linux CI for `apps/overlay-layer`.
+- **After 0.1.1:** split `crates/core/src/ipc/core.rs` and `apps/shadowless-app/src/main.rs` (about 180 KB each) into smaller modules.
+- **From/To:** Claude Code to the owner, 2027-01-02.
+
 ## v0.1.1, block 1 (critical Windows bugs)
 
 - **Goal:** fix five Windows bugs of 0.1.0: installer, `0x887A0004`, choppy clips, open folder, overlay in fullscreen.

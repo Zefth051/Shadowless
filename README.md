@@ -65,8 +65,7 @@
 ## Next
 
 - Audio per application on Windows
-- Microphone noise suppression on Windows (Linux already has DeepFilterNet3)
-- MKV and AV1 recording on Windows
+- HEVC, AV1 and MKV recording on Windows
 - Signed installers, Flatpak and AUR packages
 
 ## Build, contribute, license
