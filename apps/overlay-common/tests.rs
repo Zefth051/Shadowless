@@ -100,14 +100,3 @@ fn capture_changes_and_errors_have_their_own_sound() {
         assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize, wav.len() - 8);
     }
 }
-
-#[test]
-fn the_overlay_is_hidden_from_captures_only_when_asked() {
-    let mut state = State::default();
-    let now = Instant::now();
-    assert!(!state.cfg.hidden);
-    state.apply(r#"{"ev":"config","hidden":true}"#, now);
-    assert!(state.cfg.hidden);
-    state.apply(r#"{"ev":"config","hidden":false}"#, now);
-    assert!(!state.cfg.hidden);
-}

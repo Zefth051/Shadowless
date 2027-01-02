@@ -30,6 +30,8 @@ All notable user-facing changes are documented here.
 - **End of a clip (Windows):** a clip keeps its sound and picture up to the moment you save it. The last 0.03 to 0.2 seconds of sound used to be missing.
 - **Open folder (Windows):** it works with file managers other than Explorer.
 - **Indicator and notifications (Windows):** they return to the top as soon as a borderless game comes to the front.
+- **Anti-cheat windows (Windows):** the indicator no longer blinks by going back above the start screen of an anti-cheat such as EA Javelin. It stays below.
+- **Opening over a game (Windows):** Shadowless takes the keyboard focus with the normal Windows permission only, and no longer joins the input of the game.
 - **Installer (Windows):** updating and uninstalling close Shadowless first, and uninstalling removes its launch at login. If you cancel the uninstall, Shadowless stays open.
 
 ## [0.1.0] - 2027-01-01

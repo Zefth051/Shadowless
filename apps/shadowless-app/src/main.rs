@@ -766,7 +766,6 @@ fn apply_update(window: &MainWindow, update: Update) {
                     "notify_pos" => window.set_look_npos(value.into()),
                     "notify_ms" => window.set_look_nms(value.parse().unwrap_or(3200)),
                     "sound" => window.set_look_sound(value == "on"),
-                    "hide_overlay" => window.set_look_hidden(value == "on"),
                     "size_limit_mb" => window.set_look_limit(value.into()),
                     "autostart" => window.set_setting_autostart(value == "on"),
                     "presence" => window.set_setting_presence(value == "on"),
@@ -2687,11 +2686,8 @@ pub(crate) fn on_windows_frame(window: &MainWindow, state: &slint::RenderingStat
 
 #[cfg(windows)]
 fn apply_windows_overlay_style(window: &MainWindow, take_focus: bool) {
-    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+        GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
         HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_BORDER,
         WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
@@ -2723,25 +2719,11 @@ fn apply_windows_overlay_style(window: &MainWindow, take_focus: bool) {
         }
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, w as i32, h as i32, flags);
         if take_focus {
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            let fg = GetForegroundWindow();
-            if fg != hwnd {
-                let fg_tid = if fg.is_null() {
-                    0
-                } else {
-                    GetWindowThreadProcessId(fg, std::ptr::null_mut())
-                };
-                let cur_tid = GetCurrentThreadId();
-                let attached = fg_tid != 0
-                    && fg_tid != cur_tid
-                    && AttachThreadInput(fg_tid, cur_tid, 1) != 0;
-                let _ = BringWindowToTop(hwnd);
-                let _ = SetForegroundWindow(hwnd);
-                let _ = SetFocus(hwnd);
-                if attached {
-                    let _ = AttachThreadInput(fg_tid, cur_tid, 0);
-                }
+            // Core passes on the right to do this when its hotkey is pressed. Never join the input queue of the window in
+            // front to force it: that window can be a game with an anti-cheat.
+            let accepted = SetForegroundWindow(hwnd) != 0;
+            if GetForegroundWindow() != hwnd {
+                eprintln!("shadowless-app: opened without the keyboard focus, accepted={accepted}");
             }
         }
     }

@@ -1791,7 +1791,7 @@ impl Core {
         let look = |key: &str, default: &str| self.settings.look.get(key).cloned().unwrap_or_else(|| default.to_owned());
         let on = |key: &str, default: &str| look(key, default) == "on";
         format!(
-            r#"{{"ev":"config","indicator":{},"ipos":"{}","nstyle":"{}","nsize":"{}","npos":"{}","nms":{},"sound":{},"hidden":{},"icon":"{}","buffer":{},"limit":{},"paused":{},"mic_muted":{}{}}}"#,
+            r#"{{"ev":"config","indicator":{},"ipos":"{}","nstyle":"{}","nsize":"{}","npos":"{}","nms":{},"sound":{},"icon":"{}","buffer":{},"limit":{},"paused":{},"mic_muted":{}{}}}"#,
             on("indicator", "on"),
             look("indicator_pos", "top-right"),
             look("notify_style", "tile"),
@@ -1799,7 +1799,6 @@ impl Core {
             look("notify_pos", "top-right"),
             look("notify_ms", "3200"),
             on("sound", "on"),
-            on("hide_overlay", "off"),
             look("icon", "violet"),
             self.settings.replay_secs_or_default(),
             look("size_limit_mb", "0"),

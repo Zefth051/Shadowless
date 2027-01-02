@@ -87,7 +87,9 @@ fn run(mut triggers: [String; COUNT], rx: Receiver<[String; COUNT]>, status: &Mu
                     if let Some(id) = IDS.get((msg.wParam as usize).wrapping_sub(1)) {
                         if *id == "toggle-overlay" {
                             // Delegate foreground activation rights from Core to shadowless-app.
-                            AllowSetForegroundWindow(ASFW_ANY);
+                            if AllowSetForegroundWindow(ASFW_ANY) == 0 {
+                                shadowless_diagnostics::notice!("shortcuts: could not pass on the foreground right: error {}", GetLastError());
+                            }
                         }
                         activate(id);
                     }

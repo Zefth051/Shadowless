@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::composition::{Composition, Layer};
-use crate::order::{log, Order};
+use crate::order;
 use crate::state::{corner_axes, State, INDICATOR_SIZE, MARGIN};
 use crate::view::{self, SoftwarePlatform};
 use crate::{IndicatorView, ToastView};
@@ -31,18 +31,13 @@ thread_local! {
     pub(super) static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     /// The desktop compositor started again: what was drawn before is gone.
     pub(super) static COMPOSITOR_RESTARTED: Cell<bool> = const { Cell::new(false) };
-    /// The last event that can have put a window above the overlay, for the log.
-    pub(super) static ORDER_CHANGED: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// Another window came to the front, and can cover the overlay.
+    pub(super) static FOREGROUND_CHANGED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A borderless game that comes to the front, or makes itself topmost, can cover the overlay until it is raised again.
-unsafe extern "system" fn order_changed(_: HWINEVENTHOOK, event: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
-    // Programs also report the order of their own controls: only the order of the windows on the desktop matters.
-    if event == EVENT_SYSTEM_FOREGROUND {
-        ORDER_CHANGED.set(Some("a foreground change"));
-    } else if hwnd == GetDesktopWindow() {
-        ORDER_CHANGED.set(Some("a window order change"));
-    }
+/// Only this event, never the ones of the window order: an answer to those is a fight with the other window.
+unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    FOREGROUND_CHANGED.set(true);
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -85,10 +80,9 @@ pub(super) fn register() -> io::Result<()> {
         }
         // Delivered to this thread's message loop, for as long as the process lives.
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-        for event in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER] {
-            if SetWinEventHook(event, event, null_mut(), Some(order_changed), 0, 0, flags).is_null() {
-                eprintln!("overlay-win: no window events {event:#x}, other windows can cover the overlay");
-            }
+        let event = EVENT_SYSTEM_FOREGROUND;
+        if SetWinEventHook(event, event, null_mut(), Some(foreground_changed), 0, 0, flags).is_null() {
+            eprintln!("overlay-win: no foreground events, other windows can cover the overlay");
         }
     }
     Ok(())
@@ -118,10 +112,10 @@ impl Monitor {
             && self.surfaces.iter().flatten().all(|surface| unsafe { GetDpiForWindow(surface.hwnd) } as f32 == surface.dpi)
     }
 
-    /// Puts the covered windows back on top when that can work.
-    pub fn raise(&self, order: &mut Order, event: &str) {
+    /// Puts the covered windows back on top, once.
+    pub fn raise(&self, foreground: HWND) {
         for surface in self.surfaces.iter().flatten().filter(|surface| surface.shown) {
-            order.raise(surface.hwnd, &self.bounds, event);
+            order::raise(surface.hwnd, &self.bounds, foreground);
         }
     }
 
@@ -196,7 +190,6 @@ impl Monitor {
                 View::Indicator(view) => view::update_indicator(view, state),
                 View::Toasts(view) => view::update_toasts(view, state),
             }
-            surface.hide_from_capture(state.cfg.hidden);
             surface.place(self.bounds, corner, w, h, margin_y);
         }
         Ok(())
@@ -218,8 +211,6 @@ pub(super) struct Surface {
     pos: POINT,
     moved: bool,
     pub shown: bool,
-    /// Left out of clips and of every other screen capture.
-    hidden: bool,
     rgba: Vec<PremultipliedRgbaColor>,
     bgra: Vec<u8>,
     layer: Layer,
@@ -283,23 +274,10 @@ impl Surface {
             },
             moved: false,
             shown: false,
-            hidden: false,
             rgba: Vec::new(),
             bgra: Vec::new(),
             layer,
         })
-    }
-
-    /// Off unless the user asks: anti-cheats can distrust a window that hides from captures. It needs Windows 10 2004.
-    fn hide_from_capture(&mut self, hidden: bool) {
-        if self.hidden == hidden {
-            return;
-        }
-        self.hidden = hidden;
-        let affinity = if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-        if unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) } == 0 {
-            log(&format!("hiding from captures ({hidden}) failed: {}", io::Error::last_os_error()));
-        }
     }
 
     /// Whether it needs every frame. The ring alone turns at a lower rate.
@@ -380,7 +358,9 @@ impl Surface {
         }
         if self.moved || !self.shown {
             let POINT { x, y } = self.pos;
-            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            // Only a new window goes to the top. One that moves or grows keeps its place.
+            let order = if self.shown { SWP_NOZORDER } else { 0 };
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | order;
             if unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, size.width as i32, size.height as i32, flags) } == 0 {
                 return Err(io::Error::last_os_error().into());
             }

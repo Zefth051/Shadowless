@@ -17,13 +17,13 @@ use crate::state::{jbool, jstr, State};
 use crate::tray::{Labels, Tray, TrayAction};
 use crate::tray_icons::TrayVisual;
 use crate::view::SoftwarePlatform;
-use crate::window::{self, Monitor, Surface, COMPOSITOR_RESTARTED, DISPLAY_CHANGED, ORDER_CHANGED};
+use crate::window::{self, Monitor, Surface, COMPOSITOR_RESTARTED, DISPLAY_CHANGED, FOREGROUND_CHANGED};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// The ring turns all the time, and each picture is work for the compositor: 20 to 30 per second are enough.
 const RING_FRAME: Duration = Duration::from_millis(33);
-/// Shortest time between two checks of the window order, however many windows move.
-const ORDER: Duration = Duration::from_millis(250);
+/// The overlay is raised this long after the last foreground change, once.
+const FOREGROUND_SETTLES: Duration = Duration::from_millis(200);
 const RESET_PAUSE: Duration = Duration::from_millis(250);
 /// Resets of the graphics driver in a row before giving up: Core starts the overlay again.
 const MAX_RESETS: u32 = 10;
@@ -55,9 +55,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut resets = 0;
     let mut deadline = None;
     let mut last_frame: Option<Instant> = None;
-    let mut next_order = Instant::now();
-    let mut order_checks = 0;
-    let mut order_event = "";
+    let mut raise_at: Option<Instant> = None;
     let mut order = Order::default();
     let mut rebuild = false;
 
@@ -161,16 +159,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
             last_frame = Some(Instant::now());
         }
-        if let Some(event) = ORDER_CHANGED.take() {
-            order_event = event;
-            // Once now and once later: a game can come to the front first and fill the screen after that.
-            order_checks = 2;
+        if FOREGROUND_CHANGED.take() {
+            raise_at = Some(now + FOREGROUND_SETTLES);
         }
-        if order_checks > 0 && now >= next_order {
-            order.start_check();
-            monitors.iter().for_each(|monitor| monitor.raise(&mut order, order_event));
-            order_checks -= 1;
-            next_order = now + ORDER;
+        if raise_at.is_some_and(|time| time <= now) {
+            raise_at = None;
+            if let Some(foreground) = order.new_foreground() {
+                monitors.iter().for_each(|monitor| monitor.raise(foreground));
+            }
         }
 
         let mut wait = INFINITE;
@@ -187,8 +183,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             .flat_map(|m| m.surfaces.iter().flatten())
             .peekable();
         if visible.peek().is_some() {
-            if order_checks > 0 {
-                limit(next_order.saturating_duration_since(now));
+            if let Some(time) = raise_at {
+                limit(time.saturating_duration_since(now));
             }
             if skipped || visible.any(Surface::animate) {
                 limit(last_frame.map_or(Duration::ZERO, |last| (last + frame).saturating_duration_since(now)));

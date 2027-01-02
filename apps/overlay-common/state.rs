@@ -80,9 +80,6 @@ pub(crate) struct Config {
     pub npos: String,
     pub nms: u32,
     pub sound: bool,
-    /// Keep the overlay out of screen captures. Windows only.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub hidden: bool,
     pub accent: String,
 }
 
@@ -96,7 +93,6 @@ impl Default for Config {
             npos: "top-right".into(),
             nms: 3200,
             sound: true,
-            hidden: false,
             accent: "violet".into(),
         }
     }
@@ -213,7 +209,6 @@ impl State {
                     c.nms = v.clamp(1000, 15000) as u32;
                 }
                 c.sound = jbool(line, "sound").unwrap_or(c.sound);
-                c.hidden = jbool(line, "hidden").unwrap_or(c.hidden);
                 if let Some(v) = jstr(line, "icon") {
                     c.accent = v;
                 }
