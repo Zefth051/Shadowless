@@ -27,9 +27,10 @@ All notable user-facing changes are documented here.
 - **Broken clips (Windows):** a clip appears only when it is complete, so a crash while saving leaves no broken file.
 - **Choppy clips in demanding games (Windows):** clips keep their frame rate when the game uses all of the GPU, and saving one no longer pauses the capture.
 - **Capture error `0x887A0004` (Windows):** when Windows refuses Desktop Duplication, Shadowless captures with Windows Graphics Capture instead.
+- **End of a clip (Windows):** a clip keeps its sound and picture up to the moment you save it. The last 0.03 to 0.2 seconds of sound used to be missing.
 - **Open folder (Windows):** it works with file managers other than Explorer.
 - **Indicator and notifications (Windows):** they return to the top as soon as a borderless game comes to the front.
-- **Installer (Windows):** updating and uninstalling close Shadowless first, and uninstalling removes its launch at login.
+- **Installer (Windows):** updating and uninstalling close Shadowless first, and uninstalling removes its launch at login. If you cancel the uninstall, Shadowless stays open.
 
 ## [0.1.0] - 2027-01-01
 

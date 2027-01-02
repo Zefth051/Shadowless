@@ -1,31 +1,31 @@
-# Handoff: v0.1.1, block 5 (indicator blinking under elevated windows)
+# Handoff: v0.1.1, block 6 (end of clips, track migration, cancelled uninstall)
 
-- **Goal:** the status indicator does not blink when an elevated or anti-cheat window comes on top.
-- **Done when:** the owner plays with the package below and sees no blinking.
-- **Files:** `apps/overlay-win/src/{order,win,window}.rs`, `apps/overlay-common/state.rs`, the setting `hide_overlay` in `crates/core/src/settings.rs` and in Appearance. Branch `release/v0.1.1`, not pushed.
-- **Cause (most likely):** the owner tested block 4 and saw the blinking only with such a window on top. The overlay called `SetWindowPos` again after every window-order event, up to 4 times per second, against a window it could not stay above.
+- **Goal:** check three review findings before closing 0.1.1, and fix the real ones.
+- **Done when:** the owner validates the package below.
+- **Files:** `crates/engine-win/src/{session,ring}.rs` (`complete`, `ReplayRing::extend`), `installer/Shadowless.iss` (`CurUninstallStepChanged`). Branch `release/v0.1.1`, not pushed.
+- **Findings:**
+  1. Sound missing at the end of a saved clip: **real**. Compared with the last frame, 23 to 36 ms on average and up to 53 ms with sources that are on, 129 ms on average and up to 180 ms with the microphone off. The last frame was another 18 to 34 ms before the save. Now 0 ms.
+  2. Two tracks turned into one by an update: **false positive**. A stored `audio_mode` returns early in `migrate_audio_modes`, and 0.1.0 already stored it at its first start. No code changed.
+  3. Cancelling the uninstall closed Shadowless: **real**. Inno runs `InitializeUninstall` before its question. The app now closes at `usAppMutexCheck`, after it. If it cannot be closed, nothing is removed.
 - **Decisions:**
-  - No raise above an elevated window, unless it fills the monitor: a game can run as administrator. After a raise that fails, or three that do not last, the overlay stays below until another window comes to the front. It still goes above a game under that window.
-  - `overlay.log` says which event started each raise, and the class and process of the other window. Never its title.
-  - The ring turns again on Windows, at 20 to 30 pictures per second. `still` is gone from the Slint UI.
-  - Hiding the overlay from captures is a setting, Windows only, off by default.
-  - From block 4: DirectComposition stays, with no DLL injection and no hooks inside games.
-- **Verified (2027-01-02, virtual monitor, debug build):**
-  - Idle for 5 s: 21.6 pictures per second, 0 window events of the overlay.
-  - Covered once: back on top. A window that raises itself every 100 ms: 3 raises, then none until the foreground changed. A process that refuses to be asked: 0 raises. With a game under that process: above the game, below the process. The setting changes live, in the same window.
-  - `tests`: workspace 440, app 139 and overlay 10 passed, 0 failed. Code review done, its confirmed finding fixed.
+  - The save thread waits for what is missing, 400 ms at most. The capture, the mixer and the communications output did not change.
+  - A recording that stops loses one frame (17 ms) in the encoder: under the limit of 20 ms, not changed. Measured with an idle GPU only.
+- **Verified (2027-01-02, virtual monitor and VB-Cable):**
+  - `real_end_of_a_clip_has_its_sound` (ignored by default): five layouts, 40 saves each, 0 ms missing. A real two-track clip: 60 FPS, 6.04 s, 2 AAC tracks, 0 errors.
+  - `Test-SetupClose.ps1` passes. A copy of it in which the app cannot be closed: exit 1, programs and files kept. The cancel button itself was not pressed: the order comes from the Inno source.
+  - `tests`: workspace 441, app 139 and overlay 10 passed, 0 failed. Code review: no bug found in the change.
 - **Open:**
-  - Not tested with a real anti-cheat or UAC window, and the blinking was not reproduced here: only the owner can confirm it is gone. If not, read `overlay.log` (times are local).
-  - Package: `artifacts/release/0.1.1-block5/windows`, not installed or opened.
+  - Package: `artifacts/release/0.1.1-block6/windows`, not installed or opened.
+  - From block 5 (details in `HANDOFF-ARCHIVE.md`): only the owner can confirm that the indicator no longer blinks under an elevated or anti-cheat window. If it does, read `overlay.log`.
   - Recovery after a crash of the desktop compositor (`dwm.exe`) was not tested.
-  - From block 3 (details in `HANDOFF-ARCHIVE.md`): a real voice and a physical microphone, the Linux build with `zbus` 5.19.3.
+  - From block 3: a real voice and a physical microphone, the Linux build with `zbus` 5.19.3.
   - From blocks 1 and 2: calls with Discord or Sonar, a refused microphone, the border on Windows 10, a crash while saving, the Setup over an installed 0.1.0, Linux CI for `apps/overlay-layer`.
 - **After 0.1.1:** split `crates/core/src/ipc/core.rs` and `apps/shadowless-app/src/main.rs` into smaller modules.
 - **From/To:** Claude Code to the owner, 2027-01-02.
 
 # Next: v0.1.2, sprint 1 (MKV feasibility test)
 
-**Do not start yet.** First the owner validates block 5 above, 0.1.1 is published and `release/v0.1.1` is closed. Then work on a new branch. Scope of 0.1.2 and 0.1.3: end of `docs/ROADMAP.md`.
+**Do not start yet.** First the owner validates block 6 above, 0.1.1 is published and `release/v0.1.1` is closed. Then work on a new branch. Scope of 0.1.2 and 0.1.3: end of `docs/ROADMAP.md`.
 
 - **Goal:** prove that `libavformat` 9.1, through a minimal FFI, can write our MKV files. Test code only: no change to recording, settings or UI.
 - **Done when:** every check below has a written result, and the owner has a go or no-go. No-go means a small Matroska writer of our own in Rust.

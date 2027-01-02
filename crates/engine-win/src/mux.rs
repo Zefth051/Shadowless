@@ -82,7 +82,7 @@ fn silence(pts: i64, duration: i64) -> AudioPacket {
 }
 
 impl AudioPacket {
-    fn end(&self) -> i64 {
+    pub(crate) fn end(&self) -> i64 {
         self.pts + self.data.len() as i64 / BLOCK_ALIGN * SECOND / SAMPLE_RATE
     }
 }

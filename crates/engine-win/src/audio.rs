@@ -791,6 +791,10 @@ pub(crate) mod tests {
             let mut frame = 0u64;
             while !stop.load(Ordering::Relaxed) {
                 let free = size - client.GetCurrentPadding()?;
+                if free == 0 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
                 let out = std::slice::from_raw_parts_mut(render.GetBuffer(free)?.cast::<[i16; 2]>(), free as usize);
                 for both in out {
                     *both = [sample(frame) as i16; 2];

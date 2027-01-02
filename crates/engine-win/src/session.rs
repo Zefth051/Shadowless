@@ -89,6 +89,8 @@ enum SessionCommand {
 
 type Callback = Arc<dyn Fn(String) + Send + Sync>;
 const ENCODER_POLL: i64 = SECOND / 1000;
+/// Longest time a save waits for its last frames and sound. A source that is silent or off is up to 220 ms behind.
+const SAVE_WAIT: Duration = Duration::from_millis(400);
 /// Empty for a replay, and once the recording is finished.
 type RecorderSlot = Arc<Mutex<Option<Recorder>>>;
 type Ready = mpsc::Sender<Result<(SessionInfo, Arc<Mutex<ReplayRing>>), String>>;
@@ -217,6 +219,14 @@ impl CaptureSession {
 impl Drop for CaptureSession {
     fn drop(&mut self) {
         self.stop_inner();
+    }
+}
+
+/// The encoder and the audio devices are behind: waits for what belongs to the clip up to `asked`.
+fn complete(ring: &Mutex<ReplayRing>, snap: &mut Snapshot, asked: i64) {
+    let deadline = Instant::now() + SAVE_WAIT;
+    while !ring.lock().unwrap().extend(snap, asked) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -564,9 +574,14 @@ fn run_session(
                 SessionCommand::SaveClip { path, reply } => {
                     on_diag(pacing.report(qpc_now()));
                     // On its own thread: writing a long replay takes long enough to miss frames.
-                    let snap = ring.lock().unwrap().snapshot();
+                    let (asked, mut snap) = (qpc_now(), ring.lock().unwrap().snapshot());
+                    let ring = ring.clone();
                     saves.retain(|save| !save.is_finished());
                     let save = thread::Builder::new().name("engine-win-save".into()).spawn(move || {
+                        if let Some(snap) = &mut snap {
+                            complete(&ring, snap, asked);
+                        }
+                        drop(ring);
                         let saved = MediaRuntime::start().and_then(|_runtime| save_snapshot(snap, &path));
                         let _ = reply.send(saved);
                     });
@@ -940,6 +955,58 @@ mod tests {
         }
         stop.store(true, Ordering::Relaxed);
         tone.join().unwrap().unwrap();
+    }
+
+    /// How much sound is missing between the end of a saved clip and the moment it was asked for, with sources that play, are silent or are off.
+    /// Same variables as the test above.
+    #[test]
+    #[ignore]
+    fn real_end_of_a_clip_has_its_sound() {
+        let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let monitor = display::list_monitors().into_iter().find(|m| m.name.contains(&env("SHADOWLESS_TEST_MONITOR"))).expect("no such monitor");
+        let device = |output: bool, name: String| {
+            audio::list_devices().unwrap().into_iter().find(|d| d.output == output && d.name.starts_with(&name)).expect("no such device").id
+        };
+        let (output, input) = (device(true, env("SHADOWLESS_TEST_OUTPUT")), device(false, env("SHADOWLESS_TEST_INPUT")));
+        let tmp = tempfile::tempdir().unwrap();
+        let mut worst = Vec::new();
+        for (single, playing, mic) in [(true, true, true), (true, true, false), (true, false, true), (false, true, true), (false, true, false)] {
+            let stop = Arc::new(AtomicBool::new(!playing));
+            let tone = thread::spawn({
+                let (output, stop) = (output.clone(), stop.clone());
+                move || audio::tests::play_tone(&output, 0.25, &stop)
+            });
+            let mut config = config(tmp.path(), CaptureMethod::Auto, None, 8_000);
+            config.monitor_id = monitor.id.clone();
+            let track = |id: &str, enabled| TrackSettings { enabled, device: Some(id.to_owned()), gain: 1.0 };
+            config.audio = AudioSettings { single, communications: false, system: track(&output, true), mic: track(&input, mic), ..Default::default() };
+            let (error, errors) = collector();
+            let warned = error.clone();
+            let session = CaptureSession::start(config, |_| {}, move |m| warned(m), |_| {}, move |m| error(m)).unwrap();
+            thread::sleep(Duration::from_secs(3));
+            let mut missing = vec![Vec::new(); if single { 1 } else { 2 }];
+            for _ in 0..40 {
+                let asked = qpc_now();
+                let mut snap = session.ring.lock().unwrap().snapshot().unwrap();
+                complete(&session.ring, &mut snap, asked);
+                let end = asked.max(snap.video.last().unwrap().pts + SECOND / 60);
+                for (track, missing) in snap.audio_tracks.iter().zip(&mut missing) {
+                    missing.push((end - track.last().unwrap().end()).max(0) as f64 / 10_000.0);
+                }
+                thread::sleep(Duration::from_millis(47));
+            }
+            session.stop();
+            stop.store(true, Ordering::Relaxed);
+            tone.join().unwrap().unwrap();
+            assert_eq!(*errors.lock().unwrap(), Vec::<String>::new());
+            for (track, missing) in missing.iter().enumerate() {
+                let most = missing.iter().copied().fold(0.0, f64::max);
+                let mean = missing.iter().sum::<f64>() / missing.len() as f64;
+                println!("MISSING single={single} playing={playing} mic={mic} track={track}: mean {mean:.1} ms, most {most:.1} ms");
+                worst.push(most);
+            }
+        }
+        assert!(worst.iter().all(|&most| most <= 20.0), "{worst:?}");
     }
 
     /// A voice with room noise through the virtual cable, without and with noise suppression. The PC track records what is

@@ -462,14 +462,6 @@ begin
     Result := 'Setup could not close Shadowless. Close it from its tray icon, then retry.';
 end;
 
-function InitializeUninstall: Boolean;
-begin
-  Result := StopShadowless(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
-  if not Result then
-    SuppressibleMsgBox('Shadowless could not be closed. Close it from its tray icon, then uninstall it again.',
-      mbError, MB_OK, IDOK);
-end;
-
 procedure RemoveLegacyShortcut(const Path: String);
 var
   Shell, Shortcut: Variant;
@@ -554,7 +546,17 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usUninstall then
+  { The first step after the user confirmed: InitializeUninstall runs before that question. Nothing was removed yet. }
+  if CurUninstallStep = usAppMutexCheck then
+  begin
+    if not StopShadowless(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) then
+    begin
+      SuppressibleMsgBox('Shadowless could not be closed. Close it from its tray icon, then uninstall it again.',
+        mbError, MB_OK, IDOK);
+      Abort;
+    end;
+  end
+  else if CurUninstallStep = usUninstall then
     RemoveAutostart
   else if CurUninstallStep = usPostUninstall then
   begin

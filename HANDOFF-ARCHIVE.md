@@ -2,6 +2,31 @@
 
 Finished sprints, newest first.
 
+## v0.1.1, block 5 (indicator blinking under elevated windows)
+
+- **Goal:** the status indicator does not blink when an elevated or anti-cheat window comes on top.
+- **Done when:** the owner plays with the package below and sees no blinking.
+- **Files:** `apps/overlay-win/src/{order,win,window}.rs`, `apps/overlay-common/state.rs`, the setting `hide_overlay` in `crates/core/src/settings.rs` and in Appearance. Branch `release/v0.1.1`, not pushed.
+- **Cause (most likely):** the owner tested block 4 and saw the blinking only with such a window on top. The overlay called `SetWindowPos` again after every window-order event, up to 4 times per second, against a window it could not stay above.
+- **Decisions:**
+  - No raise above an elevated window, unless it fills the monitor: a game can run as administrator. After a raise that fails, or three that do not last, the overlay stays below until another window comes to the front. It still goes above a game under that window.
+  - `overlay.log` says which event started each raise, and the class and process of the other window. Never its title.
+  - The ring turns again on Windows, at 20 to 30 pictures per second. `still` is gone from the Slint UI.
+  - Hiding the overlay from captures is a setting, Windows only, off by default.
+  - From block 4: DirectComposition stays, with no DLL injection and no hooks inside games.
+- **Verified (2027-01-02, virtual monitor, debug build):**
+  - Idle for 5 s: 21.6 pictures per second, 0 window events of the overlay.
+  - Covered once: back on top. A window that raises itself every 100 ms: 3 raises, then none until the foreground changed. A process that refuses to be asked: 0 raises. With a game under that process: above the game, below the process. The setting changes live, in the same window.
+  - `tests`: workspace 440, app 139 and overlay 10 passed, 0 failed. Code review done, its confirmed finding fixed.
+- **Open:**
+  - Not tested with a real anti-cheat or UAC window, and the blinking was not reproduced here: only the owner can confirm it is gone. If not, read `overlay.log` (times are local).
+  - Package: `artifacts/release/0.1.1-block5/windows`, not installed or opened.
+  - Recovery after a crash of the desktop compositor (`dwm.exe`) was not tested.
+  - From block 3 (details in `HANDOFF-ARCHIVE.md`): a real voice and a physical microphone, the Linux build with `zbus` 5.19.3.
+  - From blocks 1 and 2: calls with Discord or Sonar, a refused microphone, the border on Windows 10, a crash while saving, the Setup over an installed 0.1.0, Linux CI for `apps/overlay-layer`.
+- **After 0.1.1:** split `crates/core/src/ipc/core.rs` and `apps/shadowless-app/src/main.rs` into smaller modules.
+- **From/To:** Claude Code to the owner, 2027-01-02.
+
 ## v0.1.1, block 4 (indicator blinking over games)
 
 Replaced by block 5: the blinking stayed under elevated windows, and the ring and the captures changed.

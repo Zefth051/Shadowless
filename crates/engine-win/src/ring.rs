@@ -453,6 +453,30 @@ impl ReplayRing {
         })
     }
 
+    /// Adds to `snap` what arrived after it was taken: the frames before `until`, and the sound up to the end of the
+    /// last one. `false`: some of it is still to come.
+    pub fn extend(&self, snap: &mut Snapshot, until: i64) -> bool {
+        // Another format started the buffer over.
+        if !self.format.as_ref().is_some_and(|format| Arc::ptr_eq(format, &snap.format)) {
+            return true;
+        }
+        let Some(first) = snap.video.first().map(|frame| frame.pts) else { return true };
+        let frame = SECOND / i64::from(snap.format.fps.max(1));
+        let last = snap.video.last().map_or(first, |frame| frame.pts);
+        let new = self.video.partition_point(|frame| frame.pts <= last);
+        snap.video.extend(self.video.range(new..).take_while(|frame| frame.pts < until).cloned());
+
+        let end = snap.video.last().map_or(first, |frame| frame.pts) + frame;
+        let mut complete = self.last_video_pts.is_some_and(|last| last + frame >= until);
+        for (track, taken) in self.audio_tracks.iter().zip(&mut snap.audio_tracks) {
+            let last = taken.last().map_or(first - SECOND / 5, |packet| packet.pts);
+            let new = track.partition_point(|packet| packet.pts <= last);
+            taken.extend(track.range(new..).take_while(|packet| packet.pts < end).cloned());
+            complete &= taken.last().is_some_and(|packet| packet.end() >= end);
+        }
+        complete
+    }
+
     /// The keyframe to start from: the one `cutoff` plays from, or the first one buffered. If `cutoff` falls
     /// where there is no picture, the one after the hole, or a clip would begin with a frozen image.
     fn start_index(&self, cutoff: i64) -> Option<usize> {
@@ -555,6 +579,35 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn a_snapshot_takes_what_arrives_later_up_to_the_moment_it_was_asked_for() {
+        let mut ring = ReplayRing::new(ReplayStorage::Ram, 60, 2, Path::new("")).unwrap();
+        ring.set_format(test_format());
+        let frame = |n: i64| VideoPacket { pts: n * SECOND / 60, dts: n * SECOND / 60, key: n % 60 == 0, data: vec![0; 8].into() };
+        // 20 ms each.
+        let sound = |n: i64| AudioPacket { pts: n * SECOND / 50, data: vec![0; 3840].into() };
+        (0..60).for_each(|n| ring.push_video(frame(n)));
+        (0..48).for_each(|n| ring.push_audio(0, sound(n)));
+        // The second track has nothing yet.
+        let mut snap = ring.snapshot().unwrap();
+        let asked = 62 * SECOND / 60 + 1;
+        assert!(!ring.extend(&mut snap, asked));
+        (60..66).for_each(|n| ring.push_video(frame(n)));
+        (48..60).for_each(|n| ring.push_audio(0, sound(n)));
+        assert!(!ring.extend(&mut snap, asked), "the second track is still missing");
+        (0..60).for_each(|n| ring.push_audio(1, sound(n)));
+        assert!(ring.extend(&mut snap, asked));
+        assert!(ring.extend(&mut snap, asked), "nothing is added twice");
+        assert_eq!(snap.video.iter().map(|frame| frame.pts).collect::<Vec<_>>(), (0..63).map(|n| n * SECOND / 60).collect::<Vec<_>>());
+        for track in &snap.audio_tracks {
+            assert_eq!(track.iter().map(|packet| packet.pts).collect::<Vec<_>>(), (0..53).map(|n| n * SECOND / 50).collect::<Vec<_>>());
+        }
+        // A new encoder with other settings: the old clip is as complete as it will be.
+        ring.set_format(test_format());
+        assert!(ring.extend(&mut snap, 10 * SECOND));
+        assert_eq!(snap.video.len(), 63);
     }
 
     #[test]
