@@ -209,6 +209,10 @@ export component AudioSection inherits VerticalLayout {
                         : @tr("PC audio and your microphone on separate tracks.");
                     font-size: 11.5px; color: Theme.text-secondary; wrap: word-wrap;
                 }
+                if root.mode != "single" : Text {
+                    text: @tr("Discord and most media players only play track 1.");
+                    font-size: 11.5px; color: Theme.text-secondary; wrap: word-wrap;
+                }
             }
             if root.advanced-app-audio : StackedRow {
                 label: @tr("Recording mode");
@@ -226,6 +230,10 @@ export component AudioSection inherits VerticalLayout {
                         : root.mode == "groups" ? @tr("Games, chat, music and your microphone get their own tracks automatically. Everything else goes to PC.")
                         : root.mode == "individual" ? @tr("Each application gets its own track as soon as it plays sound. Nothing to select.")
                         : @tr("PC audio and your microphone on separate tracks.");
+                    font-size: 11.5px; color: Theme.text-secondary; wrap: word-wrap;
+                }
+                if root.mode == "dual" : Text {
+                    text: @tr("Discord and most media players only play track 1.");
                     font-size: 11.5px; color: Theme.text-secondary; wrap: word-wrap;
                 }
                 if root.mode == "groups" : AudioCategories {

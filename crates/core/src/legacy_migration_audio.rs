@@ -107,7 +107,8 @@ pub(super) fn convert(
         from_linux(legacy, settings, &prefs)
     } else {
         Conversion::new(
-            if fresh || platform == ProfileKind::Linux && audio.routing != AudioRouting::Legacy {
+            // A new profile starts with the one track that every player and Discord can play.
+            if !fresh && platform == ProfileKind::Linux && audio.routing != AudioRouting::Legacy {
                 Dual
             } else {
                 Single

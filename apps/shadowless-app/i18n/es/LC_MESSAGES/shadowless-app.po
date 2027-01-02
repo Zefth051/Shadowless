@@ -1721,6 +1721,8 @@ msgid "Noise suppression"
 msgstr "Supresión de ruido"
 msgid "Reduces background noise, such as fans, in your microphone."
 msgstr "Reduce el ruido de fondo del micrófono, como el de los ventiladores."
+msgid "Discord and most media players only play track 1."
+msgstr "Discord y la mayoría de reproductores solo reproducen la pista 1."
 
 msgid "Record microphone"
 msgstr "Grabar micrófono"

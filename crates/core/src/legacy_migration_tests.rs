@@ -475,7 +475,7 @@ fn current_audio_layout_migration_precedence() {
         assert_eq!((result.mode, result.separate.format().as_str()), (mode, mask), "{fields}");
     }
     for platform in [Linux, Windows] {
-        assert_eq!(convert(&Settings::default(), platform, None, true).mode, Dual);
+        assert_eq!(convert(&Settings::default(), platform, None, true).mode, Single);
     }
 }
 
