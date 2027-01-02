@@ -287,8 +287,9 @@ fn linux_proc_provider_reads_synthetic_proc_and_filters_secrets() {
 #[test]
 fn windows_provider_stub_is_safe_noop() {
     let win = WindowsProcessProvider;
-    assert!(!win.is_pid_alive(1234));
-    assert!(win.read_process_facts(1234).is_none());
+    // No process can have this PID. A small one, such as 1234, can be in use on a real Windows PC.
+    assert!(!win.is_pid_alive(u32::MAX));
+    assert!(win.read_process_facts(u32::MAX).is_none());
 }
 
 #[test]

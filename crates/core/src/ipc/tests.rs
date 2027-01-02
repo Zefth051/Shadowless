@@ -1309,7 +1309,8 @@ fn stop_and_recovery_embed_chapters_and_core_exports_them() {
     assert_eq!(req(&mut control, "pause on"), "ok");
     assert_eq!(req(&mut control, "marker paused"), "err Recording paused");
     std::fs::copy(&recovery, &recording).unwrap();
-    thread::sleep(Duration::from_millis(170));
+    // Much longer than the limit below, which leaves room for a busy machine.
+    thread::sleep(Duration::from_millis(1500));
     assert_eq!(req(&mut control, "pause off"), "ok");
     thread::sleep(Duration::from_millis(30));
     let after = req(&mut control, "marker resumed");
@@ -1322,7 +1323,7 @@ fn stop_and_recovery_embed_chapters_and_core_exports_them() {
     assert_eq!(chapters[0].label, "before");
     assert_eq!(chapters[1].label, "resumed");
     assert!((chapters[1].t - after["t"].as_f64().unwrap()).abs() < 0.001);
-    assert!(chapters[1].t - chapters[0].t < 0.15);
+    assert!(chapters[1].t - chapters[0].t < 1.0);
 
     assert_eq!(req(&mut control, "quit"), "bye");
     server.join().unwrap();

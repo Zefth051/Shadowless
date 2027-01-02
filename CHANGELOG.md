@@ -4,6 +4,8 @@ All notable user-facing changes are documented here.
 
 ## [Unreleased]
 
+## [0.1.1] - 2027-01-02
+
 ### Added
 
 - **Noise suppression (Windows):** **Settings > Audio** can remove steady background noise from the microphone. It is off by default.
@@ -17,7 +19,6 @@ All notable user-facing changes are documented here.
 - **Support report (Windows):** it has the Windows build, graphics adapters, capture method, error codes, and audio formats and levels, without names of devices or personal paths.
 - **Yellow border (Windows):** when Windows keeps its border around the capture, **Settings > Video** says why and what to do.
 - **Microphone (Windows):** a notification says when it cannot be opened, instead of recording silence without a word.
-
 - **Sounds:** capture changes and errors have a quiet sound too, for games in exclusive fullscreen that hide every notification. The switch is in **Settings > Appearance**.
 - **Diagnostics:** the log shows the graphics adapter, the capture method, the Windows build, and how many frames were captured, encoded and dropped.
 
