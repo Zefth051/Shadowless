@@ -19,7 +19,7 @@
   - Code review done, its confirmed finding fixed. Package: `artifacts/release/0.1.1-block3/windows`, not installed or opened.
 - **Open:**
   - Not tested with a real person's voice or a physical microphone. Very quiet white noise is hardly reduced.
-  - CI audit: `zbus 5.19.2` (Linux only) has RUSTSEC-2026-0752, fixed in 5.19.3. It is not from this block, and the check fails until it is updated or reviewed.
+  - `zbus` (Linux only) was updated to 5.19.3 for RUSTSEC-2026-0752 after the package was built. The advisory check passes; the Linux build with it is not tested.
   - HEVC, AV1 and MKV recording on Windows.
   - From blocks 1 and 2 (details in `HANDOFF-ARCHIVE.md`): calls with Discord or Sonar, a refused microphone, the border on Windows 10, a crash while saving, the Setup over an installed 0.1.0, Linux CI for `apps/overlay-layer`.
 - **After 0.1.1:** split `crates/core/src/ipc/core.rs` and `apps/shadowless-app/src/main.rs` into smaller modules.

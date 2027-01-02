@@ -5,8 +5,9 @@ lockfiles against OSV. Network errors, incomplete responses and new security
 findings fail the check. Maintenance notices are printed separately. Dependabot
 also covers these four Cargo projects.
 
-The active Linux D-Bus stack is updated to `zbus 5.19.2` and `zvariant 5.15.2`.
-These address RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741.
+The active Linux D-Bus stack is updated to `zbus 5.19.3` and `zvariant 5.15.2`.
+These address RUSTSEC-2026-0724, RUSTSEC-2026-0740, RUSTSEC-2026-0741 and
+RUSTSEC-2026-0752.
 
 ## Residual DeepFilterNet dependencies
 
