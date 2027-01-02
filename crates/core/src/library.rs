@@ -554,13 +554,7 @@ fn trash_windows_file(path: &Path) -> io::Result<()> {
         FO_DELETE, SHFILEOPSTRUCTW,
     };
     // SHFileOperationW rejects `\\?\` verbatim prefixes and requires a backslash-normalized double-NUL UTF-16 path.
-    let raw = path.as_os_str().to_string_lossy();
-    let clean = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else {
-        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
-    }
-    .replace('/', "\\");
+    let clean = crate::file_manager::shell_path(path);
     let mut wide: Vec<u16> = std::ffi::OsStr::new(&clean).encode_wide().collect();
     wide.push(0);
     wide.push(0);

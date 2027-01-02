@@ -138,9 +138,8 @@ fn install_windows_offered(
             )),
         },
         shadowless_update::WindowsPackageKind::Portable => {
-            let _ = std::process::Command::new("explorer.exe")
-                .arg(format!("/select,{}", path.display()))
-                .spawn();
+            let shown = path.clone();
+            std::thread::spawn(move || crate::file_manager::show_in_folder(&shown));
             State::Prepared(
                 offered.version.clone(),
                 format!(

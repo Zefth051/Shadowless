@@ -10,6 +10,8 @@ pub use autostart::reconcile_disabled as reconcile_autostart_disabled;
 #[cfg(windows)]
 mod native_win;
 mod engine_log;
+#[cfg(windows)]
+pub mod file_manager;
 pub mod game_detection;
 pub mod game_folders;
 pub mod paths;

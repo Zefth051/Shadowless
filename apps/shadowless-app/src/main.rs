@@ -2387,10 +2387,14 @@ fn show_in_folder(path: &std::path::Path) {
 
 fn move_path_closure(path: std::path::PathBuf, dir: std::path::PathBuf) -> impl FnOnce() + Send + 'static {
     move || {
-        use std::process::{Command, Stdio};
-        let quiet = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
         #[cfg(target_os = "windows")]
-        { if path.exists() { let _ = Command::new("explorer").arg(format!("/select,{}", path.display())).status(); } else { let _ = Command::new("explorer").arg(&dir).status(); } }
+        if let Err(error) = shadowless_core_proto::file_manager::show_in_folder(&path) {
+            eprintln!("shadowless-app: could not open {}: {error}", dir.display());
+        }
+        #[cfg(not(target_os = "windows"))]
+        use std::process::{Command, Stdio};
+        #[cfg(not(target_os = "windows"))]
+        let quiet = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
         #[cfg(not(target_os = "windows"))]
         {
             let uri = file_uri(&path);
