@@ -90,6 +90,9 @@ pub struct WindowsCaptureCapabilities {
     pub render_adapter_id: Option<String>,
     pub render_adapter_luid: Option<String>,
     pub active_capture_method: Option<String>,
+    /// Why Windows draws its border around the capture that runs now: `system` (this Windows cannot remove it) or
+    /// `permission` (it did not allow it).
+    pub border_reason: Option<String>,
     pub encoder_device: Option<String>,
     pub active_encoder: Option<String>,
     /// Unknown until OBS loads the encoder plugins with a render device.

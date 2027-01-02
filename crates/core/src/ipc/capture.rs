@@ -914,6 +914,7 @@ fn windows_json(w: &contracts::WindowsCaptureCapabilities) -> Value {
         "render_adapter_id": w.render_adapter_id,
         "render_adapter_luid": w.render_adapter_luid,
         "active_capture_method": w.active_capture_method,
+        "border_reason": w.border_reason,
         "encoder_device": w.encoder_device,
         "active_encoder": w.active_encoder,
         "encoders": w.encoders.as_ref().map(|list| list.iter().map(|e| json!({"id": e.id, "codec": e.codec, "family": e.family})).collect::<Vec<_>>()),

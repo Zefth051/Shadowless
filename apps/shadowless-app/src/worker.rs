@@ -513,8 +513,12 @@ impl Session {
             }
             match page.next { Some(next) => offset = next, None => break }
         }
+        publish(Update::Displays(monitors, gpu, encoders)) && self.publish_win_caps(publish)
+    }
+
+    fn publish_win_caps(&mut self, publish: &Publish) -> bool {
         let windows = self.commands.capture_capabilities().ok().and_then(|caps| caps.windows);
-        publish(Update::Displays(monitors, gpu, encoders)) && publish(Update::WinCaps(windows))
+        publish(Update::WinCaps(windows))
     }
 
     fn load_audio_devices(&mut self) -> shadowless_client::AudioDevices {
@@ -702,6 +706,7 @@ impl Session {
                     }
                     // Start/stop/restart changes what is really being recorded.
                     self.publish_audio_status(publish);
+                    if cfg!(windows) { self.publish_win_caps(publish); }
                 }
             }
             let ready: Vec<EditorUpdate> = std::mem::take(&mut *self.outbox.lock().unwrap_or_else(|e| e.into_inner()));

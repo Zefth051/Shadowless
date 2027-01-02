@@ -109,7 +109,11 @@ export component VideoSection inherits VerticalLayout {
             }
             if root.win-available : SettingRow {
                 label: @tr("Capture method");
-                hint: root.win-note != "" && root.win-gpu-current != "Saved GPU not detected"
+                hint: root.win-note == "border-system"
+                    ? @tr("The yellow border is there because this version of Windows cannot remove it from Windows Graphics Capture. DXGI never shows it.")
+                    : root.win-note == "border-permission"
+                    ? @tr("The yellow border is there because Windows did not allow capture without it. Check Windows Settings > Privacy & security > Screenshot borders, then start capture again.")
+                    : root.win-note != "" && root.win-gpu-current != "Saved GPU not detected"
                     ? root.win-note
                     : root.win-method-current == "Desktop Duplication (DXGI)"
                         ? @tr("DXGI: records with the GPU that drives the display and never shows a yellow border. Applies the next time capture starts.")

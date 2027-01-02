@@ -267,6 +267,7 @@ impl CaptureBackend for WindowsNativeBackend {
                 capture_methods: vec!["auto".into(), "wgc".into(), "dxgi".into()],
                 capture_methods_verified: true,
                 active_capture_method: active.map(|i| i.capture_backend.clone()),
+                border_reason: active.and_then(|i| shadowless_engine_win::capture::border_reason(&i.capture_backend)).map(Into::into),
                 encoder_device: active.map(|i| i.adapter_name.clone()),
                 active_encoder: active.map(|i| i.encoder_name.clone()),
                 ..Default::default()

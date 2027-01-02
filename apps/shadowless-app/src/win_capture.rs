@@ -40,7 +40,10 @@ pub fn choices(caps: &WindowsCaptureCapabilities) -> Choices {
         .filter(|m| matches!(m.as_str(), "auto" | "dxgi" | "wgc"))
         .map(|m| (m.clone(), method_label(m).to_owned())).collect();
     if method.is_empty() { method.push(("auto".into(), method_label("auto").into())); }
-    let note = if indistinguishable > 0 {
+    let note = if let Some(reason) = &caps.border_reason {
+        // The page has the translated text of both.
+        if reason == "system" { "border-system" } else { "border-permission" }
+    } else if indistinguishable > 0 {
         "Identical GPUs cannot be told apart, so they are not offered individually."
     } else if !caps.capture_methods_verified {
         "Capture methods are confirmed when the recorder starts."
@@ -93,7 +96,7 @@ mod tests {
         WindowsCaptureCapabilities {
             gpus, capture_methods: methods.iter().map(|s| (*s).into()).collect(), capture_methods_verified: false,
             gpu_restart_required: true, capture_method_restart_required: true, render_adapter_id: None,
-            render_adapter_luid: None, active_capture_method: None, encoder_device: None, active_encoder: None, encoders: None,
+            render_adapter_luid: None, active_capture_method: None, border_reason: None, encoder_device: None, active_encoder: None, encoders: None,
         }
     }
 
@@ -111,6 +114,17 @@ mod tests {
         assert_eq!(c.indistinguishable, 1);
         assert_eq!(c.method.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["auto", "dxgi"], "only advertised, known methods");
         assert!(c.restart && !c.methods_verified);
+    }
+
+    #[test]
+    fn a_border_that_windows_kept_is_explained() {
+        let mut caps = caps(vec![], &["auto", "wgc"]);
+        caps.capture_methods_verified = true;
+        assert_eq!(choices(&caps).note, "");
+        for (reason, note) in [("system", "border-system"), ("permission", "border-permission")] {
+            caps.border_reason = Some(reason.into());
+            assert_eq!(choices(&caps).note, note);
+        }
     }
 
     #[test]

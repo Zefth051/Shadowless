@@ -192,6 +192,19 @@ pub fn open_monitor(
     Err(error)
 }
 
+/// Why Windows draws its border around this capture, if it does: `system` when this Windows cannot remove it (Windows
+/// 10), `permission` when it can and did not allow it.
+pub fn border_reason(backend: &str) -> Option<&'static str> {
+    border_reason_on(backend, &windows_build())
+}
+
+fn border_reason_on(backend: &str, build: &str) -> Option<&'static str> {
+    /// The first build with `IsBorderRequired`.
+    const REMOVABLE: u32 = 20348;
+    let number = build.split('.').nth(2).and_then(|n| n.parse::<u32>().ok());
+    (backend == "wgc-bordered").then(|| if number.is_some_and(|n| n < REMOVABLE) { "system" } else { "permission" })
+}
+
 /// For example `10.0.19045.5247 (22H2)`. Read from the registry: the version APIs leave out the update number.
 pub fn windows_build() -> String {
     const KEY: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
@@ -919,6 +932,18 @@ mod tests {
         let build = windows_build();
         let number = build.strip_prefix("10.0.").and_then(|b| b.split(' ').next()).unwrap();
         assert!(number.split('.').count() == 2 && number.split('.').all(|n| n.parse::<u32>().is_ok()), "{build}");
+    }
+
+    #[test]
+    fn a_border_is_explained_by_the_version_of_windows() {
+        for (backend, build, reason) in [
+            ("wgc-bordered", "10.0.19045.5247 (22H2)", Some("system")),
+            ("wgc-bordered", "10.0.26100.1 (24H2)", Some("permission")),
+            ("wgc-borderless", "10.0.26100.1 (24H2)", None),
+            ("dxgi", "10.0.19045.5247 (22H2)", None),
+        ] {
+            assert_eq!(border_reason_on(backend, build), reason, "{backend} {build}");
+        }
     }
 
     #[test]

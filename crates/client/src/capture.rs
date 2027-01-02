@@ -39,6 +39,7 @@ pub struct WindowsCaptureCapabilities {
     pub render_adapter_id: Option<String>,
     pub render_adapter_luid: Option<String>,
     pub active_capture_method: Option<String>,
+    pub border_reason: Option<String>,
     pub encoder_device: Option<String>,
     pub active_encoder: Option<String>,
     pub encoders: Option<Vec<EncoderDetails>>,
@@ -345,6 +346,7 @@ fn windows_capture_caps(value: &Value) -> Option<WindowsCaptureCapabilities> {
         render_adapter_id: optional(&value["render_adapter_id"], string)?,
         render_adapter_luid: optional(&value["render_adapter_luid"], string)?,
         active_capture_method: optional(&value["active_capture_method"], string)?,
+        border_reason: optional(&value["border_reason"], string)?,
         encoder_device: optional(&value["encoder_device"], string)?,
         active_encoder: optional(&value["active_encoder"], string)?,
         encoders: optional(&value["encoders"], |encoders| {
