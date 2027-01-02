@@ -15,7 +15,7 @@ shadowless-game-identity = { path = "../game-identity" }
 nnnoiseless = { version = "0.5.2", default-features = false }
 
 [target.'cfg(windows)'.dependencies.windows]
-version = "0.62"
+version = "0.101"
 features = [
     "Foundation",
     "Wdk_Graphics_Direct3D",
