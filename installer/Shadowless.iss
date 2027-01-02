@@ -78,6 +78,9 @@ Filename: "{app}\{#AppExe}"; Description: "Launch Shadowless"; Flags: nowait pos
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  { Task Manager keeps its own on/off record of each Run value. }
+  StartupApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+  RunName = 'Shadowless';
   LegacyUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#LegacyAppId}}_is1';
   VcRuntimeKey = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
   VcRuntimeMinimum = '{#VcRuntimeMinimum}';
@@ -254,29 +257,133 @@ begin
   end;
 end;
 
-{ 0.3's --shutdown-existing can exit 0 although it never got the single-instance mutex (it returns through
-  Shutdown() before its failure code applies), so exit code 0 alone does not prove 0.3 stopped. Replacing files,
-  or letting Restart Manager kill it, while 0.3 still finalizes a replay could lose that clip. }
-function LegacyProcessCount(const Exe: String): Integer;
+{ The processes running exactly this file. A Portable copy in another folder is never touched. }
+function FindProcesses(const Exe: String): Variant;
 var
-  Locator, Service, Found: Variant;
+  Locator, Service: Variant;
   Query: String;
 begin
   Query := Exe;
   StringChangeEx(Query, '\', '\\', True);
   StringChangeEx(Query, '''', '\''', True);
+  Locator := CreateOleObject('WbemScripting.SWbemLocator');
+  Service := Locator.ConnectServer('.', 'root\CIMV2');
+  Result := Service.ExecQuery('SELECT * FROM Win32_Process WHERE ExecutablePath = ''' + Query + '''');
+end;
+
+function ProcessCount(const Exe: String): Integer;
+var
+  Found: Variant;
+begin
   try
-    Locator := CreateOleObject('WbemScripting.SWbemLocator');
-    Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE ExecutablePath = ''' + Query + '''');
+    Found := FindProcesses(Exe);
     Result := Found.Count;
   except
-    { WMI unavailable: keep the previous behaviour (trust the helper's exit code) and record it in the Setup log. }
-    Log('Could not query running Shadowless 0.3 processes: ' + GetExceptionMessage);
+    { WMI unavailable: go on as if nothing ran (Setup still has Restart Manager) and record it in the log. }
+    Log('Could not query running processes: ' + GetExceptionMessage);
     Result := 0;
   end;
 end;
 
+{ Every Shadowless program in Dir: the launcher, Core, the app and the overlay. }
+function ShadowlessExes(const Dir: String): TArrayOfString;
+begin
+  SetArrayLength(Result, 4);
+  Result[0] := Dir + '\{#AppExe}';
+  Result[1] := Dir + '\runtime\shadowless-core.exe';
+  Result[2] := Dir + '\runtime\shadowless-app.exe';
+  Result[3] := Dir + '\runtime\shadowless-overlay.exe';
+end;
+
+function ShadowlessRunning(const Dir: String): Boolean;
+var
+  Exes: TArrayOfString;
+  I: Integer;
+begin
+  Exes := ShadowlessExes(Dir);
+  Result := True;
+  for I := 0 to GetArrayLength(Exes) - 1 do
+    if ProcessCount(Exes[I]) > 0 then
+      Exit;
+  Result := False;
+end;
+
+procedure TerminateProcesses(const Exe: String);
+var
+  Found, Process: Variant;
+  I: Integer;
+begin
+  try
+    Found := FindProcesses(Exe);
+    for I := 0 to Found.Count - 1 do
+    begin
+      Process := Found.ItemIndex(I);
+      Log('Terminating ' + Exe + ' (PID ' + IntToStr(Process.ProcessId) + ').');
+      Process.Terminate();
+    end;
+  except
+    { It may have exited on its own meanwhile. The caller checks again. }
+    Log('Could not terminate ' + Exe + ': ' + GetExceptionMessage);
+  end;
+end;
+
+{ Closes the Shadowless in Dir before its files are replaced or removed. Used by Setup and by the uninstaller.
+  False: something is still running. }
+function StopShadowless(const Dir: String): Boolean;
+var
+  Exes: TArrayOfString;
+  I, Grace, ResultCode: Integer;
+  Started: Boolean;
+begin
+  Result := not ShadowlessRunning(Dir);
+  if Result then
+    Exit;
+  Exes := ShadowlessExes(Dir);
+  if FileExists(Exes[0]) then
+  begin
+    { Core belongs to the user who opened it, who may not be the administrator that approved Setup. }
+    if IsUninstaller then
+      Started := Exec(Exes[0], '--quit', Dir, SW_HIDE, ewNoWait, ResultCode)
+    else
+      Started := ExecAsOriginalUser(Exes[0], '--quit', Dir, SW_HIDE, ewNoWait, ResultCode);
+    if Started then
+    begin
+      { --quit stays open until Core has finished the clip or recording it was writing, which can take 10 s.
+        After that the processes have 2 s to close. }
+      for I := 1 to 60 do
+      begin
+        Sleep(250);
+        if ProcessCount(Exes[0]) = 0 then
+          Break;
+      end;
+      for Grace := 1 to 8 do
+      begin
+        Result := not ShadowlessRunning(Dir);
+        if Result then
+        begin
+          Log('Shadowless closed by itself.');
+          Exit;
+        end;
+        Sleep(250);
+      end;
+    end
+    else
+      Log('Could not run --quit: ' + SysErrorMessage(ResultCode));
+  end;
+  for Grace := 1 to 8 do
+  begin
+    for I := 0 to GetArrayLength(Exes) - 1 do
+      TerminateProcesses(Exes[I]);
+    Sleep(250);
+    Result := not ShadowlessRunning(Dir);
+    if Result then
+      Exit;
+  end;
+end;
+
+{ 0.3's --shutdown-existing can exit 0 although it never got the single-instance mutex (it returns through
+  Shutdown() before its failure code applies), so exit code 0 alone does not prove 0.3 stopped. Replacing files,
+  or letting Restart Manager kill it, while 0.3 still finalizes a replay could lose that clip. }
 function LegacyStopped(const Exe: String): Boolean;
 var
   Tries: Integer;
@@ -284,7 +391,7 @@ begin
   { the old process may need a moment to exit after releasing its mutex }
   for Tries := 1 to 40 do
   begin
-    if LegacyProcessCount(Exe) = 0 then
+    if ProcessCount(Exe) = 0 then
     begin
       Result := True;
       Exit;
@@ -333,7 +440,7 @@ begin
     Exit;
 
   LegacyExe := ExpandConstant('{app}\{#AppExe}');
-  { The 0.4 launcher uses a different command. Restart Manager handles 0.4 reruns. }
+  { Later launchers use a different command: see StopShadowless. }
   LegacyLayout := not FileExists(ExpandConstant('{app}\runtime\shadowless-core.exe')) and
     not FileExists(ExpandConstant('{app}\shadowless-core-proto.exe'));
   if FileExists(LegacyExe) and LegacyLayout then
@@ -349,6 +456,18 @@ begin
     (Pos('0.3.', InstalledVersion) = 1);
   if CleanLegacyArtifacts then
     RegQueryStringValue(HKCU, LegacyUninstallKey, 'Inno Setup: Icon Group', LegacyGroup);
+
+  { Last, so a Setup that stops above leaves Shadowless open. }
+  if not StopShadowless(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) then
+    Result := 'Setup could not close Shadowless. Close it from its tray icon, then retry.';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := StopShadowless(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  if not Result then
+    SuppressibleMsgBox('Shadowless could not be closed. Close it from its tray icon, then uninstall it again.',
+      mbError, MB_OK, IDOK);
 end;
 
 procedure RemoveLegacyShortcut(const Path: String);
@@ -389,12 +508,58 @@ begin
   end;
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+{ Launch at login, in every loaded user profile: the administrator who approves the uninstall may be another user.
+  The Run value is the only autostart Shadowless creates (no scheduled tasks or services). A value that starts
+  another copy, such as a Portable one, is kept. }
+procedure RemoveAutostart;
 var
-  RunValue: String;
+  Users: TArrayOfString;
+  RunValue, Key: String;
+  I: Integer;
+begin
+  if not RegGetSubkeyNames(HKU, '', Users) then
+    Exit;
+  for I := 0 to GetArrayLength(Users) - 1 do
+  begin
+    Key := Users[I] + '\' + RunKey;
+    if RegQueryStringValue(HKU, Key, RunName, RunValue) then
+    begin
+      if CompareText(Trim(RunValue), ExpandConstant('"{app}\{#AppExe}" --background')) <> 0 then
+        Continue;
+      if not RegDeleteValue(HKU, Key, RunName) then
+        Log('Could not remove the launch at login entry of ' + Users[I]);
+    end;
+    RegDeleteValue(HKU, Users[I] + '\' + StartupApprovedKey, RunName);
+  end;
+end;
+
+{ The uninstall log of an upgrade does not list the folders an earlier version created. RemoveDir only removes
+  empty ones, so a file the user put there keeps its folder. }
+procedure RemoveEmptyDirs(const Dir: String);
+var
+  Entry: TFindRec;
+begin
+  if FindFirst(Dir + '\*', Entry) then
+  try
+    repeat
+      if (Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and
+        (Entry.Attributes and FILE_ATTRIBUTE_REPARSE_POINT = 0) and (Entry.Name <> '.') and (Entry.Name <> '..') then
+        RemoveEmptyDirs(Dir + '\' + Entry.Name);
+    until not FindNext(Entry);
+  finally
+    FindClose(Entry);
+  end;
+  RemoveDir(Dir);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    if RegQueryStringValue(HKCU, RunKey, 'Shadowless', RunValue) then
-      if CompareText(Trim(RunValue), ExpandConstant('"{app}\{#AppExe}" --background')) = 0 then
-        RegDeleteValue(HKCU, RunKey, 'Shadowless');
+    RemoveAutostart
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    RemoveEmptyDirs(ExpandConstant('{app}\runtime'));
+    RemoveEmptyDirs(ExpandConstant('{app}\licenses'));
+    RemoveDir(ExpandConstant('{app}'));
+  end;
 end;
