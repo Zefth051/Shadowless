@@ -25,8 +25,8 @@ The acquisition script copies the selected archive's `LICENSE.txt` as
 `LICENSE.FFmpeg.txt`. It has no libx264, libx265 or other GPL component.
 
 The [FFmpeg source and notice evidence](licenses/third-party/ffmpeg/README.md#ffmpeg-91-windows-candidate)
-lists source references for fontconfig, HarfBuzz, libvmaf, and rav1e and
-tracks the remaining corresponding-source and notice work.
+lists the source revisions. The corresponding source is `ffmpeg-n9.1-70-g8012bd6348-win64-lgpl-shared-sources.tar.xz`,
+attached to the same [release](https://github.com/Zefth051/Shadowless/releases/tag/v0.1.0).
 
 ## mpv / libmpv
 

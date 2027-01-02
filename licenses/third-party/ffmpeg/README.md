@@ -24,7 +24,12 @@ components. The repository carries the [LGPL 3.0](../../LGPL-3.0.txt) and
 
 - Inventory the 9.1 shared archive members and match the packaged binaries to the pinned archives.
 - Verify exact direct and transitive linked inputs, including resolved dependencies, patches, and build scripts. Collect their applicable license texts and copyright notices for the package.
-- Bind package binaries to their corresponding sources and arrange matching source delivery before public hosting.
+
+### Source delivery
+
+The v0.1.0 release carries `ffmpeg-n9.1-70-g8012bd6348-win64-lgpl-shared-sources.tar.xz`: FFmpeg, the build
+scripts and every library revision listed in `BUILD_PROVENANCE-0.4.0.json`, with their nested Git trees and locked Rust
+crates. Its `SOURCES.tsv` names the commit and origin of each tree.
 
 ## Historical FFmpeg 9.0.2 Windows evidence
 

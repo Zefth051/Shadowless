@@ -513,7 +513,7 @@
   ],
   "limits": [
     "The stage set is the one verified from the build logs of the previous pin (recipe commit 451e14d68f79cb7aa7916ff7f50961fc306ffb1f). The new binary reports the same configure options, and the revisions above were read from the recipes at recipe_commit.",
-    "Source archives for these revisions have not been collected. Arrange corresponding source delivery before hosting the package publicly.",
-    "Nested Git and Cargo inputs of the recipes are not listed."
+    "The source of these revisions is attached to the v0.1.0 release as ffmpeg-n9.1-70-g8012bd6348-win64-lgpl-shared-sources.tar.xz.",
+    "Nested Git and Cargo inputs of the recipes are not listed here; SOURCES.tsv inside that archive lists the Git ones."
   ]
 }

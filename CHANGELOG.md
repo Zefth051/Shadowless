@@ -6,7 +6,7 @@ All notable user-facing changes are documented here.
 
 ## [0.1.0] - 2027-01-01
 
-The first release with Shadowless's own recording engine on Windows. It replaces OBS and .NET.
+Windows gets Shadowless's own recording engine, without OBS or .NET. Linux uses far less memory during Instant Replay.
 
 ### Added
 
@@ -20,11 +20,13 @@ The first release with Shadowless's own recording engine on Windows. It replaces
 
 - **Safer recordings:** a recording is written while it happens, so a crash or power cut no longer loses all of it.
 - **Less memory:** the window's process closes after two minutes hidden in the tray.
+- **Linux shortcut:** the overlay opens with `Alt+X`, because `Alt+Z` belongs to the NVIDIA App. A shortcut you already chose is kept.
 - **Settings:** only the options the engine really applies are shown.
 - **Installer:** new design.
 
 ### Fixed
 
+- **Linux memory use:** Instant Replay keeps its buffer on disk by default instead of in RAM, so memory no longer grows with the length and bitrate of the replay. **Settings > Video** still offers RAM.
 - **Quick Editor:** audio added in Compose and volume changes now reach the exported video.
 - **Instant Replay:** it survives display mode changes and a lost graphics device.
 - **Audio devices:** devices that are missing, busy or just unplugged no longer stop a recording.

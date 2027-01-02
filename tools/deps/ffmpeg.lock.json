@@ -22,7 +22,7 @@
     "configure_has_enable_version3": true,
     "effective": "LGPL-3.0-or-later (plus the licences of the statically linked third-party libraries named in the configuration)",
     "configuration_file": "tools/deps/ffmpeg-n9.1-70-g8012bd6348-shared.configuration.txt",
-    "redistribution": "UNRESOLVED: do not host these binaries in a public location until docs/migration/research/LICENSE_DIST.md is complete (corresponding source offer, notices of linked libraries)."
+    "redistribution": "Attach ffmpeg-n9.1-70-g8012bd6348-win64-lgpl-shared-sources.tar.xz (corresponding source) and FFMPEG-LGPL-NOTICE.txt to every release that carries these binaries."
   },
   "archives": {
     "shared": {
