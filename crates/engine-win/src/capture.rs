@@ -10,7 +10,7 @@
 use crate::{CaptureMethod, SECOND};
 use std::ffi::CStr;
 use std::time::{Duration, Instant};
-use windows::core::{factory, s, Error, Interface, Result, PCSTR};
+use windows::core::{factory, s, w, Error, Interface, Result, PCSTR, PCWSTR};
 use windows::Foundation::TimeSpan;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind,
@@ -31,12 +31,14 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5,
-    IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5,
+    IDXGIOutputDuplication, IDXGIResource, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_ACCESS_LOST,
+    DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_WAIT_TIMEOUT,
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS,
     DESKTOP_CONTROL_FLAGS,
@@ -53,58 +55,74 @@ pub enum NextFrame {
     Changed,
 }
 
-/// Picks the DXGI adapter that owns `monitor` (essential on dual-GPU laptops such as AMD + NVIDIA),
-/// falling back to the default hardware adapter if none matches.
-pub fn create_d3d11_device_for_monitor(
-    monitor: HMONITOR,
-) -> Result<(ID3D11Device, ID3D11DeviceContext, String)> {
+/// A graphics adapter as DXGI lists it for this process.
+pub struct Adapter {
+    adapter: IDXGIAdapter1,
+    pub name: String,
+    vendor: u32,
+    luid: i64,
+    software: bool,
+    outputs: Vec<String>,
+    /// The monitor to capture is connected to it.
+    pub owner: bool,
+}
+
+fn utf16(text: &[u16]) -> String {
+    String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())])
+}
+
+/// Every adapter, with the one that owns `monitor` marked (essential on dual-GPU laptops such as AMD + NVIDIA).
+pub fn list_adapters(monitor: HMONITOR) -> Vec<Adapter> {
+    let mut adapters = Vec::new();
     unsafe {
-        let mut matched_adapter: Option<IDXGIAdapter1> = None;
-        let mut adapter_name = String::from("Hardware GPU");
-
-        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
-            let mut idx = 0u32;
-            while let Ok(adapter) = factory.EnumAdapters1(idx) {
-                let mut oidx = 0u32;
-                while let Ok(output) = adapter.EnumOutputs(oidx) {
-                    if let Ok(desc) = output.GetDesc() {
-                        if desc.Monitor == monitor {
-                            if let Ok(adesc) = adapter.GetDesc1() {
-                                let len = adesc
-                                    .Description
-                                    .iter()
-                                    .position(|&c| c == 0)
-                                    .unwrap_or(adesc.Description.len());
-                                adapter_name = String::from_utf16_lossy(&adesc.Description[..len]);
-                            }
-                            matched_adapter = Some(adapter);
-                            break;
-                        }
-                    }
-                    oidx += 1;
-                }
-                if matched_adapter.is_some() {
-                    break;
-                }
-                idx += 1;
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return adapters };
+        while let Ok(adapter) = factory.EnumAdapters1(adapters.len() as u32) {
+            let desc = adapter.GetDesc1().unwrap_or_default();
+            let (mut outputs, mut owner) = (Vec::new(), false);
+            while let Ok(output) = adapter.EnumOutputs(outputs.len() as u32) {
+                let desc = output.GetDesc().unwrap_or_default();
+                owner |= desc.Monitor == monitor;
+                outputs.push(utf16(&desc.DeviceName));
             }
+            adapters.push(Adapter {
+                name: utf16(&desc.Description),
+                vendor: desc.VendorId,
+                luid: (i64::from(desc.AdapterLuid.HighPart) << 32) | i64::from(desc.AdapterLuid.LowPart),
+                software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+                outputs,
+                owner,
+                adapter,
+            });
         }
+    }
+    adapters
+}
 
-        let (mut device, mut context) = (None, None);
-        let flags = D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS
-            | D3D11_CREATE_DEVICE_BGRA_SUPPORT
-            | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+impl std::fmt::Display for Adapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "'{}' vendor={:04x} luid={:x} outputs=[{}] owns_monitor={}",
+            self.name,
+            self.vendor,
+            self.luid,
+            self.outputs.join(" "),
+            self.owner
+        )
+    }
+}
 
-        let driver_type = if matched_adapter.is_some() {
-            D3D_DRIVER_TYPE_UNKNOWN
-        } else {
-            D3D_DRIVER_TYPE_HARDWARE
-        };
-
-        let adapter_ref = matched_adapter.as_ref().map(|a| a.cast().unwrap());
+/// `None` is the default hardware adapter.
+fn create_device(adapter: Option<&IDXGIAdapter1>) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let (mut device, mut context) = (None, None);
+    let flags = D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS
+        | D3D11_CREATE_DEVICE_BGRA_SUPPORT
+        | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    let adapter = adapter.map(|a| a.cast::<IDXGIAdapter>()).transpose()?;
+    unsafe {
         D3D11CreateDevice(
-            adapter_ref.as_ref(),
-            driver_type,
+            adapter.as_ref(),
+            if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE },
             HMODULE::default(),
             flags,
             None,
@@ -113,12 +131,85 @@ pub fn create_d3d11_device_for_monitor(
             None,
             Some(&mut context),
         )?;
-
         let device = device.unwrap();
-        let context = context.unwrap();
         let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
-        Ok((device, context, adapter_name))
+        Ok((device, context.unwrap()))
     }
+}
+
+/// A device on the adapter that owns `monitor`, or on the default hardware adapter if none does.
+pub fn create_d3d11_device_for_monitor(
+    monitor: HMONITOR,
+) -> Result<(ID3D11Device, ID3D11DeviceContext, String)> {
+    let owner = list_adapters(monitor).into_iter().find(|a| a.owner);
+    let (device, context) = create_device(owner.as_ref().map(|a| &a.adapter))?;
+    Ok((device, context, owner.map_or_else(|| "Hardware GPU".into(), |a| a.name)))
+}
+
+/// A capture source together with the device it lives on.
+pub struct Opened {
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
+    pub adapter_name: String,
+    pub source: CaptureSource,
+}
+
+/// Opens `monitor` on the adapter that owns it. When nothing works there, WGC is tried on the other GPUs: unlike
+/// Desktop Duplication, it can deliver a monitor to any of them.
+pub fn open_monitor(
+    monitor: HMONITOR,
+    fps: u32,
+    cursor: bool,
+    method: CaptureMethod,
+    dxgi_attempts: u32,
+    log: &dyn Fn(String),
+) -> Result<Opened> {
+    let open = |device: ID3D11Device, context: ID3D11DeviceContext, adapter_name: String, method| {
+        let source = CaptureSource::open_with(&device, &context, monitor, fps, cursor, method, dxgi_attempts, log)?;
+        Ok(Opened { device, context, adapter_name, source })
+    };
+    let first = create_d3d11_device_for_monitor(monitor)
+        .and_then(|(device, context, name)| open(device, context, name, method));
+    let error = match first {
+        // Denied is the secure desktop, the same on every GPU.
+        Err(e) if method != CaptureMethod::Dxgi || cannot_duplicate(&e) => {
+            if e.code() == E_ACCESSDENIED {
+                return Err(e);
+            }
+            e
+        }
+        result => return result,
+    };
+    for other in list_adapters(monitor).into_iter().filter(|a| !a.owner && !a.software) {
+        log(format!("capture failed on the monitor's GPU, trying wgc on {other}"));
+        match create_device(Some(&other.adapter))
+            .and_then(|(device, context)| open(device, context, other.name.clone(), CaptureMethod::Wgc))
+        {
+            Ok(opened) => return Ok(opened),
+            Err(e) => log(format!("wgc on '{}' failed: {}", other.name, describe(&e))),
+        }
+    }
+    Err(error)
+}
+
+/// For example `10.0.19045.5247 (22H2)`. Read from the registry: the version APIs leave out the update number.
+pub fn windows_build() -> String {
+    const KEY: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let text = |name: PCWSTR| {
+        let mut value = [0u16; 64];
+        let mut bytes = std::mem::size_of_val(&value) as u32;
+        unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, KEY, name, RRF_RT_REG_SZ, None, Some(value.as_mut_ptr().cast()), Some(&mut bytes)) }
+            .is_ok()
+            .then(|| utf16(&value))
+    };
+    let mut update = 0u32;
+    let mut bytes = 4u32;
+    let _ = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, KEY, w!("UBR"), RRF_RT_REG_DWORD, None, Some((&raw mut update).cast()), Some(&mut bytes)) };
+    format!(
+        "10.0.{}.{update} ({})",
+        text(w!("CurrentBuildNumber")).unwrap_or_else(|| "?".into()),
+        text(w!("DisplayVersion")).unwrap_or_else(|| "?".into())
+    )
 }
 
 pub enum CaptureSource {
@@ -133,17 +224,26 @@ pub(crate) fn describe(e: &Error) -> String {
     format!("{:#010x} {}", e.code().0 as u32, e.message())
 }
 
-/// `Auto`: DXGI never shows a border, so WGC is only tried when DXGI cannot start.
-fn open_auto<S>(
+/// This process cannot duplicate the monitor, now or later: Windows runs it on the other GPU of a laptop, or no GPU it
+/// sees owns the monitor.
+fn cannot_duplicate(e: &Error) -> bool {
+    [DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_NOT_FOUND].contains(&e.code())
+}
+
+/// DXGI never shows a border, so `Auto` only tries WGC when DXGI cannot start. A chosen DXGI (`only`) also falls back
+/// when Windows says this PC cannot duplicate the monitor at all, as on laptops that run the process on the other GPU.
+fn open_dxgi_or_wgc<S>(
+    only: bool,
     dxgi: impl FnOnce() -> Result<S>,
     wgc: impl FnOnce() -> Result<S>,
     log: &dyn Fn(String),
 ) -> Result<S> {
     let dxgi_error = match dxgi() {
         Ok(source) => return Ok(source),
+        Err(e) if only && !cannot_duplicate(&e) => return Err(e),
         Err(e) => describe(&e),
     };
-    log(format!("auto: dxgi failed, falling back to wgc: {dxgi_error}"));
+    log(format!("{}: dxgi failed, falling back to wgc: {dxgi_error}", if only { "dxgi" } else { "auto" }));
     wgc().map_err(|e| {
         Error::new(e.code(), format!("wgc failed: {}; dxgi failed: {dxgi_error}", describe(&e)))
     })
@@ -220,9 +320,8 @@ impl CaptureSource {
             Ok(Self::Wgc(wgc))
         };
         match method {
-            CaptureMethod::Dxgi => dxgi(),
             CaptureMethod::Wgc => wgc(),
-            CaptureMethod::Auto => open_auto(dxgi, wgc, log),
+            _ => open_dxgi_or_wgc(method == CaptureMethod::Dxgi, dxgi, wgc, log),
         }
     }
 
@@ -497,7 +596,12 @@ impl DxgiCapture {
                             std::thread::sleep(std::time::Duration::from_millis(150));
                         }
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        return Err(Error::new(
+                            e.code(),
+                            format!("DuplicateOutput failed on '{adapter_name}' ({output_name}): {}", e.message()),
+                        ))
+                    }
                 }
             }
             let Some(dup) = dup else {
@@ -757,12 +861,11 @@ fn decode_cursor_layers(info: &DXGI_OUTDUPL_POINTER_SHAPE_INFO, data: &[u8]) -> 
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
 
     #[test]
     fn auto_uses_dxgi_and_never_opens_wgc_when_it_works() {
         let log = RefCell::new(Vec::new());
-        let got = open_auto(|| Ok("dxgi"), || panic!("wgc must not be opened"), &|m| log.borrow_mut().push(m));
+        let got = open_dxgi_or_wgc(false, || Ok("dxgi"), || panic!("wgc must not be opened"), &|m| log.borrow_mut().push(m));
         assert_eq!(got.unwrap(), "dxgi");
         assert!(log.borrow().is_empty());
     }
@@ -770,7 +873,8 @@ mod tests {
     #[test]
     fn auto_logs_the_dxgi_error_and_falls_back_to_wgc() {
         let log = RefCell::new(Vec::new());
-        let got = open_auto(
+        let got = open_dxgi_or_wgc(
+            false,
             || Err(DXGI_ERROR_UNSUPPORTED.into()),
             || Ok("wgc"),
             &|m| log.borrow_mut().push(m),
@@ -783,9 +887,28 @@ mod tests {
     #[test]
     fn auto_reports_both_errors_when_nothing_works() {
         let got: Result<()> =
-            open_auto(|| Err(DXGI_ERROR_UNSUPPORTED.into()), || Err(E_ACCESSDENIED.into()), &|_| {});
+            open_dxgi_or_wgc(false, || Err(DXGI_ERROR_UNSUPPORTED.into()), || Err(E_ACCESSDENIED.into()), &|_| {});
         let text = got.unwrap_err().message();
         assert!(text.contains("0x887a0004") && text.contains("0x80070005"), "{text}");
+    }
+
+    #[test]
+    fn a_chosen_dxgi_falls_back_only_when_this_pc_does_not_support_it() {
+        let log = RefCell::new(Vec::new());
+        let open = |code: windows::core::HRESULT| {
+            open_dxgi_or_wgc(true, || Err(code.into()), || Ok("wgc"), &|m| log.borrow_mut().push(m))
+        };
+        assert_eq!(open(DXGI_ERROR_UNSUPPORTED).unwrap(), "wgc");
+        assert!(log.borrow()[0].starts_with("dxgi: dxgi failed"), "{:?}", log.borrow());
+        assert_eq!(open(DXGI_ERROR_NOT_FOUND).unwrap(), "wgc");
+        assert_eq!(open(DXGI_ERROR_ACCESS_LOST).unwrap_err().code(), DXGI_ERROR_ACCESS_LOST);
+    }
+
+    #[test]
+    fn the_windows_build_names_the_update() {
+        let build = windows_build();
+        let number = build.strip_prefix("10.0.").and_then(|b| b.split(' ').next()).unwrap();
+        assert!(number.split('.').count() == 2 && number.split('.').all(|n| n.parse::<u32>().is_ok()), "{build}");
     }
 
     #[test]
@@ -796,5 +919,27 @@ mod tests {
         assert_eq!(check_borderless(Err("denied".into()), Ok(()), Ok(false)), Err("denied".into()));
         assert!(check_borderless(Ok(()), Err(E_NOTIMPL.into()), Ok(false)).unwrap_err().contains("0x80004001"));
         assert!(check_borderless(Ok(()), Ok(()), Err(E_NOTIMPL.into())).is_err());
+    }
+
+    /// What a hybrid laptop needs: Desktop Duplication refuses a GPU that does not own the monitor, WGC does not.
+    /// Run with `--ignored` on a PC where DXGI lists a second hardware adapter.
+    #[test]
+    #[ignore]
+    fn real_wgc_captures_from_a_gpu_that_does_not_own_the_monitor() {
+        let _runtime = crate::session::MediaRuntime::start().unwrap();
+        let monitor = crate::display::find_monitor("").0;
+        let others: Vec<_> = list_adapters(monitor).into_iter().filter(|a| !a.owner && !a.software).collect();
+        assert!(!others.is_empty(), "needs a second adapter");
+        for other in others {
+            let (device, context) = create_device(Some(&other.adapter)).unwrap();
+            let open = |method| CaptureSource::open(&device, &context, monitor, 60, true, method, &|m| println!("{m}"));
+            println!("dxgi on {other}: {:?}", open(CaptureMethod::Dxgi).map(|s| s.backend_name()).map_err(|e| describe(&e)));
+            let mut source = open(CaptureMethod::Wgc).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !matches!(source.next().unwrap(), (NextFrame::New, Some(_))) {
+                assert!(Instant::now() < deadline, "no frame from {other}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }

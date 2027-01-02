@@ -7,7 +7,7 @@
 //! the resolution it started with, so the buffered replay stays valid.
 
 use crate::audio::{self, AudioSettings};
-use crate::capture::{create_d3d11_device_for_monitor, describe, CaptureSource, NextFrame};
+use crate::capture::{describe, list_adapters, open_monitor, windows_build, CaptureSource, NextFrame, Opened};
 use crate::display::{self, MonitorInfo};
 use crate::encode::{extract_parameter_sets, is_idr, output_size, EncoderSettings, GpuConverter, VideoEncoder};
 use crate::mux;
@@ -359,15 +359,17 @@ impl Video {
         // Never the primary monitor instead: that would record a screen nobody chose.
         let (hmonitor, _) = display::find_monitor_by_id(monitor_id)
             .ok_or_else(|| (Failure::MonitorMissing, "the monitor is not connected".to_owned()))?;
-        let (device, context) = match level {
-            Level::Capture => (self.device.clone(), self.context.clone()),
-            Level::Device => create_d3d11_device_for_monitor(hmonitor)
-                .map(|(device, context, _)| (device, context))
-                .map_err(|e| fail("D3D11CreateDevice", e))?,
-        };
         let log = |msg: String| on_diag(msg);
-        let source = CaptureSource::open_with(&device, &context, hmonitor, out.fps, config.cursor, method, 1, &log)
-            .map_err(|e| fail("reopening capture", e))?;
+        let (device, context, source) = match level {
+            Level::Capture => {
+                let (device, context) = (self.device.clone(), self.context.clone());
+                CaptureSource::open_with(&device, &context, hmonitor, out.fps, config.cursor, method, 1, &log)
+                    .map(|source| (device, context, source))
+            }
+            Level::Device => open_monitor(hmonitor, out.fps, config.cursor, method, 1, &log)
+                .map(|opened| (opened.device, opened.context, opened.source)),
+        }
+        .map_err(|e| fail("reopening capture", e))?;
         let (src_w, src_h) = source.size();
         let converter = GpuConverter::new(&device, &context, src_w, src_h, out.width, out.height, out.fps)
             .map_err(|e| fail("GpuConverter::new", e))?;
@@ -426,14 +428,16 @@ fn run_session(
     };
 
     let (hmonitor, monitor) = display::find_monitor(&config.monitor_id);
-    let t_d3d = Instant::now();
-    let (device, context, adapter_name) = init!(create_d3d11_device_for_monitor(hmonitor), "D3D11CreateDevice");
-    let d3d_ms = t_d3d.elapsed().as_secs_f64() * 1000.0;
+    // Before anything can fail, so a report from another PC always has them.
+    on_diag(format!("capture starting: windows={} method={:?} monitor='{}'", windows_build(), config.method, monitor.name));
+    for adapter in list_adapters(hmonitor) {
+        on_diag(format!("adapter {adapter}"));
+    }
 
     let fps = config.fps.max(1);
     let t_cap = Instant::now();
-    let source = init!(
-        CaptureSource::open(&device, &context, hmonitor, fps, config.cursor, config.method, &|msg| on_diag(msg)),
+    let Opened { device, context, adapter_name, source } = init!(
+        open_monitor(hmonitor, fps, config.cursor, config.method, 3, &|msg| on_diag(msg)),
         "CaptureSource::open"
     );
     let capture_ms = t_cap.elapsed().as_secs_f64() * 1000.0;
@@ -486,7 +490,7 @@ fn run_session(
     let mut video = Video { encoder: Some(encoder), converter, source: Some(source), context, device };
     on_diag(format!(
         "native-win started: backend={capture_backend} adapter='{adapter_name}' encoder='{}' hw={} \
-         monitor='{}' ({}x{}@{}Hz) output={}x{} storage={:?} replay_secs={} d3d={d3d_ms:.1}ms capture={capture_ms:.1}ms encoder={encoder_ms:.1}ms",
+         monitor='{}' ({}x{}@{}Hz) output={}x{} storage={:?} replay_secs={} capture={capture_ms:.1}ms encoder={encoder_ms:.1}ms",
         info.encoder_name, info.encoder_hardware, monitor.name, monitor.width, monitor.height, monitor.refresh_hz, out.width, out.height, config.storage, config.replay_secs
     ));
 
