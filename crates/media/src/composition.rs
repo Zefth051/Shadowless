@@ -1,13 +1,17 @@
-//! Non-destructive composition model for Quick Editor imported audio clips
-//! and FFmpeg export plan generation.
+//! Non-destructive composition model for Quick Editor imported audio clips,
+//! and how FFmpeg renders them for the preview and the export.
 //!
 //! Original recorded audio stays synchronized with the video and is controlled
 //! only through the shared mixer. This module manages additional imported audio
 //! items (sound effects, music) placed below the video timeline and compiles
 //! them into an FFmpeg filtergraph (`atrim`, `volume`, `afade`, `adelay`,
-//! `amix`, `alimiter`) while preserving `-c:v copy` whenever the trim allows.
+//! `amix`, `alimiter`).
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crate::{process, CancellationToken, MediaError};
 
 /// Maximum linear gain for an imported audio item (200% / +6 dB).
 pub const MAX_ITEM_VOLUME: f32 = 2.0;
@@ -15,8 +19,6 @@ pub const MAX_ITEM_VOLUME: f32 = 2.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompositionError {
     InvalidTrimRange { in_trim_ms: u64, out_trim_ms: u64 },
-    OutputMatchesSource,
-    InvalidClipTrimRange { start_ms: u64, end_ms: u64 },
 }
 
 /// One non-destructive imported audio clip placed on the Quick Editor timeline.
@@ -193,144 +195,51 @@ impl AudioComposition {
     }
 }
 
-/// Request parameters for building a non-destructive FFmpeg export plan.
-#[derive(Debug, Clone)]
-pub struct CompositionExportRequest {
-    pub source_video: PathBuf,
-    pub output_path: PathBuf,
-    pub clip_start_ms: u64,
-    pub clip_end_ms: Option<u64>,
-    /// Recorded audio streams from `source_video` with their effective mixer gains
-    /// `(audio_stream_ordinal, linear_gain)`. Streams with gain <= 0 are omitted.
-    pub recorded_streams: Vec<(usize, f32)>,
-    /// True when keyframe-aligned trim allows stream-copying video (`-c:v copy`).
-    pub allow_video_stream_copy: bool,
+/// Audio and video containers that hold their own data: a renamed playlist must not open other files.
+const ADDED_FORMATS: &str = "wav,w64,aiff,flac,mp3,aac,ogg,mov,mp4,m4a,matroska,webm,asf,caf,avi";
+
+/// The items heard inside the cut. An item that is missing or malformed fails the export instead of being left out.
+pub(crate) fn audible_between(items: &[ImportedAudioItem], start: Duration, end: Duration) -> Result<Vec<&ImportedAudioItem>, MediaError> {
+    let mut heard = Vec::new();
+    for item in items.iter().filter(|item| item.is_audible()) {
+        if !item.volume.is_finite() || item.out_trim_ms.is_some_and(|out| out <= item.in_trim_ms) {
+            return Err(MediaError::Invalid("Added audio has an invalid volume or range"));
+        }
+        let from = Duration::from_millis(item.timeline_start_ms);
+        let to = item.trimmed_duration_ms().map(|length| from.saturating_add(Duration::from_millis(length)));
+        if from >= end || to.is_some_and(|to| to <= start) {
+            continue;
+        }
+        if !item.source_path.is_absolute() || !item.source_path.is_file() {
+            return Err(MediaError::Invalid("An added audio file is no longer there"));
+        }
+        heard.push(item);
+    }
+    Ok(heard)
 }
 
-/// Pure-data FFmpeg invocation plan produced from [`AudioComposition`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FfmpegExportPlan {
-    pub args: Vec<String>,
-    pub video_stream_copied: bool,
-    pub limiter_enabled: bool,
-}
-
-/// Build an FFmpeg command plan that mixes recorded audio streams (with mixer gains)
-/// and non-destructive imported audio items, while stream-copying video when allowed.
-///
-/// The original clip is never overwritten (`output_path == source_video` returns an error).
-pub fn build_export_plan(
-    composition: &AudioComposition,
-    req: &CompositionExportRequest,
-) -> Result<FfmpegExportPlan, CompositionError> {
-    if req.output_path == req.source_video {
-        return Err(CompositionError::OutputMatchesSource);
+/// Renders the items into one WAV that starts at `start` and ends at `end` (seconds on the clip's timeline). A step of
+/// its own: small errors in someone's MP3 are normal, while the export itself stops at the first one.
+pub(crate) fn render_added(
+    ffmpeg: &Path, items: &[&ImportedAudioItem], start: f64, end: f64, wav: &Path, cancel: &CancellationToken,
+) -> Result<(), MediaError> {
+    let mut command = Command::new(ffmpeg);
+    command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
+    let (mut graph, mut labels) = (String::new(), String::new());
+    for (index, item) in items.iter().enumerate() {
+        command.args(["-protocol_whitelist", "file", "-format_whitelist", ADDED_FORMATS, "-vn", "-i"]).arg(&item.source_path);
+        // `adelay` leaves no usable timestamps on the silence it adds: count samples, or the cut below drops it.
+        graph.push_str(&format!(
+            "[{index}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,{},asetpts=N/SR/TB[added{index}];", build_item_filter(item, 0)
+        ));
+        labels.push_str(&format!("[added{index}]"));
     }
-    if let Some(end) = req.clip_end_ms {
-        if end <= req.clip_start_ms {
-            return Err(CompositionError::InvalidClipTrimRange {
-                start_ms: req.clip_start_ms,
-                end_ms: end,
-            });
-        }
-    }
-
-    let mut args = vec!["-hide_banner".to_string(), "-y".to_string()];
-
-    // Primary video + recorded audio input (trimmed if requested).
-    if req.clip_start_ms > 0 {
-        args.push("-ss".to_string());
-        args.push(fmt_sec(req.clip_start_ms));
-    }
-    if let Some(end_ms) = req.clip_end_ms {
-        args.push("-to".to_string());
-        args.push(fmt_sec(end_ms));
-    }
-    args.push("-i".to_string());
-    args.push(req.source_video.to_string_lossy().into_owned());
-
-    // Collect audible imported audio items and add each as an FFmpeg input.
-    let active_imported: Vec<&ImportedAudioItem> =
-        composition.items().iter().filter(|i| i.is_audible()).collect();
-    for item in &active_imported {
-        args.push("-i".to_string());
-        args.push(item.source_path.to_string_lossy().into_owned());
-    }
-
-    let active_recorded: Vec<(usize, f32)> = req
-        .recorded_streams
-        .iter()
-        .copied()
-        .filter(|(_, g)| *g > 0.0001)
-        .collect();
-
-    let mut filter_chains = Vec::new();
-    let mut mix_labels = Vec::new();
-
-    for (idx, (stream_ord, gain)) in active_recorded.iter().enumerate() {
-        let label = format!("rec{idx}");
-        filter_chains.push(build_recorded_filter(*stream_ord, *gain, &label));
-        mix_labels.push(format!("[{label}]"));
-    }
-
-    for (idx, item) in active_imported.iter().enumerate() {
-        let input_idx = idx + 1;
-        let label = format!("imp{idx}");
-        let chain = build_item_filter(item, req.clip_start_ms);
-        filter_chains.push(format!("[{input_idx}:a:0]{chain}[{label}]"));
-        mix_labels.push(format!("[{label}]"));
-    }
-
-    let limiter_enabled = !mix_labels.is_empty();
-    if !mix_labels.is_empty() {
-        let inputs = mix_labels.len();
-        if inputs == 1 {
-            filter_chains.push(format!(
-                "{}alimiter=limit=0.95:attack=5:release=50[aout]",
-                mix_labels[0]
-            ));
-        } else {
-            filter_chains.push(format!(
-                "{}amix=inputs={inputs}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:attack=5:release=50[aout]",
-                mix_labels.concat()
-            ));
-        }
-        args.push("-filter_complex".to_string());
-        args.push(filter_chains.join(";"));
-        args.push("-map".to_string());
-        args.push("0:v:0".to_string());
-        args.push("-map".to_string());
-        args.push("[aout]".to_string());
-    } else {
-        args.push("-map".to_string());
-        args.push("0:v:0".to_string());
-        args.push("-an".to_string());
-    }
-
-    if req.allow_video_stream_copy {
-        args.push("-c:v".to_string());
-        args.push("copy".to_string());
-    } else {
-        args.push("-c:v".to_string());
-        args.push("libx264".to_string());
-    }
-
-    if !mix_labels.is_empty() {
-        args.push("-c:a".to_string());
-        args.push("aac".to_string());
-        args.push("-b:a".to_string());
-        args.push("192k".to_string());
-    }
-
-    args.push("-movflags".to_string());
-    args.push("+faststart".to_string());
-    args.push(req.output_path.to_string_lossy().into_owned());
-
-    Ok(FfmpegExportPlan {
-        args,
-        video_stream_copied: req.allow_video_stream_copy,
-        limiter_enabled,
-    })
+    graph.push_str(&format!(
+        "{labels}amix=inputs={}:normalize=0:duration=longest,apad,atrim=start={start:.6}:end={end:.6},asetpts=PTS-STARTPTS,\
+         alimiter=limit=0.97:level=0:latency=1[out]", items.len()
+    ));
+    command.args(["-filter_complex", &graph, "-map", "[out]", "-c:a", "pcm_s16le", "-rf64", "auto", "-f", "wav", "-y"]).arg(wav);
+    process::run(command, cancel, Duration::from_secs(300), process::read_probe, || {}).map(drop)
 }
 
 /// Deterministic content hash of a composition + recorded gains + clip path/duration
@@ -367,8 +276,8 @@ pub fn composition_preview_hash(
     h
 }
 
-/// Shared recorded-stream gain filter (`[0:a:N]volume=G[label]`) used by both
-/// `build_export_plan` and `build_full_mix_preview_wav_plan`.
+/// Shared recorded-stream gain filter (`[0:a:N]volume=G[label]`) used by
+/// `build_full_mix_preview_wav_plan`.
 pub fn build_recorded_filter(stream_ord: usize, gain: f32, label: &str) -> String {
     format!("[0:a:{stream_ord}]volume={gain:.4}[{label}]")
 }
@@ -464,7 +373,7 @@ pub fn build_full_mix_preview_wav_plan(
 }
 
 /// Shared per-item audio filter chain (`atrim` -> `asetpts` -> `volume` -> `afade` -> `adelay`)
-/// used by both export (`build_export_plan`) and timeline-aligned preview (`build_preview_wav_plan`).
+/// used by both export (`render_added`) and the timeline-aligned previews.
 pub fn build_item_filter(item: &ImportedAudioItem, clip_start_ms: u64) -> String {
     let mut filters = Vec::new();
     if item.in_trim_ms > 0 || item.out_trim_ms.is_some() {
@@ -603,90 +512,6 @@ mod tests {
         let removed = comp.remove(id).unwrap();
         assert_eq!(removed.id, id);
         assert!(comp.is_empty());
-    }
-
-    #[test]
-    fn export_plan_never_overwrites_original_clip() {
-        let comp = AudioComposition::new();
-        let req = CompositionExportRequest {
-            source_video: PathBuf::from("/clips/game.mp4"),
-            output_path: PathBuf::from("/clips/game.mp4"),
-            clip_start_ms: 0,
-            clip_end_ms: None,
-            recorded_streams: vec![(0, 1.0)],
-            allow_video_stream_copy: true,
-        };
-        assert_eq!(
-            build_export_plan(&comp, &req),
-            Err(CompositionError::OutputMatchesSource)
-        );
-    }
-
-    #[test]
-    fn export_plan_builds_filtergraph_with_video_stream_copy_and_limiter() {
-        let mut comp = AudioComposition::new();
-        let sfx = comp
-            .add(ImportedAudioItem {
-                id: 0,
-                source_path: PathBuf::from("/sfx/vine_boom.mp3"),
-                timeline_start_ms: 15_000,
-                in_trim_ms: 200,
-                out_trim_ms: Some(2_200),
-                volume: 1.4,
-                muted: false,
-                fade_in_ms: 100,
-                fade_out_ms: 300,
-            })
-            .unwrap();
-        let muted = comp
-            .add(ImportedAudioItem {
-                id: 0,
-                source_path: PathBuf::from("/sfx/muted.wav"),
-                timeline_start_ms: 10_000,
-                in_trim_ms: 0,
-                out_trim_ms: None,
-                volume: 1.0,
-                muted: true,
-                fade_in_ms: 0,
-                fade_out_ms: 0,
-            })
-            .unwrap();
-        assert_ne!(sfx, muted);
-
-        let req = CompositionExportRequest {
-            source_video: PathBuf::from("/clips/replay.mp4"),
-            output_path: PathBuf::from("/clips/replay_edit.mp4"),
-            clip_start_ms: 10_000,
-            clip_end_ms: Some(30_000),
-            recorded_streams: vec![(0, 1.0), (1, 0.8)],
-            allow_video_stream_copy: true,
-        };
-
-        let plan = build_export_plan(&comp, &req).unwrap();
-        assert!(plan.video_stream_copied);
-        assert!(plan.limiter_enabled);
-
-        // Video is stream-copied, muted item is excluded.
-        assert!(plan.args.windows(2).any(|w| w == ["-c:v", "copy"]));
-        assert!(!plan.args.iter().any(|a| a.contains("muted.wav")));
-        assert!(plan.args.iter().any(|a| a.contains("vine_boom.mp3")));
-
-        let fc_idx = plan
-            .args
-            .iter()
-            .position(|a| a == "-filter_complex")
-            .expect("filter_complex present");
-        let fg = &plan.args[fc_idx + 1];
-        assert!(fg.contains("[0:a:0]volume=1.0000[rec0]"));
-        assert!(fg.contains("[0:a:1]volume=0.8000[rec1]"));
-        assert!(fg.contains("atrim=start=0.200:end=2.200"));
-        assert!(fg.contains("volume=1.4000"));
-        assert!(fg.contains("afade=t=in:st=0:d=0.100"));
-        assert!(fg.contains("afade=t=out:st=1.700:d=0.300"));
-        // 15_000 - 10_000 clip_start_ms = 5_000 ms delay
-        assert!(fg.contains("adelay=5000|5000"));
-        assert!(fg.contains("amix=inputs=3:duration=first:dropout_transition=0:normalize=0"));
-        assert!(fg.contains("alimiter=limit=0.95"));
     }
 
     #[test]

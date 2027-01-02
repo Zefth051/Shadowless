@@ -1886,7 +1886,9 @@ fn submit_export(window: &MainWindow, actions: &SyncSender<Command>, overwrite: 
     });
     let options = prepare_export_options(audio.options, overwrite, explicit_confirm);
     #[cfg(feature = "mpv")]
-    let (tracks, options) = player::apply_shared_mixer_to_export(audio.tracks, options, &stream_indices);
+    let (tracks, mut options) = player::apply_shared_mixer_to_export(audio.tracks, options, &stream_indices);
+    #[cfg(feature = "mpv")]
+    player::add_composition_to_export(tracks.as_deref(), &mut options, stream_indices.len(), window.get_editor_merge());
     #[cfg(not(feature = "mpv"))]
     let (tracks, options) = (audio.tracks, options);
     let _ = &stream_indices;
@@ -1933,7 +1935,7 @@ fn refresh_editor_audio(window: &MainWindow) {
         let state = state.borrow();
         let merge = window.get_editor_merge();
         window.set_editor_output_count(state.export(merge).output_count as i32);
-        window.set_editor_replace_loss(state.replace_audio_loss(merge).join(", ").into());
+        window.set_editor_replace_loss(state.replace_audio_loss(merge, window.get_editor_added_audio()).join(", ").into());
         let track_rows = window.get_editor_tracks();
         if let Some(model) = track_rows.as_any().downcast_ref::<VecModel<TrackRow>>() {
             for (i, mut row) in track_rows.iter().enumerate() {
@@ -2172,6 +2174,8 @@ fn park_session(window: &MainWindow) -> bool {
     if window.get_page() != "editor" || name.is_empty() { PARKED.with(|p| *p.borrow_mut() = None); return false; }
     let identity = ALL_CLIPS.with(|all| all.borrow().iter().find(|c| c.name == name).map(clip_identity)).unwrap_or_default();
     PARKED.with(|p| *p.borrow_mut() = Some(editor_session::Parked { name, identity, playhead_ms: window.get_editor_playhead_ms().max(0.0) as u64 }));
+    #[cfg(feature = "mpv")]
+    player::park_composition(window.get_editor_name().as_str());
     true
 }
 
@@ -2186,7 +2190,11 @@ fn resume_parked(window: &MainWindow) -> bool {
 #[cfg(any(feature = "layer", windows))]
 fn resume_session(window: &MainWindow) -> bool {
     let Some(parked) = PARKED.with(|p| p.borrow_mut().take()) else { return false };
-    if window.get_page() != "editor" { return false; }
+    if window.get_page() != "editor" {
+        #[cfg(feature = "mpv")]
+        player::forget_parked_composition();
+        return false;
+    }
     let current = ALL_CLIPS.with(|all| all.borrow().iter().find(|c| c.name == parked.name).map(clip_identity));
     match editor_session::decide(&parked, current.as_deref()) {
         editor_session::Resume::Keep { playhead_ms } => {
@@ -2200,10 +2208,14 @@ fn resume_session(window: &MainWindow) -> bool {
         }
         editor_session::Resume::Reload => {
             // The file under this name changed: stale edits must not apply to it.
+            #[cfg(feature = "mpv")]
+            player::forget_parked_composition();
             window.invoke_open_editor(parked.name.as_str().into());
             true
         }
         editor_session::Resume::Drop => {
+            #[cfg(feature = "mpv")]
+            player::forget_parked_composition();
             window.set_editor_name("".into());
             false
         }
@@ -2443,6 +2455,10 @@ fn editor_snapshot(w: &MainWindow) -> editor_dirty::Snapshot {
             start: Snapshot::bucket(w.get_editor_start_ms()), end: Snapshot::bucket(w.get_editor_end_ms()),
             rows: state.dirty_rows(),
             merge: audio.options.merge_audio,
+            #[cfg(feature = "mpv")]
+            added: player::added_audio(),
+            #[cfg(not(feature = "mpv"))]
+            added: Vec::new(),
         }
     })
 }
@@ -3193,7 +3209,7 @@ fn escape_action(w: &MainWindow) -> layer_host::EscapeAction {
 
 /// Native folder dialog. Prefers GTK's zenity (uses the XDG file-chooser portal on a portal-enabled desktop), then KDE's kdialog,
 /// then yad. `Ok(None)` = cancelled; `Err` = no dialog tool installed (the path can still be typed).
-fn pick_folder(start: &str, media: bool) -> Result<Option<String>, String> {
+fn pick_folder(start: &str, pick: dialogs::Pick) -> Result<Option<String>, String> {
     use std::process::{Command, Stdio};
     let start = if start.is_empty() { String::new() } else { format!("{}/", start.trim_end_matches('/')) };
     // Development/test hook (like SHADOWLESS_DEBUG_PAGE): a stand-in dialog command, so the hide/stage/restore lifecycle can be
@@ -3207,27 +3223,27 @@ fn pick_folder(start: &str, media: bool) -> Result<Option<String>, String> {
     }
     #[cfg(windows)]
     {
-        return if media {
-            capture_overlays::pick_windows_file()
+        return if pick != dialogs::Pick::Folder {
+            capture_overlays::pick_windows_file(pick)
         } else {
             capture_overlays::pick_windows_folder(&start)
         };
     }
     #[cfg(not(windows))]
     {
+    let media = pick != dialogs::Pick::Folder;
     #[cfg(target_os = "linux")]
     if media {
-        if let Ok(picked) = dialogs::pick_media_portal() {
+        if let Ok(picked) = dialogs::pick_media_portal(pick) {
             return Ok(picked);
         }
     }
     let attempts: [(&str, Vec<String>); 3] = if media {
-        let title = "Shadowless: choose an overlay image or GIF";
-        let extensions = "*.png *.jpg *.jpeg *.bmp *.webp *.gif";
+        let (title, kind, extensions) = (pick.title(), pick.kind(), pick.extensions());
         [
-            ("zenity", vec!["--file-selection".into(), format!("--title={title}"), format!("--file-filter=Images | {extensions}")]),
-            ("kdialog", vec!["--getopenfilename".into(), ".".into(), format!("Images ({extensions})"), "--title".into(), title.into()]),
-            ("yad", vec!["--file".into(), format!("--title={title}"), format!("--file-filter=Images | {extensions}")]),
+            ("zenity", vec!["--file-selection".into(), format!("--title={title}"), format!("--file-filter={kind} | {extensions}")]),
+            ("kdialog", vec!["--getopenfilename".into(), ".".into(), format!("{kind} ({extensions})"), "--title".into(), title.into()]),
+            ("yad", vec!["--file".into(), format!("--title={title}"), format!("--file-filter={kind} | {extensions}")]),
         ]
     } else { [
         ("zenity", vec!["--file-selection".into(), "--directory".into(), "--title=Shadowless: choose the replay folder".into(), format!("--filename={start}")]),

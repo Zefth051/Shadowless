@@ -33,7 +33,7 @@ pub struct SpaceCheck {
 }
 
 /// Options of [Client::export]. `video_codec`: `h264|hevc`; `audio_codec`: `aac|opus`; empty = keep the original streams.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExportOptions {
     pub precise: bool,
     pub quick_copy: bool,
@@ -53,7 +53,10 @@ pub struct ExportOptions {
     pub muted_groups: Vec<String>,
     pub muted_sources: Vec<String>,
     pub confirm_destructive_audio: bool,
+    /// Audio files added in Compose, on the clip's timeline.
+    pub added_audio: Vec<ImportedAudioItem>,
 }
+pub use shadowless_media::composition::ImportedAudioItem;
 pub use shadowless_media::{AudioExportMode, AudioLayout, ClipInfo, LayoutGroup, LayoutStream, Marker, MarkerFormat, StreamInfo, StreamKind};
 
 impl ExportOptions {
@@ -303,7 +306,7 @@ impl Client {
                 "Requests require an unsubscribed Core control connection",
             ));
         }
-        let limit = if line == "capture-overlays" || line.starts_with("capture-overlays set ") {
+        let limit = if line == "capture-overlays" || line.starts_with("capture-overlays set ") || line.starts_with("trim ") {
             contracts::OVERLAY_FRAME_LIMIT
         } else {
             LINE_LIMIT
@@ -611,6 +614,12 @@ impl Client {
         }
         if options.limiter {
             command.push_str(" limiter");
+        }
+        for item in &options.added_audio {
+            let path = item.source_path.to_str().ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Invalid audio file name"))?;
+            let out = item.out_trim_ms.map_or_else(|| "-".to_owned(), |out| out.to_string());
+            let _ = write!(command, " add={}:{}:{}:{out}:{:.4}:{}:{}", escape(path), item.timeline_start_ms, item.in_trim_ms,
+                item.volume, item.fade_in_ms, item.fade_out_ms);
         }
         options.append_audio_layout_options(&mut command);
         let reply = self.request(&command)?;

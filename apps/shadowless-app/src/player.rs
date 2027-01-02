@@ -11,8 +11,7 @@ use crate::playback_mix::{Action, MixPrefs, Mixer, Route, Track};
 use crate::{ImportedAudioRow, PlayerMixRow, SharedMixerRow};
 use shadowless_client::{AudioLayout, ClipInfo};
 use shadowless_media::composition::{
-    build_export_plan, build_full_mix_preview_wav_plan, composition_preview_hash,
-    AudioComposition, CompositionExportRequest, FfmpegExportPlan, ImportedAudioItem,
+    build_full_mix_preview_wav_plan, composition_preview_hash, AudioComposition, ImportedAudioItem,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -161,10 +160,10 @@ struct Mpv {
 }
 
 thread_local! {
-    /// Active Compose session snapshot for `main.rs` export dispatch (`build_export_plan`):
-    /// `(composition, recorded_gains, effective_master_gain)`.
-    static ACTIVE_COMPOSITION: RefCell<(AudioComposition, Vec<(usize, f32)>, f32)> =
-        RefCell::new((AudioComposition::new(), Vec::new(), 1.0));
+    /// Audio added in Compose, and the same as it is heard now (master volume applied, muted items left out).
+    static ACTIVE_COMPOSITION: RefCell<(AudioComposition, Vec<ImportedAudioItem>)> = RefCell::new((AudioComposition::new(), Vec::new()));
+    /// That audio and its clip's name while the overlay is hidden, when the player has let go of the clip.
+    static PARKED_COMPOSITION: RefCell<Option<(String, AudioComposition, Vec<ImportedAudioItem>)>> = const { RefCell::new(None) };
     /// Active SharedMixer export gain snapshot `(master_tenths_db, per_ordinal_track_dbs, limiter)`
     /// applied to Quick Editor Trim exports so `track * master` matches live mpv playback.
     static ACTIVE_MIXER_EXPORT: RefCell<Option<(i16, Vec<Option<i16>>, bool)>> =
@@ -225,34 +224,31 @@ pub(crate) fn apply_shared_mixer_to_export(
     (final_tracks, options)
 }
 
-/// Build an FFmpeg export plan via `crates/media::composition::build_export_plan` when
-/// the Quick Editor has imported audio items in Compose mode.
-#[allow(dead_code)]
-pub(crate) fn active_composition_export_plan(
-    source_video: &Path,
-    output_path: &Path,
-    clip_start_ms: u64,
-    clip_end_ms: Option<u64>,
-    allow_video_stream_copy: bool,
-) -> Option<Result<FfmpegExportPlan, String>> {
-    ACTIVE_COMPOSITION.with(|cell| {
-        let guard = cell.borrow();
-        let (comp, gains, master_gain) = &*guard;
-        if comp.is_empty() {
-            return None;
-        }
-        let scaled = comp.scaled_by_master(*master_gain);
-        let req = CompositionExportRequest {
-            source_video: source_video.to_path_buf(),
-            output_path: output_path.to_path_buf(),
-            clip_start_ms,
-            clip_end_ms,
-            recorded_streams: gains.clone(),
-            allow_video_stream_copy,
-        };
-        Some(build_export_plan(&scaled, &req).map_err(|e| format!("{e:?}")))
-    })
+/// Keeps the added audio of the clip being edited until the overlay shows again.
+#[cfg(any(feature = "layer", windows))]
+pub(crate) fn park_composition(name: &str) {
+    let (items, heard) = ACTIVE_COMPOSITION.with(|cell| cell.borrow().clone());
+    PARKED_COMPOSITION.with(|cell| *cell.borrow_mut() = (!items.is_empty()).then(|| (name.to_owned(), items, heard)));
 }
+
+pub(crate) fn forget_parked_composition() {
+    PARKED_COMPOSITION.with(|cell| *cell.borrow_mut() = None);
+}
+
+/// What an export would add now, also while the overlay is hidden.
+pub(crate) fn added_audio() -> Vec<ImportedAudioItem> {
+    PARKED_COMPOSITION.with(|cell| cell.borrow().as_ref().map(|(_, _, heard)| heard.clone()))
+        .unwrap_or_else(|| ACTIVE_COMPOSITION.with(|cell| cell.borrow().1.clone()))
+}
+
+/// Compose's audio goes with the export: mixed into the single track, or as a track of its own.
+pub(crate) fn add_composition_to_export(
+    tracks: Option<&[u32]>, options: &mut shadowless_client::ExportOptions, track_count: usize, merge: bool,
+) {
+    options.added_audio = added_audio();
+    options.merge_audio |= merge && !options.added_audio.is_empty() && tracks.map_or(track_count, <[u32]>::len) > 0;
+}
+
 /// Diagnostics must not carry personal paths: clip name only, and $HOME hidden in mpv's own messages.
 fn base(p: &str) -> String { std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 fn redact(s: &str) -> String { match std::env::var("HOME") { Ok(h) if h.len() > 1 => s.replace(&h, "~"), _ => s.to_owned() } }
@@ -891,15 +887,9 @@ fn sync_shared_mixer_ui(ui: &MainWindow, mixer: &SharedMixer) {
 }
 
 fn sync_active_export_snapshots(comp: &AudioComposition, mixer: Option<&SharedMixer>, track_count: usize) {
-    let gains: Vec<(usize, f32)> = (0..track_count)
-        .map(|ord| {
-            let g = mixer.map_or(1.0, |m| m.effective_stream_gain(ord));
-            (ord, g)
-        })
-        .collect();
-    let master_gain = mixer.map_or(1.0, SharedMixer::effective_master_gain);
+    let heard = comp.scaled_by_master(mixer.map_or(1.0, SharedMixer::effective_master_gain));
     ACTIVE_COMPOSITION.with(|cell| {
-        *cell.borrow_mut() = (comp.clone(), gains, master_gain);
+        *cell.borrow_mut() = (comp.clone(), heard.items().iter().filter(|item| item.is_audible()).cloned().collect());
     });
     ACTIVE_MIXER_EXPORT.with(|cell| {
         *cell.borrow_mut() = mixer.map(|m| m.export_db_gains(track_count));
@@ -931,6 +921,7 @@ fn sync_imported_audio_ui(ui: &MainWindow, comp: &AudioComposition, mixer: Optio
             }
         })
         .collect::<Vec<_>>();
+    ui.set_editor_added_audio(comp.items().iter().any(ImportedAudioItem::is_audible));
     let current = ui.get_imported_audio();
     let same_layout = current.row_count() == rows.len()
         && rows
@@ -951,6 +942,7 @@ fn sync_imported_audio_ui(ui: &MainWindow, comp: &AudioComposition, mixer: Optio
         ui.set_imported_audio(ModelRc::new(VecModel::from(rows)));
     }
     sync_active_export_snapshots(comp, mixer, track_count);
+    crate::refresh_editor_audio(ui);
 }
 
 /// Probe an imported audio file's duration in milliseconds via `ffprobe` (best-effort).
@@ -1335,7 +1327,8 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
             m.preview_gen = m.preview_gen.wrapping_add(1);
             m.preview_wav = None;
             cleanup_stale_preview_wavs(None);
-            m.composition = AudioComposition::new();
+            m.composition = PARKED_COMPOSITION.with(|cell| cell.borrow_mut().take())
+                .filter(|(clip, ..)| clip == name.as_str()).map_or_else(AudioComposition::new, |(_, items, _)| items);
             sync_imported_audio_ui(&u, &m.composition, None, 0);
             // Names come from the library list; never let one escape the clips folder.
             let file = match resolve_clip(&dir, name.as_str()) {
@@ -1412,7 +1405,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
             m.composition = AudioComposition::new();
             m.set_str("af", "");
             m.set_str("audio-files", "");
-            if OVERLAY_HIDDEN.with(|h| h.get()) { m.free_ctx(); }
+            if OVERLAY_HIDDEN.with(|h| h.get()) { m.free_ctx(); } else { forget_parked_composition(); }
             if let Some(u) = w.upgrade() {
                 sync_imported_audio_ui(&u, &m.composition, None, 0);
                 u.window().request_redraw();

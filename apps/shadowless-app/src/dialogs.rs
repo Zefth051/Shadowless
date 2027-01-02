@@ -11,19 +11,49 @@ thread_local! {
     static ENDPOINT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+/// What a picker offers. The Linux tools take `*.ext` patterns, as Windows does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pick {
+    Folder,
+    Image,
+    Audio,
+}
+
+impl Pick {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Folder => "Shadowless: choose the replay folder",
+            Self::Image => "Shadowless: choose an overlay image or GIF",
+            Self::Audio => "Shadowless: choose an audio file",
+        }
+    }
+
+    pub(crate) fn kind(self) -> &'static str {
+        if self == Self::Audio { "Audio" } else { "Images" }
+    }
+
+    pub(crate) fn extensions(self) -> &'static str {
+        if self == Self::Audio {
+            "*.mp3 *.wav *.flac *.ogg *.opus *.m4a *.aac *.wma *.aiff *.mp4 *.mkv *.webm *.mov"
+        } else {
+            "*.png *.jpg *.jpeg *.bmp *.webp *.gif"
+        }
+    }
+}
+
 pub(crate) fn pick(
     window: &MainWindow,
     start: String,
     complete: impl FnOnce(&MainWindow, Result<Option<String>, String>) + Send + 'static,
 ) {
-    choose(window, move || crate::pick_folder(&start, false), complete);
+    choose(window, move || crate::pick_folder(&start, Pick::Folder), complete);
 }
 
 pub(crate) fn pick_media(
     window: &MainWindow,
     complete: impl FnOnce(&MainWindow, Result<Option<String>, String>) + Send + 'static,
 ) {
-    choose(window, || crate::pick_folder("", true), complete);
+    choose(window, || crate::pick_folder("", Pick::Image), complete);
 }
 
 /// Reuse the existing native file dialog for Quick Editor imported audio (no new dialog dependency).
@@ -32,7 +62,7 @@ pub(crate) fn pick_audio(
     window: &MainWindow,
     complete: impl FnOnce(&MainWindow, Result<Option<String>, String>) + Send + 'static,
 ) {
-    pick_media(window, complete);
+    choose(window, || crate::pick_folder("", Pick::Audio), complete);
 }
 
 fn choose(
@@ -80,7 +110,7 @@ fn choose(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn pick_media_portal() -> Result<Option<String>, Box<dyn std::error::Error>> {
+pub(crate) fn pick_media_portal(pick: Pick) -> Result<Option<String>, Box<dyn std::error::Error>> {
     use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering}};
     use zbus::{
         blocking::{Connection, MessageIterator, Proxy},
@@ -102,13 +132,17 @@ pub(crate) fn pick_media_portal() -> Result<Option<String>, Box<dyn std::error::
     let mut responses = MessageIterator::for_match_rule(rule, &connection, Some(1))?;
     let chooser = Proxy::new(&connection, "org.freedesktop.portal.Desktop",
         "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser")?;
-    let filters = vec![("Images and GIFs", vec![(1u32, "image/png"), (1, "image/jpeg"),
-        (1, "image/bmp"), (1, "image/webp"), (1, "image/gif")])];
+    let types: &[&str] = if pick == Pick::Audio {
+        &["audio/*", "video/mp4", "video/x-matroska", "video/webm", "video/quicktime"]
+    } else {
+        &["image/png", "image/jpeg", "image/bmp", "image/webp", "image/gif"]
+    };
+    let filters = vec![(pick.kind(), types.iter().map(|kind| (1u32, *kind)).collect::<Vec<_>>())];
     let options = HashMap::from([
         ("handle_token", Value::from(token.as_str())),
         ("filters", Value::from(filters)),
     ]);
-    let handle: OwnedObjectPath = chooser.call("OpenFile", &("", "Shadowless: choose an overlay image or GIF", options))?;
+    let handle: OwnedObjectPath = chooser.call("OpenFile", &("", pick.title(), options))?;
     if handle.as_str() != path { return Err("Unexpected file chooser request handle".into()); }
     let signal = responses.next().ok_or("File chooser closed")??;
     let (status, mut results): (u32, HashMap<String, OwnedValue>) = signal.body().deserialize()?;

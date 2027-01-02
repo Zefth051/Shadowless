@@ -45,6 +45,10 @@ export component EditorPage inherits Rectangle {
     property <bool> export-enabled: root.actions-enabled && !root.editor-busy && root.cut-ready && root.editor-end-ms - root.editor-start-ms >= 500;
     in property <[EditorAudioRow]> editor-audio-rows;
     in property <int> editor-output-count;
+    // Audio added in Compose is a track of its own, or part of the mixed one.
+    in property <bool> editor-added-audio;
+    property <int> output-tracks: !root.editor-added-audio ? root.editor-output-count
+        : root.editor-merge ? 1 : root.editor-output-count + 1;
     in property <int> editor-audio-lines;
     in property <int> editor-audio-headers;
     in property <bool> editor-audio-inferred;
@@ -549,11 +553,11 @@ export component EditorPage inherits Rectangle {
                     }
                     // Output track count indicator
                     Text {
-                        text: root.editor-output-count == 0
+                        text: root.output-tracks == 0
                             ? @tr("Video only · 0 audio tracks")
-                            : root.editor-output-count == 1
+                            : root.output-tracks == 1
                                 ? (root.editor-merge ? @tr("1 stereo mixed track") : @tr("1 audio track"))
-                                : @tr("{} audio tracks", root.editor-output-count);
+                                : @tr("{} audio tracks", root.output-tracks);
                         color: Theme.text-secondary;
                         font-size: 12px;
                         vertical-alignment: center;

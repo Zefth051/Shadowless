@@ -25,7 +25,7 @@ pub struct Selection {
     pub inferred: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct ExportAudio {
     pub tracks: Option<Vec<u32>>,
     pub options: ExportOptions,
@@ -187,7 +187,7 @@ impl Selection {
     /// Pure helper: names of recorded tracks that `self.export(merge)` would drop or merge.
     /// Derived from the exact same `self.includes(ordinal)` state sent to Core; playback mixer
     /// mute/gain never touches `Selection` and therefore never appears here.
-    pub fn replace_audio_loss(&self, merge: bool) -> Vec<String> {
+    pub fn replace_audio_loss(&self, merge: bool, added: bool) -> Vec<String> {
         let mut loss = Vec::new();
         let mut kept_count = 0usize;
         for row in &self.rows {
@@ -206,6 +206,8 @@ impl Selection {
         }
         if merge && kept_count > 1 {
             loss.push("separate tracks (merged into 1)".to_string());
+        } else if merge && added && kept_count == 1 {
+            loss.push("original audio (mixed with the added audio)".to_string());
         }
         loss
     }
@@ -220,7 +222,7 @@ mod tests {
         // Playback mixer mute lives in `SharedMixer`, completely separate from `Selection`.
         let titles = [Some("PC".into()), Some("Microphone".into())];
         let selection = Selection::new(vec![1, 2], &titles, None);
-        assert!(selection.replace_audio_loss(false).is_empty());
+        assert!(selection.replace_audio_loss(false, true).is_empty());
         assert_eq!(selection.export(false).tracks, None);
     }
 
@@ -234,7 +236,7 @@ mod tests {
             .position(|r| matches!(r.kind, Kind::Track { ordinal: 1, .. }))
             .unwrap();
         selection.toggle(mic_row);
-        let loss = selection.replace_audio_loss(false);
+        let loss = selection.replace_audio_loss(false, false);
         assert_eq!(loss, vec!["Microphone".to_string()]);
         assert_eq!(selection.export(false).tracks, Some(vec![1]));
     }
@@ -243,7 +245,10 @@ mod tests {
     fn merge_audio_reports_merge_in_audio_loss() {
         let titles = [Some("PC".into()), Some("Microphone".into())];
         let selection = Selection::new(vec![1, 2], &titles, None);
-        let loss = selection.replace_audio_loss(true);
+        let single = Selection::new(vec![1], &[Some("PC".into())], None);
+        assert!(single.replace_audio_loss(true, false).is_empty());
+        assert_eq!(single.replace_audio_loss(true, true).len(), 1);
+        let loss = selection.replace_audio_loss(true, false);
         assert_eq!(loss, vec!["separate tracks (merged into 1)".to_string()]);
         assert!(selection.export(true).options.merge_audio);
     }

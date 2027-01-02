@@ -188,7 +188,8 @@ fn read_client(stream: impl Read, id: ClientId, inbox: &Inbox) -> io::Result<()>
             .by_ref()
             .take(contracts::OVERLAY_FRAME_LIMIT as u64)
             .read_until(b'\n', &mut line)?;
-        if (line.len() > LINE_LIMIT && !line.starts_with(b"capture-overlays set "))
+        // An export carries the path of every audio file added in Compose.
+        if (line.len() > LINE_LIMIT && !line.starts_with(b"capture-overlays set ") && !line.starts_with(b"trim "))
             || line.last() != Some(&b'\n') {
             return Ok(());
         }

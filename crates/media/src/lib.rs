@@ -250,7 +250,7 @@ impl AudioExportMode {
 }
 
 /// The output-settings popup. Defaults keep the original streams (copied in Fast mode).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExportSettings {
     pub video_codec: Option<VideoCodec>,
     pub audio_codec: Option<AudioCodec>,
@@ -269,6 +269,8 @@ pub struct ExportSettings {
     pub muted_groups: Vec<String>,
     pub muted_sources: Vec<String>,
     pub confirm_destructive_audio: bool,
+    /// Compose: audio files placed on the clip's timeline. They become one more track, or part of the merged one.
+    pub added_audio: Vec<composition::ImportedAudioItem>,
 }
 
 pub const GAIN_MIN_TENTHS_DB: i16 = -300;
@@ -282,6 +284,12 @@ impl ExportSettings {
     /// Total gain (master + track) for the selected track at `position`, in tenths of a dB.
     pub fn gain_tenths_db(&self, position: usize) -> i16 {
         self.master_gain_tenths_db.saturating_add(self.track_gain_tenths_db.get(position).copied().unwrap_or(0))
+    }
+
+    /// Nothing that needs the video or the audio codecs changed; gains and added audio only touch their own tracks.
+    fn keeps_streams(&self) -> bool {
+        Self { master_gain_tenths_db: 0, track_gain_tenths_db: Vec::new(), limiter: false, added_audio: Vec::new(), ..self.clone() }
+            == Self::default()
     }
 
     fn gain_filter(&self, position: usize) -> Option<String> {
@@ -632,7 +640,7 @@ impl MediaService {
         let (source, format) = self.resolve(request.source)?;
         let quick = request.mode == TrimMode::QuickCopy;
         let edit_list = quick && format.input == "mov";
-        if quick && (full.destination != Destination::NewFile || *settings != ExportSettings::default()) {
+        if quick && (full.destination != Destination::NewFile || !settings.keeps_streams()) {
             return Err(MediaError::Invalid("Quick Editor only saves a stream-copy export"));
         }
         if full.destination == Destination::Overwrite && marker_sidecar_path(&source).exists() {
@@ -696,6 +704,12 @@ impl MediaService {
             settings
         };
 
+        let added = composition::audible_between(&settings.added_audio, request.start, request.end)?;
+        let has_added = !added.is_empty();
+        // Added audio outside the cut leaves nothing to mix a single track with.
+        let merge_audio = full.merge_audio && (settings.added_audio.is_empty() || selected.len() + usize::from(has_added) >= 2);
+        let added_track = has_added && !merge_audio;
+
         let reencode_video = request.mode == TrimMode::Precise
             || settings.video_codec.is_some()
             || settings.max_height.is_some()
@@ -703,7 +717,7 @@ impl MediaService {
         // Accurate input seeking discards decoder preroll. A copied audio stream
         // would retain it alongside the accurately cut video.
         let reencode_audio = request.mode == TrimMode::Precise || settings.audio_codec.is_some()
-            || full.merge_audio || (reencode_video && start != 0);
+            || merge_audio || (reencode_video && start != 0);
         let in_range = |g: i16| (GAIN_MIN_TENTHS_DB..=GAIN_MAX_TENTHS_DB).contains(&g);
         let grouped = if settings.audio_mode == AudioExportMode::Streams {
             if !in_range(settings.master_gain_tenths_db)
@@ -714,8 +728,8 @@ impl MediaService {
             }
             None
         } else {
-            if full.merge_audio || !settings.track_gain_tenths_db.is_empty() {
-                return Err(MediaError::Invalid("Legacy audio merge and track gains require Streams mode"));
+            if full.merge_audio || !settings.track_gain_tenths_db.is_empty() || !settings.added_audio.is_empty() {
+                return Err(MediaError::Invalid("Legacy audio merge, track gains and added audio require Streams mode"));
             }
             if !in_range(settings.master_gain_tenths_db)
                 || !settings.group_gain_tenths_db.iter().chain(&settings.source_gain_tenths_db).all(|(_, gain)| in_range(*gain))
@@ -733,7 +747,7 @@ impl MediaService {
         if format.output == "webm" && grouped.is_none() && any_gain {
             return Err(MediaError::Incompatible("WebM exports keep the original audio"));
         }
-        if full.merge_audio && selected.len() < 2 {
+        if merge_audio && !has_added && selected.len() < 2 {
             return Err(MediaError::InvalidSource("Merging audio needs at least two selected tracks"));
         }
         if format.output == "webm" && (settings.video_codec.is_some() || settings.audio_codec.is_some()) {
@@ -751,16 +765,17 @@ impl MediaService {
             settings, video.height.unwrap_or(0), video.bit_rate.as_deref(), info.bit_rate,
         ));
 
-        let copy_only = !reencode_video && !reencode_audio && !any_gain;
+        let copy_only = !reencode_video && !reencode_audio && !any_gain && !has_added;
         let needs_copy_cut = !quick && !reencode_video && !copy_only;
         let default_store;
-        let selected_layout = if grouped.is_none() {
-            info.audio_layout.as_ref().map(|layout| audio_export::select_layout(layout, &audio, selected, full.merge_audio))
+        // A layout cannot describe added audio: those exports keep plain track titles instead.
+        let selected_layout = if grouped.is_none() && !has_added {
+            info.audio_layout.as_ref().map(|layout| audio_export::select_layout(layout, &audio, selected, merge_audio))
         } else {
             None
         };
         let output_layout = grouped.as_ref().map(|plan| &plan.layout).or(selected_layout.as_ref());
-        let expected_audio = output_layout.map_or(if full.merge_audio { 1 } else { selected.len() }, |layout| layout.streams.len());
+        let expected_audio = output_layout.map_or(if merge_audio { 1 } else { selected.len() + usize::from(added_track) }, |layout| layout.streams.len());
         let replacement = if full.destination == Destination::Overwrite {
             let store = match &self.recovery {
                 Some(store) => store,
@@ -773,7 +788,7 @@ impl MediaService {
             let mut estimate = recovery::export_estimate(
                 source_bytes, request.end - request.start,
                 openh264_bps.map(|bps| bps.div_ceil(1000) as u32).or(settings.video_kbps),
-                reencode_video, (reencode_audio || any_gain).then_some(expected_audio),
+                reencode_video, (reencode_audio || any_gain || has_added).then_some(expected_audio),
             );
             if needs_copy_cut {
                 estimate = estimate.saturating_add(source_bytes);
@@ -803,8 +818,8 @@ impl MediaService {
         };
         // Stream copy starts at the keyframe before `start` and the output timeline begins there (preroll is not
         // hidden), so chapters are rebased against that measured origin; re-encoded video starts exactly at `start`.
-        // Skipped (no extra ffmpeg run) when there are no chapters to place.
-        let start_s = if rows.is_empty() || reencode_video || quick {
+        // Skipped (no extra ffmpeg run) when there are no chapters or added audio to place.
+        let start_s = if (rows.is_empty() && !has_added) || reencode_video || quick {
             request.start.as_secs_f64()
         } else {
             let origin = if let Some(cut) = &cut {
@@ -825,6 +840,13 @@ impl MediaService {
             })
             .collect();
         let metadata = chapters::metadata_file(&rows, format, || staging.create(Artifact::Metadata))?;
+        let added_wav = if has_added {
+            let wav = staging.create(Artifact::Added)?;
+            composition::render_added(&self.tools.ffmpeg, &added, start_s, end_s, wav.path(), cancel)?;
+            Some(wav)
+        } else {
+            None
+        };
         let new_file = if replacement.is_none() {
             Some(staging.create(Artifact::Output)?.into_temp_path())
         } else {
@@ -866,6 +888,10 @@ impl MediaService {
         }
         command.arg("-i").arg(cut.as_ref().map_or(source.as_path(), |cut| cut.path()));
         chapters::chapter_input(&mut command, metadata.as_ref());
+        let added_input = added_wav.as_ref().map(|wav| {
+            command.args(["-f", "wav", "-i"]).arg(wav.path());
+            format!("{}:a:0", 1 + usize::from(metadata.is_some()))
+        });
         chapters::chapter_map(&mut command, metadata.as_ref(), format);
         audio_layout::map_layout(&mut command, format, output_layout);
         if reencode_video {
@@ -879,15 +905,18 @@ impl MediaService {
         let mut mix_channels = None;
         if let Some(plan) = &grouped {
             plan.map(&mut command);
-        } else if full.merge_audio {
+        } else if merge_audio {
             let inputs = selected.iter().map(|&index| (audio_ordinal(index), audio_stream(index)));
-            mix_channels = Some(audio_export::map_legacy_mix(&mut command, inputs, settings, quick));
+            mix_channels = Some(audio_export::map_legacy_mix(&mut command, inputs, added_input.as_deref(), settings, quick));
         } else {
             for &index in selected {
                 command.arg("-map").arg(format!("0:a:{}", audio_ordinal(index)));
             }
+            if let Some(input) = &added_input {
+                command.args(["-map", input]);
+            }
         }
-        if !reencode_video && !reencode_audio && !any_gain {
+        if copy_only {
             command.args(["-c", "copy"]);
         } else {
             if let Some(encoder) = encoder {
@@ -928,8 +957,14 @@ impl MediaService {
                     let opus = settings.audio_codec == Some(AudioCodec::Opus) || (settings.audio_codec.is_none() && source_codec == Some("opus"));
                     audio_export::map_audio_codec(&mut command, position, if opus { "libopus" } else { "aac" },
                         audio_stream(selected[position]).channels.unwrap_or(2));
+                    // A keyframe copy reads some audio from before the cut; copied tracks leave it out by other means.
+                    let filter = if quick { format!("atrim=start=0,{filter}") } else { filter };
                     command.arg(format!("-filter:a:{position}")).arg(filter);
                 }
+            }
+            if added_track {
+                let opus = format.output == "webm" || settings.audio_codec == Some(AudioCodec::Opus);
+                audio_export::map_audio_codec(&mut command, selected.len(), if opus { "libopus" } else { "aac" }, 2);
             }
         }
         if expected_first_packet.is_some() {
@@ -937,8 +972,10 @@ impl MediaService {
             // Drop earlier packets by PTS, then verify the first retained keyframe.
             let drop_preroll = "noise=drop='lt(pts*tb,-0.0011)'";
             command.args(["-bsf:v", drop_preroll]);
-            if !full.merge_audio && !selected.is_empty() {
-                command.args(["-bsf:a", drop_preroll]);
+            if !merge_audio {
+                for position in (0..selected.len()).filter(|&position| settings.gain_filter(position).is_none()) {
+                    command.arg(format!("-bsf:a:{position}")).arg(drop_preroll);
+                }
             }
         }
         if format.input == "matroska" {
@@ -948,7 +985,7 @@ impl MediaService {
             for (position, language) in plan.languages().enumerate() {
                 audio_export::map_audio_metadata(&mut command, position, None, language);
             }
-        } else if full.merge_audio {
+        } else if merge_audio {
             let language = audio_export::common_language(selected.iter().map(|&index| audio_stream(index)));
             audio_export::map_audio_metadata(&mut command, 0, Some("Mix"), language);
         } else {
@@ -956,6 +993,9 @@ impl MediaService {
                 let stream = audio_stream(index);
                 let title = if output_layout.is_none() { stream.title() } else { None };
                 audio_export::map_audio_metadata(&mut command, position, title, audio_export::language(stream));
+            }
+            if added_track {
+                audio_export::map_audio_metadata(&mut command, selected.len(), Some("Added audio"), "und");
             }
         }
         // The copy cut already has a playback timeline. Keep its video

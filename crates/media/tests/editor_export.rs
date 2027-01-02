@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use shadowless_media::composition::ImportedAudioItem;
 use shadowless_media::recovery::{RecoveryStore, Retention};
 use shadowless_media::{
     AudioCodec, AudioSelection, CancellationToken, Destination, ExportRequest, ExportSettings, MediaError,
@@ -663,4 +664,117 @@ fn a_skipped_track_does_not_shift_the_other_tracks_gains() {
     let (first, _) = level(&tools, &out, 0);
     let (second, _) = level(&tools, &out, 1);
     assert!((first - second).abs() < 3.0, "track 3 kept its own 0 dB gain: {first} vs {second}");
+}
+
+/// Milliseconds at which a track is first and last louder than about -40 dB.
+fn heard(tools: &ToolPaths, path: &Path, track: usize) -> Option<(usize, usize)> {
+    let out = Command::new(&tools.ffmpeg).args(["-nostdin", "-v", "error", "-i"]).arg(path)
+        .args(["-map", &format!("0:a:{track}"), "-af", "aresample=8000:async=1:first_pts=0", "-ac", "1", "-f", "s16le", "-"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let loud = |sample: &[u8]| i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs() > 300;
+    let samples: Vec<_> = out.stdout.chunks_exact(2).collect();
+    Some((samples.iter().position(|s| loud(s))? / 8, samples.iter().rposition(|s| loud(s))? / 8))
+}
+
+/// 4 s with a keyframe each second and two silent tracks, and a 2 s tone to add.
+fn silent_clip(name: &str) -> Option<(tempfile::TempDir, MediaService, ToolPaths, std::path::PathBuf)> {
+    let tools = tools()?;
+    let dir = tempdir();
+    let tone = dir.path().join("tone, with: odd name.wav".replace(':', if cfg!(windows) { "" } else { ":" }));
+    for (args, path) in [
+        (&["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12:duration=4", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=4",
+            "-map", "0:v", "-map", "1:a", "-map", "1:a", "-c:v", "mpeg4", "-g", "12", "-bf", "0", "-c:a", "aac", "-shortest",
+            "-metadata:s:a:0", "title=PC", "-metadata:s:a:1", "title=Microphone"][..], dir.path().join(name)),
+        (&["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=44100:duration=2"][..], tone.clone()),
+    ] {
+        assert!(Command::new(&tools.ffmpeg).args(["-nostdin", "-v", "error"]).args(args).arg(path).status().unwrap().success());
+    }
+    let service = MediaService::new(dir.path(), tools.clone()).unwrap();
+    Some((dir, service, tools, tone))
+}
+
+fn added(items: Vec<ImportedAudioItem>) -> ExportSettings {
+    ExportSettings { added_audio: items, ..Default::default() }
+}
+
+#[test]
+fn audio_added_in_compose_is_exported_where_it_was_placed() {
+    for name in ["a.mp4", "a.mkv"] {
+        let Some((dir, service, tools, tone)) = silent_clip(name) else { return };
+        // Heard from 2.0 to 2.5 s on the clip's timeline.
+        let item = ImportedAudioItem { in_trim_ms: 300, out_trim_ms: Some(800), ..ImportedAudioItem::new(&tone, 2_000) };
+        let settings = added(vec![item]);
+        let plain = service.export(cut(Path::new(name), &ExportSettings::default(), TrimMode::QuickCopy, 1_000), &CancellationToken::new(), |_| {}).unwrap();
+        // A copy that starts between two keyframes begins at the one before.
+        for (mode, start, offset) in [(TrimMode::QuickCopy, 1_000, 1_000), (TrimMode::Fast, 1_000, 1_000), (TrimMode::Fast, 1_500, 1_000), (TrimMode::Precise, 1_500, 500)] {
+            for merge in [false, true] {
+                let case = format!("{name} {mode:?} {start} merge={merge}");
+                let request = ExportRequest { merge_audio: merge, ..cut(Path::new(name), &settings, mode, start) };
+                let out = service.export(request, &CancellationToken::new(), |_| {}).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let titles = titles(&service, dir.path(), &out);
+                let expected: &[&str] = if merge { &["Mix"] } else { &["PC", "Microphone", "Added audio"] };
+                assert_eq!(titles.iter().map(|t| t.as_deref().unwrap_or("")).collect::<Vec<_>>(), expected, "{case}");
+                let (from, to) = heard(&tools, &out, titles.len() - 1).unwrap_or_else(|| panic!("{case}: silent"));
+                assert!(from.abs_diff(offset) <= 30 && to.abs_diff(offset + 500) <= 30, "{case}: heard {from}..{to}, expected {offset}..{}", offset + 500);
+                if mode == TrimMode::QuickCopy {
+                    assert_eq!(packets_md5(&tools, &out, "v:0"), packets_md5(&tools, &plain, "v:0"), "{case}: video is copied");
+                }
+            }
+        }
+    }
+}
+
+fn cut<'a>(source: &'a Path, settings: &'a ExportSettings, mode: TrimMode, start: u64) -> ExportRequest<'a> {
+    let trim = TrimRequest { mode, source, start: Duration::from_millis(start), end: Duration::from_millis(3_500), audio: AudioSelection::All };
+    ExportRequest { trim, merge_audio: false, settings, destination: Destination::NewFile }
+}
+
+#[test]
+fn added_audio_respects_the_cut_its_volume_and_mute() {
+    let Some((dir, service, tools, tone)) = silent_clip("a.mp4") else { return };
+    let source = Path::new("a.mp4");
+    let export = |settings: &ExportSettings, merge| service.export(
+        ExportRequest { merge_audio: merge, ..cut(source, settings, TrimMode::QuickCopy, 1_000) }, &CancellationToken::new(), |_| {});
+    // It starts before the cut: what was already heard is left out, and the end stays in place.
+    let early = ImportedAudioItem { volume: 0.5, ..ImportedAudioItem::new(&tone, 500) };
+    let out = export(&added(vec![early.clone()]), false).unwrap();
+    let (from, to) = heard(&tools, &out, 2).unwrap();
+    assert!(from <= 30 && to.abs_diff(1_500) <= 30, "{from}..{to}");
+    let full = export(&added(vec![ImportedAudioItem { volume: 1.0, ..early.clone() }]), false).unwrap();
+    assert!((level(&tools, &full, 2).1 - level(&tools, &out, 2).1 - 6.0).abs() < 0.6, "half the volume is 6 dB less");
+    // Two loud items at once stay below full scale.
+    let loud = ImportedAudioItem { volume: 2.0, ..early.clone() };
+    let out = export(&added(vec![loud.clone(), loud.clone(), loud.clone(), loud.clone(), loud.clone(), loud]), true).unwrap();
+    assert!(level(&tools, &out, 0).1 <= -0.1);
+    // Muted, or entirely outside the cut: no empty track.
+    let muted = ImportedAudioItem { muted: true, ..early.clone() };
+    let before = ImportedAudioItem { out_trim_ms: Some(400), ..early.clone() };
+    let after = ImportedAudioItem { timeline_start_ms: 3_600, ..early.clone() };
+    let out = export(&added(vec![muted, before, after]), false).unwrap();
+    assert_eq!(titles(&service, dir.path(), &out).len(), 2);
+    // A file that is gone is an error, never a clip without it.
+    let gone = ImportedAudioItem::new(dir.path().join("gone.wav"), 1_000);
+    assert!(matches!(export(&added(vec![early, gone]), false), Err(MediaError::Invalid(_))));
+}
+
+#[test]
+fn quick_copy_accepts_volume_changes_and_copies_the_rest() {
+    for name in ["a.mp4", "a.mkv"] {
+        let Some(tools) = tools() else { return };
+        let dir = tempdir();
+        let status = Command::new(&tools.ffmpeg).args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12:duration=4",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=4",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-g", "12", "-bf", "0", "-c:a", "aac"]).arg(dir.path().join(name)).status().unwrap();
+        assert!(status.success());
+        let service = MediaService::new(dir.path(), tools.clone()).unwrap();
+        let export = |settings: &ExportSettings| service.export(cut(Path::new(name), settings, TrimMode::QuickCopy, 1_000), &CancellationToken::new(), |_| {}).unwrap();
+        let plain = export(&ExportSettings::default());
+        let out = export(&ExportSettings { track_gain_tenths_db: vec![-60, 0], limiter: true, ..Default::default() });
+        assert!((level(&tools, &plain, 0).0 - level(&tools, &out, 0).0 - 6.0).abs() < 0.6);
+        for stream in ["v:0", "a:1"] {
+            assert_eq!(packets_md5(&tools, &out, stream), packets_md5(&tools, &plain, stream), "{name} {stream}");
+        }
+        let info = |path: &Path| service.probe(path.strip_prefix(dir.path()).unwrap(), &CancellationToken::new()).unwrap().duration;
+        assert!(info(&out).abs_diff(info(&plain)) < Duration::from_millis(50), "{name}");
+    }
 }

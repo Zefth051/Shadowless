@@ -129,6 +129,7 @@ impl Operation {
                                     "smute" if settings.muted_sources.is_empty() => {
                                         settings.muted_sources = value.split(',').map(audio_key).collect::<Option<_>>()?;
                                     }
+                                    "add" => settings.added_audio.push(added_audio(value)?),
                                     _ => return None,
                                 }
                             } else if tracks.is_none() {
@@ -156,6 +157,20 @@ impl Operation {
 
 fn audio_key(value: &str) -> Option<String> {
     contracts::group_wire::unescape(value).filter(|key| !key.is_empty() && !key.contains('\0'))
+}
+
+/// `<escaped path>:<start>:<in>:<out or ->:<volume>:<fade in>:<fade out>`, times in ms. The path may contain `:`.
+fn added_audio(value: &str) -> Option<shadowless_media::composition::ImportedAudioItem> {
+    let mut fields = value.rsplitn(7, ':');
+    let fade_out_ms = fields.next()?.parse().ok()?;
+    let fade_in_ms = fields.next()?.parse().ok()?;
+    let volume = fields.next()?.parse().ok()?;
+    let out_trim_ms = match fields.next()? { "-" => None, out => Some(out.parse().ok()?) };
+    let in_trim_ms = fields.next()?.parse().ok()?;
+    let timeline_start_ms = fields.next()?.parse().ok()?;
+    let path = audio_key(fields.next()?)?;
+    let item = shadowless_media::composition::ImportedAudioItem::new(path, timeline_start_ms);
+    Some(shadowless_media::composition::ImportedAudioItem { in_trim_ms, out_trim_ms, volume, fade_in_ms, fade_out_ms, ..item })
 }
 
 fn audio_gains(value: &str) -> Option<Vec<(String, i16)>> {
@@ -347,7 +362,7 @@ impl Core {
             let mut operation = Operation::parse(kind, fields).ok_or(match kind {
                 Kind::Probe => "usage: probe <escaped-name> [keyframes [offset]]",
                 Kind::Recovery => unreachable!(),
-                Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise|quick-copy] [merge] [overwrite|replace] [vcodec=h264|hevc] [acodec=aac|opus] [height=N] [kbps=N]",
+                Kind::Trim => "usage: trim <escaped-name> <start_ms> <end_ms> [all|none|index,...] [fast|precise|quick-copy] [merge] [overwrite|replace] [vcodec=h264|hevc] [acodec=aac|opus] [height=N] [kbps=N] [add=path:start:in:out:volume:fade-in:fade-out]...",
                 Kind::Waveform => "usage: waveform <escaped-name> <audio_stream> <width> [height]",
                 Kind::Thumb => "usage: thumb <escaped-name> <at_ms> [width]",
                 Kind::Markers => unreachable!(),
@@ -918,7 +933,11 @@ mod tests {
         assert!(Operation::parse(Kind::Probe, "keyframes 1 2".split_ascii_whitespace()).is_none());
         let Some(Operation::Trim { settings, .. }) = parse_trim("0 1000 gain=-60 tgain=60,0,-300 limiter") else { panic!("valid") };
         assert_eq!((settings.master_gain_tenths_db, settings.track_gain_tenths_db.clone(), settings.limiter), (-60, vec![60, 0, -300], true));
-        for bad in ["0 1000 gain=x", "0 1000 gain=1 gain=2", "0 1000 tgain=1,x", "0 1000 limiter limiter", "0 1000 tgain=1 tgain=2",
+        let Some(Operation::Trim { settings, .. }) = parse_trim("0 1000 add=C:%5Ca%20b.mp3:1200:0:-:1.5000:0:0 add=/m/c.wav:0:10:500:0.5:20:30") else { panic!("valid") };
+        let (first, second) = (&settings.added_audio[0], &settings.added_audio[1]);
+        assert_eq!((first.source_path.to_str(), first.timeline_start_ms, first.out_trim_ms, first.volume), (Some("C:\\a b.mp3"), 1200, None, 1.5));
+        assert_eq!((second.in_trim_ms, second.out_trim_ms, second.fade_in_ms, second.fade_out_ms), (10, Some(500), 20, 30));
+        for bad in ["0 1000 add=", "0 1000 add=a.mp3", "0 1000 add=a.mp3:1:2:3:x:5:6", "0 1000 gain=x", "0 1000 gain=1 gain=2", "0 1000 tgain=1,x", "0 1000 limiter limiter", "0 1000 tgain=1 tgain=2",
             "0 1000 vcodec=vp9", "0 1000 acodec=mp3", "0 1000 height=x", "0 1000 height=1 height=2", "0 1000 bogus=1",
             "0 1000 1 2", "0 1000 merge merge", "0 1000 precise fast", "0 1000 -1"] {
             assert!(parse_trim(bad).is_none(), "{bad}");

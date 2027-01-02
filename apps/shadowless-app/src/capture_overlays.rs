@@ -320,15 +320,15 @@ fn preview_image(pixels: image::RgbaImage) -> Image {
 }
 
 #[cfg(windows)]
-pub(crate) fn pick_windows_file() -> Result<Option<String>, String> {
+pub(crate) fn pick_windows_file(pick: crate::dialogs::Pick) -> Result<Option<String>, String> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
         CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
         OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
     let text = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
     let mut name = vec![0u16; 32768];
-    let filter = text("Images and GIFs\0*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif\0");
-    let title = text("Shadowless: choose an overlay image or GIF");
+    let filter = text(&format!("{}\0{}\0", pick.kind(), pick.extensions().replace(' ', ";")));
+    let title = text(pick.title());
     let mut picker = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         lpstrFile: name.as_mut_ptr(), nMaxFile: name.len() as u32,

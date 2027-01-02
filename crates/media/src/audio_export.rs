@@ -674,6 +674,7 @@ fn recording_span(stream: &StreamInfo) -> Option<(f64, f64)> {
 pub(crate) fn map_legacy_mix<'a>(
     command: &mut Command,
     streams: impl Iterator<Item = (usize, &'a StreamInfo)>,
+    added: Option<&str>,
     settings: &ExportSettings,
     quick: bool,
 ) -> u32 {
@@ -694,9 +695,10 @@ pub(crate) fn map_legacy_mix<'a>(
             }
             MixInput::new(label, stream)
         })
+        .chain(added.map(|label| MixInput { label: label.to_owned(), rate: 48_000, channels: 2, layout: "stereo".into() }))
         .collect();
     let mut output = mix(&mut graph, &inputs, 0.0);
-    if quick {
+    if quick || added.is_some() {
         graph.push(format!("[{}]alimiter=limit=0.95:level=false:latency=true[limited]", output.label));
         output.label = "limited".to_owned();
     }

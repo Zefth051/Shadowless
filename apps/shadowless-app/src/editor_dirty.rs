@@ -1,17 +1,18 @@
 //! Unsaved-edit tracking for the Quick Editor (pure logic, unit tested).
 //!
-//! Only state that changes what an export produces counts: trim, track selection and audio merge. Playback, seeking, preview volume, zoom, scroll and panel visibility never do, and markers are persisted by Core
+//! Only state that changes what an export produces counts: trim, track selection, audio merge and added audio. Playback, seeking, preview volume, zoom, scroll and panel visibility never do, and markers are persisted by Core
 //! the moment they change, so they are not "unsaved edits" either.
 //!
 //! The baseline is the untouched state of the opened clip, or, after a successful export, the exact state that export was
 //! started with. Edits made while the export ran therefore stay dirty, and failed or cancelled exports change nothing.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub start: i64,
     pub end: i64,
     pub rows: Vec<bool>,
     pub merge: bool,
+    pub added: Vec<shadowless_client::ImportedAudioItem>,
 }
 
 impl Snapshot {
@@ -20,7 +21,7 @@ impl Snapshot {
 
     /// The untouched state of a clip of `duration_ms` with `rows` audio rows.
     pub fn untouched(duration_ms: f32, rows: usize) -> Snapshot {
-        Snapshot { start: 0, end: Self::bucket(duration_ms), rows: vec![false; rows], merge: false }
+        Snapshot { start: 0, end: Self::bucket(duration_ms), rows: vec![false; rows], merge: false, added: Vec::new() }
     }
 }
 
@@ -121,6 +122,19 @@ mod tests {
         let t = Tracker::default();
         let mut s = base();
         s.merge = true;
+        assert!(t.is_dirty(&s, &base()));
+    }
+
+    #[test]
+    fn added_audio_is_an_export_edit() {
+        let mut t = Tracker::default();
+        let mut s = base();
+        s.added.push(shadowless_client::ImportedAudioItem::new("/m/a.mp3", 500));
+        assert!(t.is_dirty(&s, &base()));
+        t.export_started(1, s.clone());
+        t.export_done(1);
+        assert!(!t.is_dirty(&s, &base()));
+        s.added[0].volume = 0.5;
         assert!(t.is_dirty(&s, &base()));
     }
 

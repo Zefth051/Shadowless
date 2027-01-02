@@ -32,13 +32,13 @@ fn unique_name() -> String {
 }
 
 #[cfg(windows)]
-fn command(path: &Path, line: &'static str) -> String {
-    let path = path.to_owned();
+fn command(path: &Path, line: &str) -> String {
+    let (path, line) = (path.to_owned(), line.to_owned());
     let (result, done) = mpsc::channel();
     thread::spawn(move || {
         let deadline = Instant::now() + WAIT;
         let reply = loop {
-            match request(&path, line) {
+            match request(&path, &line) {
                 Err(err) if err.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(5));
                 }
@@ -69,6 +69,9 @@ fn commands_roundtrip_and_a_second_core_cannot_bind() {
     };
     let server = run(endpoint.clone());
     assert!(command(&endpoint, "caps").contains("tracks=Some(6)"));
+    // An export with many added audio files is longer than other commands, and still gets an answer.
+    let long = format!("trim a.mp4 0 1000{}", " add=C:%5Cmusic%5Csound.wav:0:0:-:1:0:0".repeat(200));
+    assert!(command(&endpoint, &long).starts_with("err "));
     let second = run(endpoint.clone());
     assert_eq!(
         second.recv_timeout(WAIT).unwrap().unwrap_err().kind(),

@@ -17,10 +17,11 @@ pub(crate) enum Artifact {
     Concat,
     Metadata,
     Origin,
+    Added,
 }
 
 impl Artifact {
-    const ALL: [Self; 4] = [Self::Output, Self::Concat, Self::Metadata, Self::Origin];
+    const ALL: [Self; 5] = [Self::Output, Self::Concat, Self::Metadata, Self::Origin, Self::Added];
 
     fn suffix(self) -> &'static str {
         match self {
@@ -28,6 +29,7 @@ impl Artifact {
             Self::Concat => ".txt",
             Self::Metadata => ".ffmeta",
             Self::Origin => ".origin",
+            Self::Added => ".wav",
         }
     }
 }

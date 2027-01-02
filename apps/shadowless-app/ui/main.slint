@@ -201,6 +201,7 @@ export component MainWindow inherits Window {
     in-out property <[EditorMarker]> editor-markers: [];
     in-out property <[EditorAudioRow]> editor-audio-rows;
     in-out property <int> editor-output-count;
+    in-out property <bool> editor-added-audio;
     // Visible track lanes and group headers of the audio dock: the layout gives the preview what they do not need.
     in-out property <int> editor-audio-lines;
     in-out property <int> editor-audio-headers;
@@ -654,6 +655,7 @@ export component MainWindow inherits Window {
         actions-enabled: root.actions-enabled;
         editor-audio-rows: root.editor-audio-rows;
         editor-output-count: root.editor-output-count;
+        editor-added-audio: root.editor-added-audio;
         editor-audio-lines: root.editor-audio-lines;
         editor-audio-headers: root.editor-audio-headers;
         editor-audio-inferred: root.editor-audio-inferred;
