@@ -13,7 +13,7 @@ deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet.git", rev = "7b
 ndarray = "=0.15.6"
 # Pin tract-* to the exact version in DeepFilterNet's own Cargo.lock (0.21.4).
 # Newer 0.21.x releases broke semver with ndarray 0.16 and Graph::symbol_table -> symbols.
-tract-core = "=0.21.4"
+tract-core = "=0.23.12"
 tract-hir = "=0.21.4"
 tract-onnx = "=0.21.4"
 tract-pulse = "=0.21.4"
