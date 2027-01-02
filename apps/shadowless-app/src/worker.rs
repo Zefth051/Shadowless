@@ -154,6 +154,9 @@ pub enum Command {
     /// The hidden UI wants to close itself: Core keeps the tray menu available with these translated labels.
     #[cfg(windows)]
     AppIdle { open: String, folder: String, settings: String, quit: String },
+    /// Core agreed, but something came up meanwhile: the UI keeps its own tray icon.
+    #[cfg(windows)]
+    AppStays,
     /// Bring the overlay back after a native dialog (folder picker) hid it.
     OverlayOpen,
     /// Full shutdown: Core stops capture, cancels/finishes its own jobs and exits.
@@ -1063,6 +1066,13 @@ impl Session {
                                 Ok(reply) if reply == "ok" => if !publish(Update::Unload) { return Ok(()); },
                                 // Asked again after the next idle period; a lost connection shows itself on the next command.
                                 refused => eprintln!("shadowless-app: staying open: {refused:?}"),
+                            }
+                            continue;
+                        }
+                        #[cfg(windows)]
+                        Command::AppStays => {
+                            if let Err(error) = self.commands.request("app-stays") {
+                                eprintln!("shadowless-app: could not take the tray icon back: {error}");
                             }
                             continue;
                         }

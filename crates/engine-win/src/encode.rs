@@ -186,14 +186,22 @@ fn canvas(width: u32, height: u32) -> (u32, u32) {
     }
 }
 
-/// The size to encode a source at. H.264 encoders stop at 4096 pixels a side.
-pub fn output_size(width: u32, height: u32, codec: VideoCodec) -> (u32, u32) {
+/// The size to encode a source at: its shape (see `canvas`), made smaller to fit `max` but never larger.
+/// On a portrait monitor `max` is turned too. H.264 encoders stop at 4096 pixels a side.
+pub fn output_size(width: u32, height: u32, codec: VideoCodec, max: Option<(u32, u32)>) -> (u32, u32) {
     let (w, h) = canvas(width, height);
-    let (limit, longest) = (if codec == VideoCodec::Hevc { 8192 } else { 4096 }, w.max(h));
-    if longest <= limit {
+    let limit = if codec == VideoCodec::Hevc { 8192 } else { 4096 };
+    let (long, short) = max.map_or((limit, limit), |(a, b)| (a.max(b).min(limit), a.min(b).min(limit)));
+    let (max_w, max_h) = if h > w { (short, long) } else { (long, short) };
+    if w <= max_w && h <= max_h {
         return (w, h);
     }
-    (w * limit / longest & !1, h * limit / longest & !1)
+    let even = |side: u32, to: u32, from: u32| ((side * to + from) / (2 * from) * 2).max(2);
+    if w * max_h >= h * max_w {
+        (max_w, even(h, max_w, w))
+    } else {
+        (even(w, max_h, h), max_h)
+    }
 }
 
 /// The largest centred area with the shape of the source. A bar under 1 % is only rounding, so it is filled.
@@ -745,7 +753,7 @@ mod tests {
     }
 
     fn size(w: u32, h: u32) -> (u32, u32) {
-        output_size(w, h, VideoCodec::H264)
+        output_size(w, h, VideoCodec::H264, None)
     }
 
     /// Left, top, width and height of the picture when `src` arrives in a session that started at `start`.
@@ -765,7 +773,29 @@ mod tests {
         assert_eq!(size(3440, 1440), (3440, 1440));
         assert_eq!(size(1080, 1920), (1080, 1920));
         assert_eq!(size(5120, 1440), (4096, 1152));
-        assert_eq!(output_size(5120, 1440, VideoCodec::Hevc), (5120, 1440));
+        assert_eq!(output_size(5120, 1440, VideoCodec::Hevc, None), (5120, 1440));
+    }
+
+    #[test]
+    fn a_chosen_size_is_a_limit_that_keeps_the_shape_and_never_enlarges() {
+        let limited = |src: (u32, u32), max| output_size(src.0, src.1, VideoCodec::H264, Some(max));
+        // The stretch to 16:9 comes first, so a narrow source still fills the chosen size.
+        for src in [(1440, 1080), (1568, 1080), (1280, 1080), (1920, 1080), (2560, 1440), (1920, 1200)] {
+            assert_eq!(limited(src, (1920, 1080)), (1920, 1080), "{src:?}");
+            assert_eq!(limited(src, (1280, 720)), (1280, 720), "{src:?}");
+        }
+        assert_eq!(limited((1366, 768), (1280, 720)), (1280, 720));
+        assert_eq!(limited((1920, 1080), (3840, 2160)), (1920, 1080));
+        assert_eq!(limited((1440, 1080), (3840, 2160)), (1920, 1080));
+        assert_eq!(limited((3440, 1440), (1920, 1080)), (1920, 804));
+        assert_eq!(limited((1080, 1920), (1280, 720)), (720, 1280));
+        // The encoder's own limit still applies.
+        assert_eq!(limited((7680, 2160), (8192, 8192)), (4096, 1152));
+        for src in [(3440, 1440), (1440, 1080), (1366, 768), (2560, 1080), (1080, 1920)] {
+            let ((w, h), (out_w, out_h)) = (canvas(src.0, src.1), limited(src, (1280, 720)));
+            let r = fit_rect(w, h, out_w, out_h);
+            assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, out_w as i32, out_h as i32), "no bars for {src:?}");
+        }
     }
 
     #[test]

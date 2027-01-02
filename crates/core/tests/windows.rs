@@ -53,6 +53,9 @@ fn command(path: &Path, line: &'static str) -> String {
 #[cfg(windows)]
 #[test]
 fn commands_roundtrip_and_a_second_core_cannot_bind() {
+    // Never the real profile: a running Shadowless holds its lock.
+    let profile = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("SHADOWLESS_SETTINGS", profile.path().join("core-settings")) };
     let endpoint = PathBuf::from(format!(r"\\.\pipe\{}", unique_name()));
     let run = |endpoint: PathBuf| {
         let (result, done) = mpsc::channel();

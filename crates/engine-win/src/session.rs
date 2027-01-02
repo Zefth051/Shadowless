@@ -36,7 +36,10 @@ pub struct SessionConfig {
     pub method: CaptureMethod,
     pub codec: VideoCodec,
     pub fps: u32,
+    /// 0 is Auto: it follows the size of the video.
     pub bitrate_kbps: u32,
+    /// Largest size of the video; `None` keeps the source's.
+    pub max_size: Option<(u32, u32)>,
     pub replay_secs: u32,
     pub storage: ReplayStorage,
     pub cursor: bool,
@@ -58,6 +61,7 @@ pub struct SessionInfo {
     /// Size of the video, which is not always the monitor's.
     pub width: u32,
     pub height: u32,
+    pub bitrate_kbps: u32,
 }
 
 /// Why `save_clip` wrote no file.
@@ -316,6 +320,14 @@ struct Video {
     device: ID3D11Device,
 }
 
+/// Auto is 20 Mbps from 1080p up, and less in proportion below.
+fn bitrate_kbps(config: &SessionConfig, out: &Output) -> u32 {
+    match config.bitrate_kbps {
+        0 => (20_000 * u64::from(out.width * out.height) / (1920 * 1080)).clamp(4_000, 20_000) as u32,
+        kbps => kbps.max(1_000),
+    }
+}
+
 fn open_encoder(device: &ID3D11Device, config: &SessionConfig, out: &Output) -> windows::core::Result<VideoEncoder> {
     VideoEncoder::new(
         device,
@@ -323,7 +335,7 @@ fn open_encoder(device: &ID3D11Device, config: &SessionConfig, out: &Output) -> 
             width: out.width,
             height: out.height,
             fps: out.fps,
-            bitrate_bps: config.bitrate_kbps.max(1_000) * 1000,
+            bitrate_bps: bitrate_kbps(config, out) * 1000,
             codec: config.codec,
         },
     )
@@ -429,7 +441,7 @@ fn run_session(
     let mut working_method = source.method();
     let (src_w, src_h) = source.size();
     let size_for = |codec| {
-        let (width, height) = output_size(src_w, src_h, codec);
+        let (width, height) = output_size(src_w, src_h, codec, config.max_size);
         Output { width, height, fps }
     };
     let mut out = size_for(config.codec);
@@ -469,6 +481,7 @@ fn run_session(
         monitor: monitor.clone(),
         width: out.width,
         height: out.height,
+        bitrate_kbps: bitrate_kbps(&config, &out),
     };
     let mut video = Video { encoder: Some(encoder), converter, source: Some(source), context, device };
     on_diag(format!(
@@ -751,20 +764,32 @@ mod tests {
         }
     }
 
-    fn real_session(dir: &Path, method: CaptureMethod, record_to: Option<PathBuf>) -> (CaptureSession, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
-        let config = SessionConfig {
+    #[test]
+    fn auto_bitrate_follows_the_size_of_the_video() {
+        let kbps = |chosen, width, height| bitrate_kbps(&config(Path::new(""), CaptureMethod::Auto, None, chosen), &Output { width, height, fps: 60 });
+        assert_eq!([kbps(0, 3840, 2160), kbps(0, 1920, 1080), kbps(0, 1280, 720)], [20_000, 20_000, 8_888]);
+        assert_eq!([kbps(35_000, 1280, 720), kbps(10_000, 3840, 2160)], [35_000, 10_000]);
+    }
+
+    fn config(dir: &Path, method: CaptureMethod, record_to: Option<PathBuf>, bitrate_kbps: u32) -> SessionConfig {
+        SessionConfig {
             monitor_id: String::new(),
             method,
             codec: VideoCodec::H264,
             fps: 60,
-            bitrate_kbps: 8_000,
+            bitrate_kbps,
+            max_size: None,
             replay_secs: 60,
             storage: ReplayStorage::Ram,
             cursor: true,
             audio: AudioSettings { mic: TrackSettings { enabled: false, ..Default::default() }, ..Default::default() },
             temp_dir: dir.join("ring"),
             record_to,
-        };
+        }
+    }
+
+    fn real_session(dir: &Path, method: CaptureMethod, record_to: Option<PathBuf>) -> (CaptureSession, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+        let config = config(dir, method, record_to, 8_000);
         let ((diag, diags), (error, errors)) = (collector(), collector());
         let (saved, warned) = (error.clone(), error.clone());
         let session = CaptureSession::start(

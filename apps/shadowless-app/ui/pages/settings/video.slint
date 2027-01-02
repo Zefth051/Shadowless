@@ -5,7 +5,7 @@ import { SectionHeader, SettingRow, StackedRow, SegmentStrip, DarkCombo, Setting
 // VIDEO section (SettingsWindow.xaml 1000-1262).
 export component VideoSection inherits VerticalLayout {
     in property <bool> enabled: true;
-    // Windows: its engine has no AV1, MKV, scaling or GPU choice, and a capture keeps the settings it started with.
+    // Windows: its engine has no AV1, MKV or GPU choice, and a capture keeps the settings it started with.
     in property <bool> windows;
     in property <bool> capture-active;
     in property <string> codec;
@@ -65,10 +65,9 @@ export component VideoSection inherits VerticalLayout {
             }
             SettingRow {
                 label: @tr("Recording resolution");
-                hint: root.windows ? @tr("Not available on Windows yet.") : "";
                 help-body: @tr("Source keeps the original dimensions. Lower resolution reduces GPU load, RAM use and file size, but also removes detail. It does not change monitor resolution.");
-                enabled: root.enabled && !root.windows;
-                DarkCombo { enabled: root.enabled && !root.windows; labels: [@tr("Same as source"), "3840x2160", "2560x1440", "1920x1080", "1280x720"]; values: ["source", "3840x2160", "2560x1440", "1920x1080", "1280x720"]; current: root.res-label(root.prefs[2]); picked(v) => { root.stage("resolution", v); } }
+                enabled: root.enabled;
+                DarkCombo { enabled: root.enabled; labels: [@tr("Same as source"), "3840x2160", "2560x1440", "1920x1080", "1280x720"]; values: ["source", "3840x2160", "2560x1440", "1920x1080", "1280x720"]; current: root.res-label(root.prefs[2]); picked(v) => { root.stage("resolution", v); } }
             }
             StackedRow {
                 label: @tr("Container");

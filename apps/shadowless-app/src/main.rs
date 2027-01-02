@@ -311,6 +311,13 @@ fn run(options: launch::Options) -> Result<(), Box<dyn Error>> {
             move || {
                 if let Some(w) = weak.upgrade() {
                     if refuse_hide(&w) { return slint::CloseRequestResponse::KeepWindowShown; }
+                    // Everything a hide does, the player and the microphone meter included: Core's echo finds it hidden.
+                    #[cfg(windows)]
+                    {
+                        hide_windows_overlay_now(&w);
+                        return slint::CloseRequestResponse::HideWindow;
+                    }
+                    #[cfg(not(windows))]
                     stop_rebinding(&w);
                 }
                 worker::want_overlay(false);
@@ -476,6 +483,8 @@ fn apply_update(window: &MainWindow, update: Update) {
             eprintln!("shadowless-app: hidden and unused; closing to free RAM");
             TRAY.with(|t| t.borrow_mut().take());
             let _ = slint::quit_event_loop();
+        } else if let Some(actions) = staging::current_actions() {
+            let _ = actions.try_send(worker::Command::AppStays);
         },
         Update::CoreGone => { TRAY.with(|t| t.borrow_mut().take()); let _ = slint::quit_event_loop(); }
         Update::Quit(attempt, error) => match error {
@@ -944,7 +953,9 @@ fn refresh_prefs(window: &MainWindow) {
         .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
         .filter(|&(w, h)| w > 0 && h > 0)
         .map_or(16.0 / 9.0, |(w, h)| w as f32 / h as f32));
-    window.set_dash_resolution(if res.is_empty() || res == "source" { String::new() } else { res }.into());
+    // On Windows it is a limit: the video can be smaller, and keeps the shape of the screen.
+    let limit = if cfg!(windows) { "max " } else { "" };
+    window.set_dash_resolution(if res.is_empty() || res == "source" { String::new() } else { format!("{limit}{res}") }.into());
     refresh_win(window);
 }
 

@@ -1445,6 +1445,11 @@ impl Core {
             "app-state" => Ok(if self.tray_frame.is_some() { "idle" } else { "open" }.into()),
             #[cfg(windows)]
             other if other.starts_with("app-idle ") => self.app_idle(&other["app-idle ".len()..]),
+            #[cfg(windows)]
+            "app-stays" => {
+                self.app_open();
+                Ok("ok".into())
+            }
             "interactive on" | "interactive off" => {
                 self.set_interactive(line == "interactive on");
                 Ok("ok".into())
@@ -1462,9 +1467,8 @@ impl Core {
             _ => format!("err {err:?}"),
         }));
         #[cfg(windows)]
-        if line == "subscribe" && self.tray_frame.take().is_some() {
-            self.app_closing = false;
-            self.broadcast(Feed::Overlay, &overlay::flag("tray", false));
+        if line == "subscribe" {
+            self.app_open();
         }
         // A dashboard that subscribes after "interactive on" (cold launch, app restart) must still show itself.
         if line == "subscribe" {
@@ -2189,6 +2193,15 @@ impl Core {
         self.tray_frame = Some(frame);
         self.app_closing = true;
         Ok("ok".into())
+    }
+
+    /// A UI is there, with its own tray icon.
+    #[cfg(windows)]
+    fn app_open(&mut self) {
+        if self.tray_frame.take().is_some() {
+            self.app_closing = false;
+            self.broadcast(Feed::Overlay, &overlay::flag("tray", false));
+        }
     }
 
     /// Once the closing UI is gone, however that was noticed. It may have been asked to show in the meantime.
@@ -3613,6 +3626,15 @@ fn an_idle_ui_leaves_its_tray_menu_to_the_overlay() {
     assert_eq!(app.try_recv().unwrap(), "ok");
     let tray: serde_json::Value = serde_json::from_str(&overlay.try_recv().unwrap()).unwrap();
     assert_eq!((&tray["ev"], &tray["on"], &tray["quit"]), (&"tray".into(), &true.into(), &"Salir \"ya\"".into()));
+
+    // Something kept it open after all.
+    core.control_input(0, "app-stays");
+    assert_eq!(app.try_recv().unwrap(), "ok");
+    assert_eq!(overlay.try_iter().collect::<Vec<_>>(), [r#"{"ev":"tray","on":false}"#]);
+    assert!(core.tray_frame.is_none() && !core.app_closing);
+    core.control_input(0, "app-idle Abrir Carpeta Ajustes Salir%20%22ya%22");
+    assert_eq!(app.try_recv().unwrap(), "ok");
+    overlay.try_iter().for_each(drop);
 
     // Asked to show while it was closing: its icon goes, comes back if the UI did close, and the next UI takes over.
     core.control_input(0, "interactive on");

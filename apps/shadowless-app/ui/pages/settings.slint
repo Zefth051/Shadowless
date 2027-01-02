@@ -198,10 +198,12 @@ export component SettingsPage inherits Rectangle {
                 UnsavedBar { shown: root.pending-count > 0; }
                 Flickable {
                     vertical-stretch: 1;
-                    content-height: col.preferred-height + 28px;
+                    content-height: col.y + col.preferred-height + 40px;
                     col := VerticalLayout {
                         x: 22px; y: 16px;
                         width: min(parent.width - 48px, 820px);
+                        // Without it the layout fills the viewport, and the margin below is spread between the rows.
+                        height: self.preferred-height;
                         spacing: 16px;
                         if root.category == 0 : AppearanceSection {
                             enabled: root.actions-enabled;

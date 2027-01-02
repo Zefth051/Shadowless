@@ -38,9 +38,14 @@ fn request<'a>(source: &'a Path, settings: &'a ExportSettings, merge: bool, dest
     }
 }
 
+/// The service returns paths under its canonical root, which on Windows starts with `\\?\`.
+fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
+}
+
 fn setup() -> Option<(tempfile::TempDir, MediaService, ToolPaths)> {
     let tools = tools()?;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     clip(&tools, &dir.path().join("a.mp4"));
     let service = MediaService::new(dir.path(), tools.clone()).unwrap();
     Some((dir, service, tools))
@@ -151,7 +156,7 @@ fn ffmpeg_failure_after_staging_preserves_original() {
 fn successful_tool_exit_with_wrong_stream_count_is_rejected() {
     use std::os::unix::fs::PermissionsExt;
     let Some((dir, _, mut tools)) = setup() else { return };
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = tempdir();
     let original = fs::read(dir.path().join("a.mp4")).unwrap();
     fs::write(fixture.path().join("wrong.mp4"), &original).unwrap();
     tools.ffmpeg = fixture.path().join("wrong-export");
@@ -434,7 +439,7 @@ fn a_tag_that_does_not_describe_the_audio_streams_uses_plain_tracks() {
 fn tagged_layout_remux_trim_replace_and_restore_work_in_mp4_and_mkv() {
     let Some(tools) = tools() else { return };
     for ext in ["mp4", "mkv"] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let source = dir.path().join(format!("a.{ext}"));
         clip(&tools, &source);
         let store = RecoveryStore::new(dir.path(), None, Retention::Day).unwrap();
@@ -613,7 +618,7 @@ fn merging_preserves_only_identical_audio_layouts() {
 #[test]
 fn quick_copy_skips_an_audio_track_with_no_packets_in_the_cut() {
     let Some(tools) = tools() else { return };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let source = dir.path().join("late.mp4");
     let status = Command::new(&tools.ffmpeg)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12:duration=4",
@@ -637,7 +642,7 @@ fn quick_copy_skips_an_audio_track_with_no_packets_in_the_cut() {
 #[test]
 fn a_skipped_track_does_not_shift_the_other_tracks_gains() {
     let Some(tools) = tools() else { return };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let source = dir.path().join("three.mp4");
     let status = Command::new(&tools.ffmpeg)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12:duration=4",

@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The sizes a video can be limited to, as Settings lists them.
+const RESOLUTIONS: [(u32, u32); 4] = [(3840, 2160), (2560, 1440), (1920, 1080), (1280, 720)];
+
 pub struct WindowsNativeBackend {
     clips_dir: PathBuf,
     session_output: PathBuf,
@@ -75,10 +78,7 @@ impl WindowsNativeBackend {
             _ => config.and_then(|c| c.replay_secs).unwrap_or(crate::settings::DEFAULT_REPLAY_SECS).clamp(5, 900),
         };
         let fps = config.and_then(|c| c.fps).unwrap_or(crate::settings::DEFAULT_FPS).clamp(30, 120);
-        let bitrate_kbps = config
-            .and_then(|c| c.video_bitrate_kbps)
-            .filter(|&v| v > 0)
-            .unwrap_or(20_000);
+        let bitrate_kbps = config.and_then(|c| c.video_bitrate_kbps).unwrap_or(0);
         let audio = config.and_then(|c| c.audio.as_ref()).map(audio_settings).unwrap_or_default();
         let temp_dir = self.temp_root.join(format!("pid-{}", std::process::id()));
         SessionConfig {
@@ -87,6 +87,7 @@ impl WindowsNativeBackend {
             codec,
             fps,
             bitrate_kbps,
+            max_size: config.and_then(|c| c.resolution).map(|r| (r.width, r.height)),
             replay_secs,
             storage,
             cursor: true,
@@ -145,12 +146,12 @@ impl WindowsNativeBackend {
             codec: Some(session.info.codec_actual.clone()),
             container: Some("mp4".into()),
             fps: Some(sc.fps),
-            video_bitrate_kbps: Some(sc.bitrate_kbps),
+            video_bitrate_kbps: Some(session.info.bitrate_kbps),
             resolution: Some(Resolution {
                 width: session.info.width,
                 height: session.info.height,
             }),
-            native_resolution: true,
+            native_resolution: sc.max_size.is_none(),
             replay_secs: (mode == CaptureMode::Replay).then_some(sc.replay_secs),
             replay_storage: Some(match sc.storage {
                 ReplayStorage::Disk => "disk".into(),
@@ -252,6 +253,7 @@ impl CaptureBackend for WindowsNativeBackend {
                 max: 100_000,
             }),
             video_bitrate_step: 1000,
+            resolutions: RESOLUTIONS.map(|(width, height)| Resolution { width, height }).to_vec(),
             replay_secs: Some(Range { min: 5, max: 900 }),
             replay_secs_values: Vec::new(), // any length in the range: Settings has a custom duration field
             editable_output: true,
@@ -381,6 +383,18 @@ mod tests {
         assert!(recording.record_to.unwrap().starts_with("clips"));
         let replay = backend.build_session_config(CaptureMode::Replay, Some(&config));
         assert_eq!((replay.codec, replay.record_to), (VideoCodec::Hevc, None));
+    }
+
+    #[test]
+    fn the_chosen_resolution_reaches_the_engine_in_both_modes() {
+        let backend = WindowsNativeBackend::new(PathBuf::from("clips"));
+        let mut settings = crate::Settings::default();
+        for (value, max_size) in [("1280x720", Some((1280, 720))), ("source", None)] {
+            settings.set("resolution", value).unwrap();
+            for mode in [CaptureMode::Recording, CaptureMode::Replay] {
+                assert_eq!(backend.build_session_config(mode, Some(&settings.requested_capture())).max_size, max_size);
+            }
+        }
     }
 
     #[test]
