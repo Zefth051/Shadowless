@@ -1,4 +1,6 @@
 //! Editor backend: video info, export settings, track mixing, safe overwrite, waveform. Needs ffmpeg/ffprobe (skips without).
+mod h264;
+use h264::h264;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -22,7 +24,7 @@ fn clip(tools: &ToolPaths, path: &Path) {
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12:duration=3",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
             "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=3",
-            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", h264(), "-pix_fmt", "yuv420p", "-c:a", "aac",
             "-metadata:s:a:0", "title=Game", "-metadata:s:a:1", "title=Mic", "-metadata:s:a:0", "handler_name=Game", "-metadata:s:a:1", "handler_name=Mic", "-y"])
         .arg(path)
         .status()
@@ -139,8 +141,8 @@ fn assert_clean_root(root: &Path) {
 fn ffmpeg_failure_after_staging_preserves_original() {
     let Some((dir, service, _)) = setup() else { return };
     let original = fs::read(dir.path().join("a.mp4")).unwrap();
-    // libx264 rejects odd yuv420p output heights after the export has started.
-    let settings = ExportSettings { max_height: Some(17), ..ExportSettings::default() };
+    // After the export has started, libx264 rejects the odd height and OpenH264 the bitrate.
+    let settings = ExportSettings { max_height: Some(17), video_kbps: Some(300_000), ..ExportSettings::default() };
     let export = request(Path::new("a.mp4"), &settings, false, Destination::Overwrite, TrimMode::Fast);
     assert!(matches!(
         service.export(export, &CancellationToken::new(), |_| {}),
@@ -625,7 +627,7 @@ fn quick_copy_skips_an_audio_track_with_no_packets_in_the_cut() {
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12:duration=4",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
             "-itsoffset", "3", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=1",
-            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", h264(), "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac",
             "-metadata:s:a:0", "title=PC", "-metadata:s:a:1", "title=Late app", "-y"])
         .arg(&source)
         .status()
@@ -650,7 +652,7 @@ fn a_skipped_track_does_not_shift_the_other_tracks_gains() {
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
             "-itsoffset", "3", "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=1",
             "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=4",
-            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a", "-c:v", "libx264", "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-y"])
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a", "-c:v", h264(), "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-y"])
         .arg(&source)
         .status()
         .unwrap();

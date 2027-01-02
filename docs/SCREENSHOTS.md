@@ -80,24 +80,7 @@ Small copy changes, internal performance work, dependency updates, and invisible
 
 1. Build the release candidate and confirm the displayed version.
 2. Prepare safe replay files and settings that demonstrate actual behavior.
-   When native publishable 4K media is unavailable, create the deterministic editor fixture from a real 240 FPS Shadowless replay:
-
-   ```powershell
-   .\tools\New-ReadmeShowcaseReplay.ps1 `
-     -Source 'D:\Shadowless-Screenshot-Media\source-av1-240.mkv'
-   ```
-
-   This preserves every source frame and available audio track while spatially scaling video to 3840×2160 and encoding AV1. It is suitable for demonstrating editor UI and metadata, but it is not evidence of native 4K capture quality or performance.
-3. Run the capture tool from the repository root:
-
-   ```powershell
-   .\tools\CaptureReadmeScreenshots.ps1 `
-     -ShadowlessExe .\artifacts\release\Shadowless-0.2.0\Shadowless.exe `
-     -ExpectedVersion 0.2.0 `
-     -ReplayFile 'D:\Shadowless-Screenshot-Media\showcase-av1-4k-240.mkv'
-   ```
-
-   The tool backs up the user config, applies the English AV1/4K/240 showcase profile, opens each screen through Windows UI Automation, captures cursor-free PNG files, verifies player media with bundled `ffprobe`, and restores the config even after a failure. Use `-SkipPlayer` only while preparing the required showcase replay, or `-PlayerOnly` to replace only `shadowless-player.png`. `-AllowNonShowcaseReplay` exists for local harness testing and must not be used for release screenshots.
+3. Capture each screen by hand, or with the app's screenshot tests, and restore your own settings afterwards.
 4. Inspect all six PNG files at full size. Automation removes repetitive interaction; it does not replace visual review.
 5. Capture each significant new feature or redesigned workflow.
 6. Replace stable README assets and update image references or alt text when needed.

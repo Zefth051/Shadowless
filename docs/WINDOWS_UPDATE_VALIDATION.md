@@ -43,15 +43,10 @@ does not prove a healthy WPF/GPU session or capture pipeline. Recordings were no
 used as preservation fixtures. SmartScreen/signing, Windows 10 coverage and a
 complete upgrade through two published GitHub releases remain unvalidated.
 
-## Reproduce and evidence
+## Evidence
 
-Dispatch **Native package update QA** on `windows`:
-
-```sh
-gh workflow run update-qa.yml --repo Zefth051/Shadowless --ref windows
-```
-
-It builds its own two private test packages and creates no GitHub release.
+This run tested the former .NET packages. Its workflow was removed with them, and
+the native Rust updater has its own tests in `crates/update`.
 The workflow log records all assertions and limits. The run's
 `native-update-qa-evidence` artifact contains installer/helper logs and preparation
 results, retained for seven days. Raw runner logs and local test paths are not

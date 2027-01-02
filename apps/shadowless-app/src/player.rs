@@ -2238,7 +2238,7 @@ mod tests {
                 "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
                 "-f", "lavfi", "-i", "sine=frequency=880:duration=3",
                 "-map", "0:v", "-map", "1:a", "-map", "2:a",
-                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                "-c:v", "mpeg4", "-c:a", "aac",
                 clip.to_str().unwrap(),
             ])
             .status()
@@ -2362,7 +2362,7 @@ mod tests {
                 "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
                 "-f", "lavfi", "-i", "sine=frequency=880:duration=6",
                 "-map", "0:v", "-map", "1:a", "-map", "2:a",
-                "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+                "-c:v", "mpeg4", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
                 "-c:a", "aac", "-b:a", "96k",
                 mp4.to_str().unwrap(),
             ])

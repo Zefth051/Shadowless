@@ -1,3 +1,5 @@
+mod h264;
+use h264::h264;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -107,10 +109,11 @@ fn fast_processed_audio_retains_the_same_preroll_and_cutoff_as_video() {
             "aevalsrc=sin(2*PI*{hz}*t)*(0.004+0.18*(between(t\\,{a}\\,{b})+between(t\\,{c}\\,{d}))):s=48000:d={duration}"
         )
         };
+        // The flash is small because OpenH264 starts a new keyframe when the whole picture changes.
         ffmpeg(&[
-            "-f", "lavfi", "-i", &format!("color=black:s=96x64:r=25:d={duration},drawbox=color=white:t=fill:enable='between(t,{a},{b})+between(t,{c},{d})'"),
+            "-f", "lavfi", "-i", &format!("color=black:s=96x64:r=25:d={duration},drawbox=w=32:h=32:color=white:t=fill:enable='between(t,{a},{b})+between(t,{c},{d})'"),
             "-f", "lavfi", "-i", &tone(440), "-f", "lavfi", "-i", &tone(880),
-            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", h264(),
             "-g", "250", "-sc_threshold", "0", "-c:a", "aac", "-output_ts_offset",
             &offset.to_string(), source.to_str().unwrap(),
         ]);
@@ -171,7 +174,7 @@ fn fast_processed_audio_retains_the_same_preroll_and_cutoff_as_video() {
             let flashes = event_times(
                 &out,
                 "0:v:0",
-                "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+                "crop=16:16:0:0,signalstats,metadata=print:key=lavfi.signalstats.YAVG",
                 |line| line.contains("lavfi.signalstats.YAVG=235"),
             );
             let markers = service.chapters(&out, &cancel).unwrap();
@@ -254,7 +257,7 @@ fn mixes_keep_the_highest_rate_and_both_stereo_channels_in_mp4_and_mkv() {
             "-map",
             "3:a",
             "-c:v",
-            "libx264",
+            h264(),
             "-c:a",
             "aac",
             "-metadata:s:a:0",

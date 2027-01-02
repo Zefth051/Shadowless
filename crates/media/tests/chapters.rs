@@ -1,3 +1,5 @@
+mod h264;
+use h264::h264;
 use shadowless_media::{
     embed_chapters, AudioSelection, CancellationToken, Marker, MediaService, ToolPaths, TrimMode,
     TrimRequest,
@@ -28,7 +30,7 @@ fn fixture(path: &Path) {
             "-map",
             "1:a",
             "-c:v",
-            "libx264",
+            h264(),
             "-threads",
             "1",
             "-g",

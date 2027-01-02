@@ -4,9 +4,31 @@ All notable user-facing changes are documented here.
 
 ## [Unreleased]
 
+## [0.1.0] - 2027-01-01
+
+The first release with Shadowless's own recording engine on Windows. It replaces OBS and .NET.
+
+### Added
+
+- **Native Windows engine:** Instant Replay and Recording use Windows Graphics Capture or DXGI with the encoder of your GPU.
+- **Recording resolution:** record at the screen's resolution or at a smaller one.
+- **Narrow displays:** 4:3, 5:4 and 16:10 screens fill a 16:9 video instead of getting black bars.
+- **Live audio changes:** levels, mute and devices change while recording, without restarting it.
+- **Clip names:** clips take the name of the game.
+
+### Improved
+
+- **Safer recordings:** a recording is written while it happens, so a crash or power cut no longer loses all of it.
+- **Less memory:** the window's process closes after two minutes hidden in the tray.
+- **Settings:** only the options the engine really applies are shown.
+- **Installer:** new design.
+
 ### Fixed
 
-- **Clean Windows PCs without the Visual C++ Redistributable:** the Visual C++ runtime that the capture engine imports is now bundled app-local, so Instant Replay and Recording no longer depend on a separate install. Not yet reproduced or verified on a clean PC.
+- **Quick Editor:** audio added in Compose and volume changes now reach the exported video.
+- **Instant Replay:** it survives display mode changes and a lost graphics device.
+- **Audio devices:** devices that are missing, busy or just unplugged no longer stop a recording.
+- **Replace original:** a clip can be replaced while it is open in the editor.
 
 ## [0.3.4] - 2026-11-17
 

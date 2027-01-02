@@ -1,4 +1,4 @@
-# Shadowless 0.4.0 Linux AppImage
+# Shadowless Linux AppImage
 
 The x86_64 AppImage ships the unified Rust app, headless Core, resident
 layer-shell overlay, game catalog, and patched GSR 6.2.1
@@ -14,7 +14,8 @@ GSR mirror via `GSR_UPSTREAM_URL` if available.
 
 ```sh
 set -eu
-version=0.4.0
+. ./version.env
+version=$SHADOWLESS_VERSION
 test -z "$(git status --porcelain --untracked-files=no)"
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
 
@@ -28,10 +29,10 @@ cargo build --release --offline -p shadowless-core-proto --features production
     cargo build --release --offline --features layer,production)
 (cd apps/overlay-layer && cargo build --release --offline)
 
-install -m755 target/release/shadowless-core-proto "$prebuilt/shadowless-core"
+install -m755 target/release/shadowless-core "$prebuilt/shadowless-core"
 install -m755 apps/shadowless-app/target/release/shadowless-app "$prebuilt/shadowless-app"
 install -m755 apps/overlay-layer/target/release/overlay-layer "$prebuilt/shadowless-overlay"
-install -m644 src/Shadowless/Assets/GameCatalog.json "$prebuilt/game-catalog.json"
+install -m644 assets/GameCatalog.json "$prebuilt/game-catalog.json"
 
 engines/gsr/build.sh --work "$work/gsr" --source-tarball "$prebuilt/gsr-source.tar.gz"
 install -m755 "$work/gsr/build/gpu-screen-recorder" "$prebuilt/gpu-screen-recorder"
@@ -61,13 +62,13 @@ Use native Wayland on Hyprland or Plasma 6 with compatible graphics drivers and
 PipeWire/pipewire-pulse. Install `ffmpeg`, `ffprobe`, and `pactl` through the
 distribution. Hyprland also needs `hyprctl`. Plasma uses the desktop shortcut
 portal. Host tool shims preserve the host library search path. The recorder is
-included. Input Overlay is disabled in 0.4.0.
+included. Input Overlay is disabled.
 
 ```sh
 sha256sum -c SHA256SUMS.txt
-chmod +x Shadowless-0.4.0-linux-x86_64.AppImage
-./Shadowless-0.4.0-linux-x86_64.AppImage --check-dependencies
-./Shadowless-0.4.0-linux-x86_64.AppImage
+chmod +x Shadowless-$version-linux-x86_64.AppImage
+./Shadowless-$version-linux-x86_64.AppImage --check-dependencies
+./Shadowless-$version-linux-x86_64.AppImage
 ```
 
 If FUSE is unavailable, use `--appimage-extract-and-run`. Keep the AppImage in

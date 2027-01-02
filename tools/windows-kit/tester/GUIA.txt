@@ -1,4 +1,4 @@
-Shadowless 0.4.0 | Prueba privada para Windows
+Shadowless | Prueba privada para Windows
 
 Preparación
 
@@ -8,7 +8,7 @@ Preparación
    bandeja de Windows y elige «Salir».
 3. Haz doble clic en «Iniciar Shadowless.cmd». Si Shadowless pide el
    entorno de ejecución, instala Microsoft Visual C++ 2015-2022
-   Redistributable x64 (14.51 o posterior) y vuelve a abrir el mismo archivo.
+   Redistributable x64 (14.44 o posterior) y vuelve a abrir el mismo archivo.
    https://aka.ms/vc14/vc_redist.x64.exe
 4. Deja desactivado «Comience con Windows» en «Configuración».
 
@@ -93,5 +93,3 @@ Al terminar
    clip, arrástralo sobre «Diagnostico.cmd». Los clips están en Clips\.
 2. Cuando hayas enviado todo y guardado los clips que quieras conservar,
    elige «Salir» en la bandeja y borra la carpeta del kit.
-3. Si no tenías otra copia de Shadowless 0.4, puedes borrar también
-   %LOCALAPPDATA%\Shadowless\EngineHost, donde se guardan datos de OBS.

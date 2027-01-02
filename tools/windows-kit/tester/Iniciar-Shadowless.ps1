@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$install = Join-Path $PSScriptRoot 'Shadowless-0.4.0'
-$manifest = Join-Path $install 'SHA256SUMS.txt'
+$install = "$((Get-ChildItem -LiteralPath $PSScriptRoot -Directory -Filter 'Shadowless-*' | Select-Object -First 1).FullName)"
+$manifest = "$install\SHA256SUMS.txt"
 $kitPrefix = $PSScriptRoot.TrimEnd('\') + '\'
 
 function ConvertTo-SettingsToken([string]$value) {
@@ -62,7 +62,7 @@ try {
         }
     }
 
-    foreach ($process in Get-Process -Name 'Shadowless', 'shadowless-core*', 'shadowless-app', 'Shadowless.EngineHost' -ErrorAction SilentlyContinue) {
+    foreach ($process in Get-Process -Name 'Shadowless', 'shadowless-core*', 'shadowless-app' -ErrorAction SilentlyContinue) {
         $path = $process.Path
         if (-not $path -or -not $path.StartsWith($kitPrefix, [StringComparison]::OrdinalIgnoreCase)) {
             throw "Hay otra instancia de Shadowless abierta ($($process.ProcessName)). Ciérrala desde el icono de la bandeja y vuelve a intentarlo."

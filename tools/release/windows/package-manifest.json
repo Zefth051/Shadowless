@@ -36,7 +36,6 @@
     "licenses/third-party/mpv/notices/libiconv/COPYING.LIB",
     "licenses/third-party/mpv/notices/libiconv/libcharset/COPYING.LIB",
     "licenses/third-party/ffmpeg/**",
-    "licenses/third-party/mpv/**",
-    "licenses/third-party/windows/**"
+    "licenses/third-party/mpv/**"
   ]
 }

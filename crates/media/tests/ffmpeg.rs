@@ -1,3 +1,5 @@
+mod h264;
+use h264::h264;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -249,7 +251,7 @@ fn copy_compatible_export_matrix() {
     let directory = tempfile::tempdir().unwrap();
     let service = MediaService::new(directory.path(), tools.clone()).unwrap();
     let cancel = CancellationToken::new();
-    let h264 = ("h264", "libx264");
+    let h264 = ("h264", h264());
     let hevc = ("hevc", "libx265");
     let av1 = ("av1", "libaom-av1");
     let vp9 = ("vp9", "libvpx-vp9");
@@ -535,7 +537,7 @@ fn precise_trim_is_frame_accurate_and_merge_joins_without_reencode() {
     let Some(tools) = tools() else { return };
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("a.mp4");
-    generate(&tools, &source, "libx264", "aac");
+    generate(&tools, &source, h264(), "aac");
     let other = dir.path().join("b.mp4");
     fs::copy(&source, &other).unwrap();
     let service = MediaService::new(dir.path(), tools.clone()).unwrap();
@@ -571,7 +573,7 @@ fn quick_editor_copy_hides_keyframe_preroll_and_preserves_source() {
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
         "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=12",
         "-map", "0:v", "-map", "1:a", "-map", "2:a",
-        "-c:v", "libx264", "-threads:v", "2", "-g", "60", "-sc_threshold", "0", "-bf", "3",
+        "-c:v", h264(), "-threads:v", "2", "-g", "60", "-sc_threshold", "0", "-bf", "3",
         "-c:a", "aac",
     ]).arg(&source).output().unwrap();
     assert_success(&generated);
@@ -661,7 +663,7 @@ fn quick_editor_matroska_requires_the_displayed_keyframe() {
     let source = directory.path().join(name);
     let generated = Command::new(&tools.ffmpeg).args([
         "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=12",
-        "-c:v", "libx264", "-threads:v", "2", "-g", "60", "-sc_threshold", "0",
+        "-c:v", h264(), "-threads:v", "2", "-g", "60", "-sc_threshold", "0",
     ]).arg(&source).output().unwrap();
     assert_success(&generated);
     let service = MediaService::new(directory.path(), tools.clone()).unwrap();

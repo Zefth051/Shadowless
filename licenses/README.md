@@ -18,7 +18,7 @@ compatible distribution of the combined bundle. Review `docs/DEPENDENCY_AUDIT.md
 The Linux 0.4 package should ship `licenses/linux/0.4` (plus the three GNU texts
 above) instead of the whole 0.3 `licenses/` tree. The 0.4 Linux package no longer
 needs: `third-party/linux/qt6-*` and `third-party/linux/layer-shell-qt` (Qt and
-LayerShellQt are not bundled any more), `third-party/obs`, `third-party/windows`,
+LayerShellQt are not bundled any more), `third-party/obs`,
 `third-party/ffmpeg` (Windows FFmpeg, including `ffmpeg/rust/CRATE_NOTICES.txt`)
 and `third-party/mpv` (Windows libmpv). The old tree is kept for the Windows
 package and as the source of the preserved AppImage-runtime notices; the owner

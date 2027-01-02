@@ -1,8 +1,11 @@
 use std::process::Command;
 
+include!("../../tools/build/release.rs");
+
 fn main() {
-    println!("cargo:rerun-if-env-changed=SHADOWLESS_BUILD_NUMBER");
-    println!("cargo:rerun-if-env-changed=SHADOWLESS_RUNTIME_EPOCH");
+    for name in ["SHADOWLESS_VERSION", "SHADOWLESS_BUILD_NUMBER", "SHADOWLESS_RUNTIME_EPOCH"] {
+        println!("cargo:rustc-env={name}={}", release_value(name));
+    }
     println!("cargo:rerun-if-env-changed=SHADOWLESS_GIT_HASH");
     println!("cargo:rerun-if-env-changed=SHADOWLESS_UPDATES_URL");
 

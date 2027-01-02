@@ -1246,7 +1246,7 @@ fn marker_video(path: &std::path::Path) -> bool {
     }
     assert!(Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=60000/1001",
-            "-t", "2", "-c:v", "libx264", "-threads", "1"])
+            "-t", "2", "-c:v", "mpeg4", "-threads", "1"])
         .arg(path).status().unwrap().success());
     true
 }

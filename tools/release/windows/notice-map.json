@@ -141,8 +141,5 @@
   ],
   "licenses/third-party/mpv/**": [
     "licenses/third-party/mpv/README.md"
-  ],
-  "licenses/third-party/windows/**": [
-    "licenses/third-party/windows/README.md"
   ]
 }

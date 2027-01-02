@@ -8,7 +8,11 @@ import hashlib
 import os
 import pathlib
 import subprocess
+import sys
 import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from release_info import PAYLOAD_DIR, PORTABLE_NAME  # noqa: E402
 
 FFMPEG_FILES = {
     "ffmpeg.exe",
@@ -26,8 +30,6 @@ FFMPEG_FILES = {
 MPV_FILES = {
     "libmpv-2.dll",
 }
-
-DEFAULT_PORTABLE_ZIP = "Shadowless-0.4.0-Portable-win-x64.zip"
 
 
 def runtime_target_rel(rel: str) -> str | None:
@@ -47,14 +49,13 @@ def sha256_bytes(data: bytes) -> str:
 def resolve_pkg_zip(pkg_reuse: str) -> pathlib.Path:
     p = pathlib.Path(pkg_reuse)
     if p.is_dir():
-        return p / DEFAULT_PORTABLE_ZIP
+        return p / PORTABLE_NAME
     return p
 
 
 def detect_prefix(zf: zipfile.ZipFile) -> str:
-    for candidate in ("Shadowless-0.1.0/", "Shadowless-0.4.0/"):
-        if f"{candidate}SHA256SUMS.txt" in zf.namelist():
-            return candidate
+    if f"{PAYLOAD_DIR}/SHA256SUMS.txt" in zf.namelist():
+        return f"{PAYLOAD_DIR}/"
     raise RuntimeError("Could not find SHA256SUMS.txt inside reusable Portable ZIP")
 
 

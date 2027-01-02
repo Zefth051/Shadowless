@@ -25,18 +25,11 @@ that every GPU, driver or desktop configuration works. A claim needs evidence
 - Windows 10 version 2004 (build 19041) or Windows 11, x64. The installer refuses
   older builds (`MinVersion=10.0.19041`).
 - A GPU with Direct3D 11 and a supported hardware encoder (NVENC, AMF or Quick Sync).
-  Bundled OBS (`libobs` 32.2.2) is used; OBS Studio is not needed. .NET is included.
-- **Per-application audio routing (Advanced audio, separate tracks):** requires
-  Windows build 20348 or newer (Windows 11 or Windows Server 2022) and the bundled
-  `shadowless-process-audio` plugin. On Windows 10 and when the plugin is missing,
-  Shadowless captures mixed audio instead (see ADR 0002 and ADR 0006). This fallback
-  ships in Windows 0.3.4; Windows 0.3.3 does not have it and cannot start capture on
-  Windows 10 with those settings saved.
-- Visual C++ runtime (x64): the capture engine imports `VCRUNTIME140`, `VCRUNTIME140_1` and
-  `MSVCP140`, which Windows does not include. They are bundled app-local from the build machine's
-  Visual C++ redistributable (`tools/AddVcRuntime.ps1`, checked by `tools/check_runtime_dependencies.py`),
-  so no separate install or administrator rights are needed. Releases before this change did not
-  bundle them; behavior on a clean PC is E1 (CI) until tested on one.
+  Shadowless's own engine records: neither OBS Studio nor .NET is needed.
+- **Per-application audio tracks:** require Windows build 20348 or newer (Windows 11
+  or Windows Server 2022). On Windows 10 Shadowless records mixed audio instead.
+- Microsoft Visual C++ Redistributable (x64) 14.44 or newer, which Windows does not include.
+  Setup offers to download it from Microsoft, and `Shadowless.exe` explains what is missing.
 
 ### Linux (Arch Linux and CachyOS)
 

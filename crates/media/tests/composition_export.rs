@@ -1,5 +1,7 @@
 //! The Compose preview with a real FFmpeg. The export of added audio is tested in `editor_export.rs`.
 
+mod h264;
+use h264::h264;
 use std::path::Path;
 use std::process::Command;
 
@@ -109,7 +111,7 @@ fn fast_overwrite_starts_at_preceding_keyframe_and_matches_duration_within_one_g
             "-f", "lavfi", "-i", "testsrc=duration=6:size=160x90:rate=30",
             "-f", "lavfi", "-i", "sine=f=440:r=48000:d=6",
             "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "libx264", "-bf", "0", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+            "-c:v", h264(), "-bf", "0", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
             &src_s,
         ],

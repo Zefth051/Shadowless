@@ -12,12 +12,13 @@ from struct import unpack_from
 import sys
 from zipfile import BadZipFile, ZipFile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_info import PAYLOAD_DIR, PORTABLE_NAME  # noqa: E402
+
 
 MANIFEST = Path(__file__).with_name("package-manifest.json")
 NOTICE_MAP = Path(__file__).with_name("notice-map.json")
 CHECKSUMS = "SHA256SUMS.txt"
-PAYLOAD_DIR = "Shadowless-0.1.0"
-PORTABLE_NAME = f"{PAYLOAD_DIR}-Portable-win-x64.zip"
 CHECKSUM_LINE = re.compile(r"([0-9a-fA-F]{64})  (.+)")
 INVALID_NAME = re.compile(r'[<>:"\\|?*\x00-\x1f]')
 WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)")
@@ -105,7 +106,7 @@ def pe_vc_linker_version(stream):
 
 def vc_minimum():
     root = Path(__file__).resolve().parents[3]
-    setup = (root / "installer/Shadowless-0.4.iss").read_text(encoding="utf-8")
+    setup = (root / "installer/Shadowless.iss").read_text(encoding="utf-8")
     launcher = (root / "crates/core/src/bin/shadowless-launch.rs").read_text(encoding="utf-8")
     setup_match = re.search(r'^#define VcRuntimeMinimum "(\d+)\.(\d+)\.(\d+)\.(\d+)"$', setup, re.M)
     launcher_match = re.search(r"^const VC_RUNTIME_MINIMUM: \[u16; 3\] = \[(\d+), (\d+), (\d+)\];$", launcher, re.M)

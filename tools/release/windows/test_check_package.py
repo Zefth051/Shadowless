@@ -9,12 +9,13 @@ import unittest
 import warnings
 from zipfile import ZipFile, ZipInfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_info import PAYLOAD_DIR, PORTABLE_NAME  # noqa: E402
+
 
 CHECKER = Path(__file__).with_name("check_package.py")
 MANIFEST = CHECKER.with_name("package-manifest.json")
 NOTICE_MAP = CHECKER.with_name("notice-map.json")
-PAYLOAD_DIR = "Shadowless-0.1.0"
-PORTABLE_NAME = "Shadowless-0.1.0-Portable-win-x64.zip"
 
 
 def pe_fixture(version=(14, 44), import_name=None, *, delay=False):
@@ -45,9 +46,9 @@ class InstallerTests(unittest.TestCase):
     def test_installed_quick_editor_runs_on_the_live_smoke_core(self):
         root = CHECKER.parents[3]
         workflow = (root / ".github/workflows/unified-ci.yml").read_text()
-        smoke = CHECKER.with_name("Test-InstalledRelease04.ps1").read_text()
+        smoke = CHECKER.with_name("Test-InstalledRelease.ps1").read_text()
         self.assertIn("-BeforeUninstall $quickEditor -AfterQuit $diagnostics", workflow)
-        self.assertIn("Test-QuickEditor04.ps1 -InstallDir $InstallDir -Clips $Clips -Pipe $Pipe", workflow)
+        self.assertIn("Test-QuickEditor.ps1 -InstallDir $InstallDir -Clips $Clips -Pipe $Pipe", workflow)
         self.assertLess(smoke.index("& $BeforeUninstall $installDir $clips $pipe"),
                         smoke.index("Invoke-CheckedProcess $launcher '--quit'"))
         self.assertGreater(smoke.index("& $AfterQuit $installDir $clips"),
@@ -55,7 +56,7 @@ class InstallerTests(unittest.TestCase):
         allow = (root / "tools/ci/make-ci-branch.sh").read_text().split("ALLOW=(", 1)[1].split(")", 1)[0]
         self.assertIn("tools/release/windows", allow.split())
         self.assertIn(".github/workflows/unified-ci.yml", allow.split())
-        editor = CHECKER.with_name("Test-QuickEditor04.ps1").read_text()
+        editor = CHECKER.with_name("Test-QuickEditor.ps1").read_text()
         self.assertIn("req $Pipe", editor)
         self.assertIn('1000 4000 all $options', editor)
         self.assertIn("foreach ($options in 'precise', 'precise merge')", editor)
@@ -63,18 +64,16 @@ class InstallerTests(unittest.TestCase):
     def test_no_code_line_starts_with_a_character_code(self):
         # Inno's preprocessor reads any line starting with '#' as a directive (#13#10 broke CI run 15).
         root = Path(__file__).resolve().parents[3]
-        lines = (root / "installer/Shadowless-0.4.iss").read_text(encoding="utf-8").splitlines()
+        lines = (root / "installer/Shadowless.iss").read_text(encoding="utf-8").splitlines()
         bad = [n for n, line in enumerate(lines, 1) if line.lstrip().startswith("#") and line.lstrip()[1:2].isdigit()]
         self.assertEqual(bad, [])
 
     def test_setup_always_reuses_the_legacy_install_and_replaces_its_log(self):
         root = Path(__file__).resolve().parents[3]
-        setup = (root / "installer/Shadowless-0.4.iss").read_text(encoding="utf-8")
-        legacy = (root / "installer/Shadowless.iss").read_text(encoding="utf-8")
-        builder = CHECKER.with_name("Build-Release04.ps1").read_text(encoding="utf-8")
-        app_id = next(line for line in legacy.splitlines() if line.startswith("AppId="))
-        legacy_guid = app_id.removeprefix("AppId={{").removesuffix("}")
-        self.assertIn(f'#define LegacyAppId "{legacy_guid}"', setup.splitlines())
+        setup = (root / "installer/Shadowless.iss").read_text(encoding="utf-8")
+        builder = CHECKER.with_name("Build-Release.ps1").read_text(encoding="utf-8")
+        # Every installed copy is registered under this id: changing it would install a second one beside it.
+        self.assertIn('#define LegacyAppId "2D73D6F3-6F70-4825-9287-5FEB3AF9172D"', setup.splitlines())
         self.assertEqual([line for line in setup.splitlines() if line.startswith("AppId=")],
                          ["AppId={{{#LegacyAppId}}"])
         self.assertNotIn("LegacyUpgrade", setup + builder)
@@ -101,7 +100,6 @@ class PackageTests(unittest.TestCase):
                 self.put(name)
             for notice in notice_map[pattern]:
                 self.put(notice)
-        self.put("licenses/third-party/windows/README.md")
         self.checksums()
 
     def put(self, name, content=None):
@@ -226,6 +224,8 @@ class PackageTests(unittest.TestCase):
     def test_rejects_allowed_binary_without_notice_mapping(self):
         checker = self.package.parent / CHECKER.name
         checker.write_bytes(CHECKER.read_bytes())
+        checker.with_name("release_info.py").write_text(
+            f"PAYLOAD_DIR = {PAYLOAD_DIR!r}\nPORTABLE_NAME = {PORTABLE_NAME!r}\n", encoding="utf-8")
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
         manifest["allowed"].append("runtime/new-dependency.dll")
         checker.with_name(MANIFEST.name).write_text(json.dumps(manifest), encoding="utf-8")
@@ -290,13 +290,13 @@ class PackageTests(unittest.TestCase):
 
     def test_rejects_symlink_in_tree(self):
         try:
-            (self.package / "engine/data/libobs/link").symlink_to(self.package / "BUILD.txt")
+            (self.package / "runtime/link").symlink_to(self.package / "BUILD.txt")
         except OSError as error:
             self.skipTest(f"symlinks unavailable ({error})")
         self.check("link")
 
     def test_rejects_zip_paths_unsafe_on_windows(self):
-        for name in ("../BUILD.txt", "engine\\obs.dll", "BUILD.txt:stream", "engine/NUL.txt"):
+        for name in ("../BUILD.txt", "runtime\\app.dll", "BUILD.txt:stream", "runtime/NUL.txt"):
             with self.subTest(name=name):
                 self.zip_package()
                 with ZipFile(self.archive, "a") as archive:

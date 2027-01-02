@@ -1,6 +1,5 @@
 name: Unified CI
-# Cross-platform validation for the unified 0.4.0 trunk. Standard hosted runners only, read-only token, no secrets, no tags/releases/pushes,
-# no remote-access tools. Existing workflows are reused, not copied: `Build` (ci.yml) also runs on this branch for the full .NET build + QA suite.
+# Cross-platform validation. Standard hosted runners only, read-only token, no secrets, no tags/releases/pushes, no remote-access tools.
 # Every step name says what level it reaches: [typecheck] [compile] [ran: ...]. A compiled component is NOT a passed behavioural test.
 on:
   push:
@@ -14,9 +13,9 @@ on:
       full: { description: 'Ignore change detection and run every area', type: boolean, default: false }
       portal_lab: { description: 'Also run the experimental Linux portal restore-token lab (container, no GPU)', type: boolean, default: false }
       package: { description: 'Build the first-party-only dev package artifact (3-day retention; repository is public)', type: boolean, default: false }
-      release_package: { description: 'Build the Windows 0.4.0 ZIP, Setup and checksums (private repository only, 3-day artifact)', type: boolean, default: false }
+      release_package: { description: 'Build the Windows ZIP, Setup and checksums (private repository only, 3-day artifact)', type: boolean, default: false }
       windows_smoke: { description: 'Also build and smoke-test Setup on Windows Server 2022 (private repository only)', type: boolean, default: false }
-      package_only: { description: 'Skip the Linux/Windows/engine-host test jobs (iterate on packaging or smoke only; a release candidate needs a full run)', type: boolean, default: false }
+      package_only: { description: 'Skip the Linux/Windows test jobs (iterate on packaging or smoke only; a release candidate needs a full run)', type: boolean, default: false }
 permissions:
   contents: read
 concurrency:
@@ -34,7 +33,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.d.outputs.rust }}
-      ui: ${{ steps.d.outputs.ui }}
       overlay: ${{ steps.d.outputs.overlay }}
       app: ${{ steps.d.outputs.app }}
       kit: ${{ steps.d.outputs.kit }}
@@ -53,9 +51,8 @@ jobs:
           fi
           echo "changed files: $(echo "$files" | wc -l)"; echo "$files" | head -50
           hit() { [[ "$files" == "ALL" ]] || echo "$files" | grep -Eq "$1" && echo true || echo false; }
-          ci='^(\.github/workflows/unified-ci\.yml|tools/ci/|Cargo\.(toml|lock))'
+          ci='^(\.github/workflows/unified-ci\.yml|tools/(ci|build|deps)/|version\.env|Cargo\.(toml|lock))'
           echo "rust=$(hit "^crates/|$ci")"           >> "$GITHUB_OUTPUT"
-          if [[ -f prototypes/ui-slint/Cargo.toml ]]; then echo "ui=$(hit "^prototypes/ui-slint/|$ci")" >> "$GITHUB_OUTPUT"; else echo 'ui=false' >> "$GITHUB_OUTPUT"; fi
           echo "overlay=$(hit "^apps/overlay-win/|$ci")" >> "$GITHUB_OUTPUT"
           echo "app=$(hit "^(apps/shadowless-app|crates/(client|core|contracts))/|$ci")" >> "$GITHUB_OUTPUT"
           echo "kit=$(hit "^tools/windows-kit/|$ci")"  >> "$GITHUB_OUTPUT"
@@ -92,14 +89,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-ffmpeg
-          key: test-ffmpeg-linux-79619c55e3882426a7e511c5e41186c4ba3b2e12
+          key: test-ffmpeg-linux-${{ hashFiles('tools/deps/ffmpeg.lock.json') }}
       - name: "[ran: setup] build test FFmpeg from the pinned source commit (pruned binary URLs are not used)"
         if: steps.ffmpeg-cache-linux.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx264-dev libx265-dev libopus-dev
-          commit=79619c55e3882426a7e511c5e41186c4ba3b2e12
+          commit=$(python3 -c 'import json; print(json.load(open("tools/deps/ffmpeg.lock.json"))["upstream"]["commit"])')
           source="$RUNNER_TEMP/test-ffmpeg-source"
           git init "$source"
           git -C "$source" remote add origin https://github.com/FFmpeg/FFmpeg.git
@@ -148,7 +145,7 @@ jobs:
   windows:
     name: Windows - ${{ matrix.os }}
     needs: changes
-    if: (!inputs.package_only) && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.overlay == 'true' || needs.changes.outputs.app == 'true' || needs.changes.outputs.kit == 'true')
+    if: (!inputs.package_only) && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.overlay == 'true' || needs.changes.outputs.app == 'true' || needs.changes.outputs.kit == 'true')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -164,7 +161,7 @@ jobs:
       - name: Toolchain versions
         run: |
           rustc --version; cargo --version
-      - name: Cache cargo registry and the app/prototype target dirs (keyed by lock files and OS image, avoids rebuilding Slint every push)
+      - name: Cache cargo registry and the app target dirs (keyed by lock files and OS image, avoids rebuilding Slint every push)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -172,7 +169,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             apps/shadowless-app/target
-            prototypes/ui-slint/target
             target
           key: cargo-${{ matrix.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-${{ matrix.os }}-
@@ -182,7 +178,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-ffmpeg
-          key: test-ffmpeg-win-5282a49651cbe132ba79baf6c2e82b3188ae2823b9ae9ab997c26ac2f091b753
+          key: test-ffmpeg-win-${{ hashFiles('tools/deps/ffmpeg.lock.json') }}
       - name: Stage pinned FFmpeg for Windows media fixtures
         if: needs.changes.outputs.rust == 'true' && steps.ffmpeg-cache-win.outputs.cache-hit != 'true'
         run: |
@@ -195,18 +191,15 @@ jobs:
       - name: "[ran: unit tests] Windows workspace and native media-process tests"
         if: needs.changes.outputs.rust == 'true'
         run: |
-          # Standalone media fixtures using libx264 run in the Linux GPL test build.
-          # The Windows fixture is the actual shipped LGPL FFmpeg; Core media/recovery tests still run here.
-          cargo test --locked --workspace --exclude shadowless-media
+          # Runs against the shipped LGPL FFmpeg: an editor route that needed a GPL codec would fail here.
+          cargo test --locked --workspace
           if ($LASTEXITCODE) { throw "Windows workspace tests failed" }
-          cargo test --locked -p shadowless-media --lib process::
-          if ($LASTEXITCODE) { throw "Native media process tests failed" }
       - name: "[compile] overlay-win (Win32 layered window) - release link"
         if: needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true'
         run: cargo build --release --manifest-path apps/overlay-win/Cargo.toml
       - name: "[ran: window-API readback only] overlay-win --selftest (styles, layered paint call, size). NOT a visibility test"
         if: needs.changes.outputs.overlay == 'true' || needs.changes.outputs.kit == 'true'
-        run: ./apps/overlay-win/target/release/overlay-win.exe --selftest
+        run: ./apps/overlay-win/target/release/shadowless-overlay.exe --selftest
       - name: "[compile] shadowless-app (Slint app, no libmpv) - release build"
         if: needs.changes.outputs.app == 'true'
         run: cargo build --release --manifest-path apps/shadowless-app/Cargo.toml
@@ -223,21 +216,21 @@ jobs:
         if: matrix.os == 'windows-2022'
         run: ./tools/ci/Probe-RunnerGraphics.ps1
       - name: mpv import library from the pinned dev archive (stays in the runner)
-        if: needs.changes.outputs.ui == 'true' && matrix.os == 'windows-2022'
+        if: needs.changes.outputs.app == 'true' && matrix.os == 'windows-2022'
         run: ./tools/ci/Get-MpvImportLib.ps1
-      - name: "[compile + link] prototypes/ui-slint (Slint + libmpv). Not run: hosted runners have no OpenGL 3.3 GPU"
-        if: needs.changes.outputs.ui == 'true' && matrix.os == 'windows-2022'
-        run: cargo build --release --manifest-path prototypes/ui-slint/Cargo.toml
+      - name: "[compile + link] shadowless-app with the libmpv player. Not run: hosted runners have no OpenGL 3.3 GPU"
+        if: needs.changes.outputs.app == 'true' && matrix.os == 'windows-2022'
+        run: cargo build --release --manifest-path apps/shadowless-app/Cargo.toml --features mpv
       - name: "[ran: partial] windows-kit runner in -Ci mode (env capture, overlay build + selftest)"
         if: needs.changes.outputs.kit == 'true' && matrix.os == 'windows-2022'
-        run: ./tools/windows-kit/run-kit.ps1 -Ci -SkipUi -Out artifacts/windows-kit
+        run: ./tools/windows-kit/run-kit.ps1 -Ci -Out artifacts/windows-kit
       - name: Summary
         run: |
           @"
           ### Windows ${{ matrix.os }}
           - ran: unit tests (host), overlay-win --selftest (window-API readback)
-          - compile/link only: overlay-win release, ui-slint (windows-2022)
-          - not possible on this runner: GL playback, GPU/NVENC/AMF/QSV, game capture, per-app audio, fullscreen overlay, hotkeys. See docs/migration/CI.md
+          - compile/link only: overlay-win release, shadowless-app with libmpv (windows-2022)
+          - not possible on this runner: GL playback, GPU/NVENC/AMF/QSV, game capture, per-app audio, fullscreen overlay, hotkeys. A GPU PC has to cover them
           "@ | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
   package-dev:
@@ -253,17 +246,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
       - run: cargo build --release --manifest-path apps/overlay-win/Cargo.toml
-      - run: cargo build --release -p shadowless-core-proto
-      - name: Stage first-party files only (no libmpv, OBS, FFmpeg or VC++ DLLs)
+      - run: cargo build --release -p shadowless-core-proto --bin shadowless-core
+      - name: Stage first-party files only (no libmpv, FFmpeg or VC++ DLLs)
         run: |
           $d = "artifacts/dev-package"; New-Item -ItemType Directory -Force $d | Out-Null
-          Copy-Item apps/overlay-win/target/release/overlay-win.exe $d
-          Copy-Item target/release/shadowless-core-proto.exe $d
+          Copy-Item apps/overlay-win/target/release/shadowless-overlay.exe $d
+          Copy-Item target/release/shadowless-core.exe $d
           # the Core looks for game-catalog.json next to its exe (per-game folders + Discord presence)
-          Copy-Item src/Shadowless/Assets/GameCatalog.json "$d/game-catalog.json"
+          Copy-Item assets/GameCatalog.json "$d/game-catalog.json"
           @"
-          Shadowless 0.4.0 DEV build ($env:GITHUB_SHA). Unsigned, unreleased, NOT for distribution.
-          Contains first-party binaries only. Third-party runtimes (libmpv, OBS 32.2.2, FFmpeg, VC++) are deliberately NOT included:
+          Shadowless DEV build ($env:GITHUB_SHA). Unsigned, unreleased, NOT for distribution.
+          Contains first-party binaries only. Third-party runtimes (libmpv, FFmpeg, VC++) are deliberately NOT included:
           their redistribution obligations have not been reviewed yet.
           "@ | Set-Content "$d/README-DEV.txt"
           Get-ChildItem $d -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content "$d/SHA256SUMS.txt"
@@ -276,7 +269,7 @@ jobs:
           retention-days: 3
 
   package-windows-release:
-    name: Windows 0.4.0 portable + Setup
+    name: Windows portable + Setup
     needs: safety
     if: github.event_name == 'workflow_dispatch' && github.event.repository.private == true && github.ref == 'refs/heads/ci/0.4.0-unified' && (inputs.release_package || inputs.windows_smoke)
     runs-on: windows-2022
@@ -308,9 +301,7 @@ jobs:
       - name: "[ran: build and package] Stage Windows ZIP and Setup"
         env:
           SHADOWLESS_FFMPEG_URL: ${{ vars.SHADOWLESS_FFMPEG_URL }}
-        run: ./tools/release/windows/Build-Release04.ps1
-      - name: "[ran: package validation] Check the portable archive"
-        run: python -I tools/release/windows/check_package.py artifacts/release/0.4.0/windows/Shadowless-0.4.0-Portable-win-x64.zip
+        run: ./tools/release/windows/Build-Release.ps1 -OutputDirectory artifacts/release/windows
       - name: "[ran: launcher import verification] Check Shadowless.exe with dumpbin"
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -319,14 +310,14 @@ jobs:
           $versionFile = Join-Path $visualStudio 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt'
           $toolset = (Get-Content -LiteralPath $versionFile -Raw).Trim()
           $dumpbin = Join-Path $visualStudio "VC/Tools/MSVC/$toolset/bin/Hostx64/x64/dumpbin.exe"
-          $imports = & $dumpbin /dependents artifacts/release/0.4.0/windows/stage/Shadowless.exe
+          $imports = & $dumpbin /dependents artifacts/release/windows/stage/Shadowless.exe
           if ($LASTEXITCODE -ne 0) { throw 'Could not read Shadowless.exe imports.' }
           if ($imports -match '^\s*(?:vcruntime|msvcp|concrt|vccorlib)\S*\.dll\s*$') {
             throw 'Shadowless.exe imports the VC++ runtime.'
           }
       - name: "[ran: runtime prerequisite verification] Check Microsoft's x64 redistributable"
         run: |
-          $setup = Get-Content -LiteralPath 'installer/Shadowless-0.4.iss' -Raw
+          $setup = Get-Content -LiteralPath 'installer/Shadowless.iss' -Raw
           if ($setup -notmatch '(?m)^#define VcRuntimeMinimum "([0-9.]+)"\r?$') {
             throw 'Setup is missing its VC++ runtime minimum.'
           }
@@ -353,12 +344,12 @@ jobs:
           finally {
             Remove-Item -LiteralPath $redist -ErrorAction SilentlyContinue
           }
-      - name: "[ran: native smoke, Quick Editor, fake-engine protocol and diagnostics] Setup, launch, single Core, quit and uninstall"
+      - name: "[ran: native smoke, Quick Editor and diagnostics] Setup, launch, single Core, quit and uninstall"
         if: inputs.windows_smoke
         run: |
           $quickEditor = {
             param([string]$InstallDir, [string]$Clips, [string]$Pipe)
-            ./tools/release/windows/Test-QuickEditor04.ps1 -InstallDir $InstallDir -Clips $Clips -Pipe $Pipe
+            ./tools/release/windows/Test-QuickEditor.ps1 -InstallDir $InstallDir -Clips $Clips -Pipe $Pipe
           }
           $diagnostics = {
             param([string]$InstallDir, [string]$Clips)
@@ -388,10 +379,10 @@ jobs:
               [IO.File]::WriteAllText($config, ($legacy | ConvertTo-Json -Compress))
               [IO.File]::WriteAllText($log, "diagnostics-head-marker`n" + ('x' * 2MB) +
                 "`ndiagnostics-tail-marker $email $fakeToken $env:USERPROFILE $env:USERNAME $env:COMPUTERNAME $env:APPDATA $env:LOCALAPPDATA")
-              & (Join-Path $InstallDir 'ffmpeg.exe') -nostdin -v error -f lavfi -i 'sine=duration=0.2' -c:a aac `
+              & (Join-Path $InstallDir 'runtime/ffmpeg.exe') -nostdin -v error -f lavfi -i 'sine=duration=0.2' -c:a aac `
                 -metadata:s:a:0 "title=$email $fakeToken" -metadata "comment=$email $fakeToken" $clip
               if ($LASTEXITCODE -ne 0) { throw 'Could not generate the synthetic diagnostics clip.' }
-              & (Join-Path $InstallDir 'ffmpeg.exe') -nostdin -v error -f lavfi -i 'sine=duration=0.2' -c:a aac `
+              & (Join-Path $InstallDir 'runtime/ffmpeg.exe') -nostdin -v error -f lavfi -i 'sine=duration=0.2' -c:a aac `
                 -metadata:s:a:0 'title=Game' $detailedClip
               if ($LASTEXITCODE -ne 0) { throw 'Could not generate the detailed diagnostics clip.' }
               foreach ($shellName in 'powershell.exe', 'pwsh.exe') {
@@ -478,7 +469,7 @@ jobs:
               Remove-Item -LiteralPath $log, $clip, $detailedClip -ErrorAction SilentlyContinue
             }
           }
-          ./tools/release/windows/Test-InstalledRelease04.ps1 -Setup artifacts/release/0.4.0/windows/Shadowless-0.4.0-Setup-win-x64.exe -BeforeUninstall $quickEditor -AfterQuit $diagnostics
+          ./tools/release/windows/Test-InstalledRelease.ps1 -Setup (Get-Item artifacts/release/windows/Shadowless-*-Setup-win-x64.exe).FullName -BeforeUninstall $quickEditor -AfterQuit $diagnostics
       - name: "[ran: private artifact upload] Retain the diagnostics listing for three days"
         if: inputs.windows_smoke
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -491,11 +482,10 @@ jobs:
         if: github.event.repository.private == true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: Shadowless-0.4.0-windows-test-${{ github.sha }}
+          name: Shadowless-windows-test-${{ github.sha }}
           path: |
-            artifacts/release/0.4.0/windows/Shadowless-0.4.0-Portable-win-x64.zip
-            artifacts/release/0.4.0/windows/Shadowless-0.4.0-Setup-win-x64.exe
-            artifacts/release/0.4.0/windows/SHA256SUMS.txt
+            artifacts/release/windows/Shadowless-*-win-x64.*
+            artifacts/release/windows/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 3

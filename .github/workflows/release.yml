@@ -3,19 +3,10 @@ name: Build release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Semantic version without the v prefix, for example 0.1.1
-        required: true
-        type: string
       prerelease:
         description: Mark release as an early preview
         required: true
         default: false
-        type: boolean
-      enable_public_updates:
-        description: Enable in-app updates from public releases (ready for public transition)
-        required: true
-        default: true
         type: boolean
       publish:
         description: Publish after validation (false creates a draft)
@@ -36,16 +27,21 @@ jobs:
   release:
     name: Portable and installer
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
-      VERSION: ${{ inputs.version }}
-      RELEASE_DIR: artifacts/release/${{ inputs.version }}
-      ENABLE_PUBLIC_UPDATES: ${{ inputs.enable_public_updates }}
+      RELEASE_DIR: artifacts/release/windows
 
     steps:
-      - name: Validate version
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Read the version from version.env
         shell: pwsh
         run: |
+          $env:VERSION = (Get-Content version.env) -match '^SHADOWLESS_VERSION=' -replace '^[^=]+='
+          "VERSION=$env:VERSION" >> $env:GITHUB_ENV
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') {
             throw "Invalid semantic version: $env:VERSION"
           }
@@ -56,11 +52,6 @@ jobs:
           }
         env:
           GH_TOKEN: ${{ github.token }}
-
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
 
       - name: Generate release notes
         id: release-notes
@@ -90,25 +81,6 @@ jobs:
       - name: Check repository for sensitive data
         shell: pwsh
         run: python tools/check_secrets.py --history
-
-      - name: Set up .NET
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: src/Shadowless/packages.lock.json
-
-      - name: Acquire minimal OBS runtime
-        shell: pwsh
-        run: ./tools/AcquireObsRuntime.ps1
-
-      - name: Verify public and private update policies
-        shell: pwsh
-        run: |
-          dotnet run --project tools/PublicUpdateQa -c Release
-          if ($LASTEXITCODE -ne 0) { throw "Public update QA failed." }
-          dotnet run --project tools/ForkUpdateQa -c Release
-          if ($LASTEXITCODE -ne 0) { throw "Private update QA failed." }
 
       - name: Install verified Inno Setup compiler
         id: inno
@@ -148,98 +120,18 @@ jobs:
           }
           "compiler=$compiler" >> $env:GITHUB_OUTPUT
 
-      - name: Build release packages
+      - name: Build and check the Portable ZIP and Setup
         shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          dotnet restore ./src/Shadowless/Shadowless.csproj --locked-mode
-          ./tools/BuildRelease.ps1 `
-            -Version $env:VERSION `
+          ./tools/release/windows/Build-Release.ps1 `
             -OutputDirectory $env:RELEASE_DIR `
-            -EnablePublicUpdates:($env:ENABLE_PUBLIC_UPDATES -eq 'true') `
             -InnoSetupCompiler '${{ steps.inno.outputs.compiler }}'
 
-      - name: Verify Portable package
+      - name: Install, start, quit and uninstall with Setup
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RELEASE_DIR "Shadowless-$env:VERSION-Portable-win-x64.zip"
-          $extract = Join-Path $env:RUNNER_TEMP "shadowless-portable-test"
-          Expand-Archive -LiteralPath $archive -DestinationPath $extract
-          $root = Join-Path $extract "Shadowless-$env:VERSION"
-          $exe = Join-Path $root "Shadowless.exe"
-          if (-not (Test-Path -LiteralPath $exe)) {
-            throw "Portable package does not contain Shadowless.exe."
-          }
-          if (-not (Test-Path -LiteralPath (Join-Path $root "runtime\Shadowless.exe")) -or
-              -not (Test-Path -LiteralPath (Join-Path $root "runtime\obs.dll"))) {
-            throw "Portable package does not contain the application and obs.dll under runtime."
-          }
-          $product = (Get-Item -LiteralPath $exe).VersionInfo.ProductName
-          if ($product -ne "Shadowless") {
-            throw "Unexpected Portable product name: $product"
-          }
-          Write-Host "Portable files: $((Get-ChildItem $root -Recurse -File).Count)"
-          $ffmpegLicense = Join-Path $root "runtime\ffmpeg\LICENSE.FFmpeg.txt"
-          if (-not (Test-Path -LiteralPath $ffmpegLicense) -or
-              (Get-Content -Raw -LiteralPath $ffmpegLicense) -notmatch 'LESSER GENERAL PUBLIC LICENSE') {
-            throw "Portable package is missing the upstream FFmpeg license."
-          }
-
-      - name: Verify installer and uninstaller
-        shell: pwsh
-        run: |
-          $setup = Join-Path $env:RELEASE_DIR "Shadowless-$env:VERSION-Setup-win-x64.exe"
-          $installDirectory = Join-Path $env:RUNNER_TEMP "shadowless-install-test"
-          $install = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/DIR=$installDirectory"
-          )
-          if ($install.ExitCode -ne 0) {
-            throw "Shadowless installer failed: $($install.ExitCode)"
-          }
-          if (-not (Test-Path -LiteralPath (Join-Path $installDirectory "Shadowless.exe"))) {
-            throw "Installer did not install Shadowless.exe."
-          }
-
-          $uninstaller = Join-Path $installDirectory "unins000.exe"
-          if (-not (Test-Path -LiteralPath $uninstaller)) {
-            throw "Installer did not create an uninstaller."
-          }
-
-          $app = Start-Process `
-            -FilePath (Join-Path $installDirectory "Shadowless.exe") `
-            -ArgumentList "--background" `
-            -PassThru
-          Start-Sleep -Seconds 2
-          if ($app.HasExited) {
-            throw "Installed Shadowless exited before uninstall QA."
-          }
-
-          $uninstall = Start-Process -FilePath $uninstaller -Wait -PassThru -ArgumentList @(
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART"
-          )
-          if ($uninstall.ExitCode -ne 0) {
-            throw "Shadowless uninstaller failed: $($uninstall.ExitCode)"
-          }
-          if (Test-Path -LiteralPath (Join-Path $installDirectory "Shadowless.exe")) {
-            throw "Shadowless.exe remains after uninstall."
-          }
-          $app.Refresh()
-          if (-not $app.HasExited) {
-            throw "Shadowless process remains after uninstall."
-          }
-          foreach ($dataDirectory in @(
-            (Join-Path $env:LOCALAPPDATA "Shadowless"),
-            (Join-Path $env:APPDATA "Shadowless"))) {
-            if (Test-Path -LiteralPath $dataDirectory) {
-              throw "Shadowless data remains after uninstall: $dataDirectory"
-            }
-          }
+          ./tools/release/windows/Test-InstalledRelease.ps1 `
+            -Setup "$env:RELEASE_DIR/Shadowless-$env:VERSION-Setup-win-x64.exe"
 
       - name: Verify SHA-256 checksums
         shell: pwsh
@@ -259,10 +151,10 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: Shadowless-${{ inputs.version }}-win-x64
+          name: Shadowless-${{ env.VERSION }}-win-x64
           path: |
-            ${{ env.RELEASE_DIR }}/Shadowless-${{ inputs.version }}-Portable-win-x64.zip
-            ${{ env.RELEASE_DIR }}/Shadowless-${{ inputs.version }}-Setup-win-x64.exe
+            ${{ env.RELEASE_DIR }}/Shadowless-${{ env.VERSION }}-Portable-win-x64.zip
+            ${{ env.RELEASE_DIR }}/Shadowless-${{ env.VERSION }}-Setup-win-x64.exe
             ${{ env.RELEASE_DIR }}/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
@@ -272,8 +164,8 @@ jobs:
         uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
         with:
           subject-path: |
-            ${{ env.RELEASE_DIR }}/Shadowless-${{ inputs.version }}-Portable-win-x64.zip
-            ${{ env.RELEASE_DIR }}/Shadowless-${{ inputs.version }}-Setup-win-x64.exe
+            ${{ env.RELEASE_DIR }}/Shadowless-${{ env.VERSION }}-Portable-win-x64.zip
+            ${{ env.RELEASE_DIR }}/Shadowless-${{ env.VERSION }}-Setup-win-x64.exe
             ${{ env.RELEASE_DIR }}/SHA256SUMS.txt
 
       - name: Publish GitHub Release

@@ -21,17 +21,16 @@ on any normal launch, including a manual one; it is off until explicitly enabled
 Open [Releases](https://github.com/Zefth051/Shadowless/releases), choose a Windows
 `vX.Y.Z` release and download `Shadowless-X.Y.Z-Setup-win-x64.exe`. Run the
 installer, then launch Shadowless. Windows 10 version 2004 or Windows 11 x64
-and a supported hardware encoder are required; .NET is included.
-
-Windows capture uses bundled OBS components (`libobs`); installing OBS Studio
-separately is not required.
+and a supported hardware encoder are required. Recording uses Shadowless's own engine: neither OBS Studio nor .NET
+is needed. If the Microsoft Visual C++ Redistributable (x64) is missing, Setup
+offers to install it.
 
 For Portable, extract the entire ZIP into a writable directory and run the
-top-level `Shadowless.exe`; keep `runtime/` and `docs/` beside it.
+top-level `Shadowless.exe`; keep `runtime/` beside it.
 Existing private drafts update manually. New Windows Release builds enable
 in-app, SHA-256-verified updates from published final Windows releases by default.
 The repository is public, but no eligible release is published yet. No GitHub
-credentials are embedded in the application. Store installations use Microsoft Store updates.
+credentials are embedded in the application.
 Preview binaries are unsigned; review the release source and checksum.
 
 ## Linux x86_64 / Hyprland

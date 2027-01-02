@@ -1,5 +1,5 @@
 <RCC>
   <qresource prefix="/shadowless">
-    <file alias="game-catalog.json">../../../src/Shadowless/Assets/GameCatalog.json</file>
+    <file alias="game-catalog.json">../../../assets/GameCatalog.json</file>
   </qresource>
 </RCC>

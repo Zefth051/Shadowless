@@ -1,7 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 // The newest MSVC linker version among the shipped binaries that import the VC++ runtime.
-// Keep equal to VcRuntimeMinimum in installer/Shadowless-0.4.iss; check_package.py enforces both.
+// Keep equal to VcRuntimeMinimum in installer/Shadowless.iss; check_package.py enforces both.
 #[cfg(any(windows, test))]
 const VC_RUNTIME_MINIMUM: [u16; 3] = [14, 44, 0];
 

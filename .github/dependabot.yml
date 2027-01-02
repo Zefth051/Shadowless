@@ -12,15 +12,6 @@ updates:
       rust-compatible:
         update-types: [minor, patch]
 
-  - package-ecosystem: nuget
-    directory: /
-    schedule:
-      interval: monthly
-    groups:
-      nuget:
-        patterns:
-          - "*"
-
   - package-ecosystem: github-actions
     directory: /
     schedule:

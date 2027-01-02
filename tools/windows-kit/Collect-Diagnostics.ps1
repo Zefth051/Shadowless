@@ -1,5 +1,5 @@
 <#
- Shadowless 0.4.0 Windows diagnostic collector (read-only).
+ Shadowless Windows diagnostic collector (read-only).
  It reads the system and Shadowless files and writes one folder plus a zip on your Desktop. It changes no settings,
  starts or stops nothing, installs nothing and uploads nothing.
  The report includes system and installation metadata plus the presence of settings and the log count.
@@ -84,8 +84,9 @@ Save 'vc-runtime.txt' {
 
 Save 'install.txt' {
     if (Test-Path -LiteralPath $InstallDir -PathType Container) {
-        foreach ($name in 'Shadowless.exe', 'shadowless-core-proto.exe', 'shadowless-app.exe', 'overlay-win.exe',
-            'libmpv-2.dll', 'obs.dll', 'ffmpeg.exe', 'ffprobe.exe', 'engine/Shadowless.EngineHost.exe') {
+        foreach ($name in 'Shadowless.exe', 'runtime/shadowless-core.exe', 'runtime/shadowless-app.exe',
+            'runtime/shadowless-overlay.exe', 'runtime/game-catalog.json', 'runtime/libmpv-2.dll',
+            'runtime/ffmpeg.exe', 'runtime/ffprobe.exe') {
             $path = Join-Path $InstallDir $name
             if (Test-Path -LiteralPath $path -PathType Leaf) {
                 "{0}  {1,12}  {2}" -f (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash,
@@ -100,8 +101,8 @@ Save 'install.txt' {
 }
 
 Save 'processes.txt' {
-    $processes = @(Get-Process -Name 'Shadowless', 'shadowless-core-proto', 'shadowless-app', 'Shadowless.EngineHost',
-        'overlay-win' -ErrorAction SilentlyContinue)
+    $processes = @(Get-Process -Name 'Shadowless', 'shadowless-core', 'shadowless-app',
+        'shadowless-overlay' -ErrorAction SilentlyContinue)
     "Shadowless processes: $($processes.Count)"
     $processes | ForEach-Object { "{0} pid={1} started={2} ws_mb={3}" -f $_.ProcessName, $_.Id, $_.StartTime, [math]::Round($_.WorkingSet64 / 1MB) }
 }
@@ -195,8 +196,8 @@ if ($Detailed) {
     }
 }
 
-$ffprobe = Join-Path $InstallDir 'ffprobe.exe'
-$ffmpeg = Join-Path $InstallDir 'ffmpeg.exe'
+$ffprobe = Join-Path $InstallDir 'runtime/ffprobe.exe'
+$ffmpeg = Join-Path $InstallDir 'runtime/ffmpeg.exe'
 $clipNumber = 0
 foreach ($c in $Clip) {
     $clipNumber++

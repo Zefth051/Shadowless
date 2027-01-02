@@ -2,13 +2,13 @@
 
 ## FFmpeg 9.1 Windows candidate
 
-The standalone Windows x64 clip tools use `n9.1-12-g79619c55e3`. The
-[distribution inventory](../../../docs/migration/research/LICENSE_DIST.md#standalone-ffmpeg)
-records the Portable and Setup shared archive and the Store static archive.
-The source pin is [FFmpeg at `79619c55e3882426a7e511c5e41186c4ba3b2e12`](https://github.com/FFmpeg/FFmpeg/archive/79619c55e3882426a7e511c5e41186c4ba3b2e12.tar.gz).
-The recipe pin is [FFmpeg-Builds at `451e14d68f79cb7aa7916ff7f50961fc306ffb1f`](https://github.com/FFmpeg-Builds/FFmpeg-Builds/commit/451e14d68f79cb7aa7916ff7f50961fc306ffb1f).
+The standalone Windows x64 clip tools use `n9.1-70-g8012bd6348`.
+[The lock file](../../../tools/deps/ffmpeg.lock.json) records the shared archive
+that the Portable and Setup packages carry.
+The source pin is [FFmpeg at `8012bd6348d71fba31006a7eb94d8d9c3b877be2`](https://github.com/FFmpeg/FFmpeg/archive/8012bd6348d71fba31006a7eb94d8d9c3b877be2.tar.gz).
+The recipe pin is [FFmpeg-Builds at `f9657781b2b015692f7de1cbb54cb5a8301eb323`](https://github.com/FFmpeg-Builds/FFmpeg-Builds/commit/f9657781b2b015692f7de1cbb54cb5a8301eb323).
 
-The [recorded shared configuration](../../../tools/deps/ffmpeg-n9.1-12-g79619c55e3-shared.configuration.txt)
+The [recorded shared configuration](../../../tools/deps/ffmpeg-n9.1-70-g8012bd6348-shared.configuration.txt)
 supports LGPL-3.0-or-later for FFmpeg with additional terms for linked
 components. The repository carries the [LGPL 3.0](../../LGPL-3.0.txt) and
 [GPL 3.0](../../GPL-3.0.txt) texts.
@@ -18,13 +18,12 @@ components. The repository carries the [LGPL 3.0](../../LGPL-3.0.txt) and
 | fontconfig | [fontconfig source](https://gitlab.freedesktop.org/fontconfig/fontconfig) | Exact revision pending |
 | HarfBuzz | [HarfBuzz source](https://github.com/harfbuzz/harfbuzz) | Exact revision pending |
 | libvmaf | [VMAF source](https://github.com/Netflix/vmaf) | Exact revision pending |
-| rav1e | [rav1e source at `31435de9d76fddd38f6dcc31d4014574cebb2092`](https://github.com/xiph/rav1e/tree/31435de9d76fddd38f6dcc31d4014574cebb2092) | [Builder recipe pin](https://raw.githubusercontent.com/FFmpeg-Builds/FFmpeg-Builds/451e14d68f79cb7aa7916ff7f50961fc306ffb1f/scripts.d/50-rav1e.sh). Resolved Cargo inputs and binary match pending. |
+| rav1e | [rav1e source at `31435de9d76fddd38f6dcc31d4014574cebb2092`](https://github.com/xiph/rav1e/tree/31435de9d76fddd38f6dcc31d4014574cebb2092) | [Builder recipe pin](https://raw.githubusercontent.com/FFmpeg-Builds/FFmpeg-Builds/f9657781b2b015692f7de1cbb54cb5a8301eb323/scripts.d/50-rav1e.sh). Resolved Cargo inputs and binary match pending. |
 
 ### Open distribution obligations
 
 - Inventory the 9.1 shared archive members and match the packaged binaries to the pinned archives.
 - Verify exact direct and transitive linked inputs, including resolved dependencies, patches, and build scripts. Collect their applicable license texts and copyright notices for the package.
-- Capture the Store static executables' configuration and linkage. Review the LGPL requirements for relinking and Store delivery.
 - Bind package binaries to their corresponding sources and arrange matching source delivery before public hosting.
 
 ## Historical FFmpeg 9.0.2 Windows evidence

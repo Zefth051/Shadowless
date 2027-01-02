@@ -13,17 +13,16 @@ Project links alone do not satisfy every redistribution requirement.
 
 ## FFmpeg
 
-The standalone Windows x64 FFmpeg build pinned for the 0.4.0 candidate is
-`n9.1-12-g79619c55e3`. Shadowless uses it for clip metadata, thumbnails,
-and non-destructive trimming. The [FFmpeg source revision](https://github.com/FFmpeg/FFmpeg/tree/79619c55e3882426a7e511c5e41186c4ba3b2e12)
-and [FFmpeg-Builds release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/expanded_assets/autobuild-2026-12-07-13-42)
+The standalone Windows x64 FFmpeg build pinned for Shadowless 0.1.0 is
+`n9.1-70-g8012bd6348`. Shadowless uses it for clip metadata, thumbnails,
+and non-destructive trimming. The [FFmpeg source revision](https://github.com/FFmpeg/FFmpeg/tree/8012bd6348d71fba31006a7eb94d8d9c3b877be2)
+and [FFmpeg-Builds release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/expanded_assets/autobuild-2026-12-31-12-43)
 identify the pinned build inputs.
 
 The recorded shared build for Portable and Setup is LGPL-3.0-or-later, with
 additional terms for linked components. See the [LGPL 3.0 text](licenses/LGPL-3.0.txt).
 The acquisition script copies the selected archive's `LICENSE.txt` as
-`ffmpeg/LICENSE.FFmpeg.txt`. The Store package uses the separately pinned
-static build, whose configuration and redistribution review are pending.
+`LICENSE.FFmpeg.txt`. It has no libx264, libx265 or other GPL component.
 
 The [FFmpeg source and notice evidence](licenses/third-party/ffmpeg/README.md#ffmpeg-91-windows-candidate)
 lists source references for fontconfig, HarfBuzz, libvmaf, and rav1e and

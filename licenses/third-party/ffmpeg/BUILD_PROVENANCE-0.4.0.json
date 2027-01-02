@@ -1,296 +1,216 @@
 {
-  "scope": "Shadowless 0.4.0 Windows x64 standalone FFmpeg shared payload",
+  "scope": "Shadowless Windows x64 standalone FFmpeg shared payload",
   "upstream_repository": "https://github.com/FFmpeg-Builds/FFmpeg-Builds",
-  "recipe_commit": "451e14d68f79cb7aa7916ff7f50961fc306ffb1f",
-  "recipe_archive": "windows/ffmpeg/FFmpeg-Builds-451e14d.tar",
-  "recipe_archive_sha256": "912fa112963bde6e870dee561ebb62b50cd13b427ce8921b9b02a27e488bd316",
-  "workflow_run": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/actions/runs/47817122517",
-  "workflow_run_id": 47817122517,
-  "base_image_build_job": 146624182067,
-  "image_build_job": 146626237088,
-  "ffmpeg_build_job": 146633036083,
+  "recipe_commit": "f9657781b2b015692f7de1cbb54cb5a8301eb323",
+  "release_tag": "autobuild-2026-12-31-12-43",
+  "workflow_run": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/actions/runs/52961829823",
   "target": "win64",
   "variant": "lgpl-shared",
   "addin": "9.1",
-  "actual_ffmpeg_source": "79619c55e3882426a7e511c5e41186c4ba3b2e12",
-  "shared_archive": "ffmpeg-n9.1-12-g79619c55e3-win64-lgpl-shared-9.1.zip",
-  "shared_archive_sha256": "0a815b30835695c08bdcc280ae288378d636f3d42f1421521ce74df3ce9e0a4c",
-  "shared_archive_evidence": "tools/deps/ffmpeg.lock.json; upstream package name in job-146633036083.log:5507",
+  "actual_ffmpeg_source": "8012bd6348d71fba31006a7eb94d8d9c3b877be2",
+  "shared_archive": "ffmpeg-n9.1-70-g8012bd6348-win64-lgpl-shared-9.1.zip",
+  "shared_archive_sha256": "c673ee8c24b61fcbbd7dba23e7f18a30dd4087f995c728b647ad2e4f2faab6bb",
   "configuration": {
-    "file": "tools/deps/ffmpeg-n9.1-12-g79619c55e3-shared.configuration.txt",
-    "sha256": "1f5e4a8f0719789bb22da3df2d9fb6fd350fb9a884144dca8390bd9859edeed4",
-    "evidence": "job-146633036083.log:377"
+    "file": "tools/deps/ffmpeg-n9.1-70-g8012bd6348-shared.configuration.txt",
+    "sha256": "fa7dbf16cd118c4339c8ccd990ab824fb3d3fac249e6920be5a024ef2b5d93c5",
+    "evidence": "ffmpeg.exe -buildconf of the shared archive"
   },
   "enabled_stage_recipes": [
     {
       "recipe": "scripts.d/10-mingw-std-threads.sh",
       "SCRIPT_REPO": "https://github.com/meganz/mingw-std-threads.git",
-      "SCRIPT_COMMIT": "c931bac289dd431f1dd30fc4a5d1a7be36668073",
-      "cache_mount": ".cache/downloads/10-mingw-std-threads_f6fe5dc5a067e90cd8b37a748b33962ac2eb09f3b486b287265803070dbf02d2.tar.xz",
-      "evidence": "job-146626237088.log:4389"
+      "SCRIPT_COMMIT": "c931bac289dd431f1dd30fc4a5d1a7be36668073"
     },
     {
       "recipe": "scripts.d/10-mingw.sh",
       "SCRIPT_REPO": "https://git.code.sf.net/p/mingw-w64/mingw-w64.git",
-      "SCRIPT_COMMIT": "41eb042358a52011b35350392130dcdc94a8ead8",
-      "cache_mount": ".cache/downloads/10-mingw_59ef2b7d3bc46ede32aee74bd14dc9b1cb8e5fa8bf0a839edb8e7d9f8d2dd69b.tar.xz",
-      "evidence": "job-146626237088.log:4413"
+      "SCRIPT_COMMIT": "fa932e4a585d459b0bb63ffae29fd74b8a67a24a"
     },
     {
       "recipe": "scripts.d/20-libiconv.sh",
       "SCRIPT_REPO": "https://git.savannah.gnu.org/git/libiconv.git",
-      "SCRIPT_COMMIT": "baaba39736e3b498e1597bf0e5e899b1f753fb01",
+      "SCRIPT_COMMIT": "71d2eed23e94264abb1fff81a2caedff0a6ce170",
       "SCRIPT_REPO2": "https://git.savannah.gnu.org/git/gnulib.git",
-      "SCRIPT_COMMIT2": "f9e4c24e9bf3f878a11505a8d06bec965f0fca02",
+      "SCRIPT_COMMIT2": "8682727b796eb810e023bcdbe9a92f3ae6089952",
       "SCRIPT_MIRROR": "git://git.git.savannah.gnu.org/libiconv.git",
-      "SCRIPT_MIRROR2": "https://github.com/coreutils/gnulib.git",
-      "cache_mount": ".cache/downloads/20-libiconv_403321f6141d08f8b68d604364bfd75ca1faaf5df7c8f3e9eade1f7c33021d66.tar.xz",
-      "evidence": "job-146626237088.log:4398"
+      "SCRIPT_MIRROR2": "https://github.com/coreutils/gnulib.git"
     },
     {
       "recipe": "scripts.d/20-zlib.sh",
       "SCRIPT_REPO": "https://github.com/madler/zlib.git",
-      "SCRIPT_COMMIT": "99623ef7097352da7993ba614161fd6a311e046e",
-      "cache_mount": ".cache/downloads/20-zlib_1f8208a10e33c8bceba8f2d56f7a2de21085f157cf7964d1b62a3de71d3ab099.tar.xz",
-      "evidence": "job-146626237088.log:4173"
+      "SCRIPT_COMMIT": "3a4e51569cbdf19726935cd308e69d395d051935"
     },
     {
       "recipe": "scripts.d/25-fribidi.sh",
       "SCRIPT_REPO": "https://github.com/fribidi/fribidi.git",
-      "SCRIPT_COMMIT": "15393e4937aa95bcf865d92143735746aeb654fa",
-      "cache_mount": ".cache/downloads/25-fribidi_924a7ec7a3bcaf1ffc119726881b5184b9d1b863d6527c9eb8f8f4974c72de11.tar.xz",
-      "evidence": "job-146626237088.log:4224"
+      "SCRIPT_COMMIT": "15393e4937aa95bcf865d92143735746aeb654fa"
     },
     {
       "recipe": "scripts.d/25-gmp.sh",
       "SCRIPT_REPO": "https://github.com/BtbN/gmplib.git",
-      "SCRIPT_COMMIT": "f9095918ead819c0a2340232891b5acac24b8085",
-      "cache_mount": ".cache/downloads/25-gmp_1d5cbab57e558f8c8a2f54ae3db944036f2ee527e62f98267dcce76d44ab6db8.tar.xz",
-      "evidence": "job-146626237088.log:4497"
+      "SCRIPT_COMMIT": "f9095918ead819c0a2340232891b5acac24b8085"
     },
     {
       "recipe": "scripts.d/25-libogg.sh",
       "SCRIPT_REPO": "https://github.com/xiph/ogg.git",
-      "SCRIPT_COMMIT": "06a5e0262cdc28aa4ae6797627a783b5010440f0",
-      "cache_mount": ".cache/downloads/25-libogg_bdea5ee518d129340be457dcc11c2cef63053ac3c827e71311caff1dd3c43339.tar.xz",
-      "evidence": "job-146626237088.log:4479"
+      "SCRIPT_COMMIT": "06a5e0262cdc28aa4ae6797627a783b5010440f0"
     },
     {
       "recipe": "scripts.d/25-libpng.sh",
       "SCRIPT_REPO": "https://github.com/glennrp/libpng.git",
-      "SCRIPT_COMMIT": "5408ee7a2e56555cc4b0acc4051ae241fee38cf3",
-      "cache_mount": ".cache/downloads/25-libpng_b116ca028e8b2e89b20250fa746a61d8b3bcd84e2c835b620e00b3ec7168c1e7.tar.xz",
-      "evidence": "job-146626237088.log:4230"
+      "SCRIPT_COMMIT": "cd08bc1a156bbea2a981977936c7405d985a06f6"
     },
     {
       "recipe": "scripts.d/25-libxml2.sh",
       "SCRIPT_REPO": "https://github.com/GNOME/libxml2.git",
-      "SCRIPT_COMMIT": "21c8223ac091b81d5914c52eb20b1b063e29cb92",
-      "cache_mount": ".cache/downloads/25-libxml2_5cf7714299cc0179cbdfa80f24a5a8c8865e5410f9c37e2fc68e082caf601474.tar.xz",
-      "evidence": "job-146626237088.log:4161"
+      "SCRIPT_COMMIT": "83ef3a465137a5cbddd9a41a3f426ffb105d6510"
     },
     {
       "recipe": "scripts.d/25-openssl.sh",
       "SCRIPT_REPO": "https://github.com/openssl/openssl.git",
       "SCRIPT_COMMIT": "openssl-3.6.5",
-      "SCRIPT_TAGFILTER": "openssl-3.6.*",
-      "cache_mount": ".cache/downloads/25-openssl_8c4985fba3e65ef5a4af4c0669169d8efe76f316f31578ac3c55e270e722d2c1.tar.xz",
-      "evidence": "job-146626237088.log:4146"
+      "SCRIPT_TAGFILTER": "openssl-3.6.*"
     },
     {
       "recipe": "scripts.d/25-xz.sh",
       "SCRIPT_REPO": "https://github.com/tukaani-project/xz.git",
-      "SCRIPT_COMMIT": "f54febc540607b3bdee0a0e6793355df2a7e9f61",
-      "cache_mount": ".cache/downloads/25-xz_daef3ed3e8b06207b56a32643c8090edad0c5dd10dbc130c3432434bbe4ee9b3.tar.xz",
-      "evidence": "job-146626237088.log:4047"
+      "SCRIPT_COMMIT": "59fe283691c0d18793e3aad43cdf45ea700a3972"
     },
     {
       "recipe": "scripts.d/45-brotli.sh",
       "SCRIPT_REPO": "https://github.com/google/brotli.git",
-      "SCRIPT_COMMIT": "3dce8720b74194027c7b4cf42dee5bd159786df5",
-      "cache_mount": ".cache/downloads/45-brotli_ee849c3a347ddacd6612050bb8f0c6e462227eb8d491efe76f28213db0d084b7.tar.xz",
-      "evidence": "job-146626237088.log:4422"
+      "SCRIPT_COMMIT": "eb91887887564007363be8e098a1809bae3967b0"
     },
     {
       "recipe": "scripts.d/45-fonts/25-freetype.sh",
       "SCRIPT_REPO": "https://gitlab.freedesktop.org/freetype/freetype.git",
-      "SCRIPT_COMMIT": "dbb00e529e69a2be629a9ef98498e4f9b188aab1",
-      "cache_mount": ".cache/downloads/25-freetype_8fd04146ad8819b8a82c3fb6be8db214d06276fec9475d7bfdf05a82ed04c7da.tar.xz",
-      "evidence": "job-146626237088.log:4455"
+      "SCRIPT_COMMIT": "84255ea20269cfc0f92fd15cdfcd8afa1e7e9c8c"
     },
     {
       "recipe": "scripts.d/45-fonts/35-fontconfig.sh",
       "SCRIPT_REPO": "https://gitlab.freedesktop.org/fontconfig/fontconfig.git",
-      "SCRIPT_COMMIT": "bb21be622280981392c0335fc22202fbba46d247",
-      "cache_mount": ".cache/downloads/35-fontconfig_596c5e1faeb91e3ead2363dfb00ca42d2630c21b001680f3ca12455023289ada.tar.xz",
-      "evidence": "job-146626237088.log:4098"
+      "SCRIPT_COMMIT": "170b98cfabfb988b9e83b5e2b79f57b1b0e24f7a"
     },
     {
       "recipe": "scripts.d/45-fonts/45-harfbuzz.sh",
       "SCRIPT_REPO": "https://github.com/harfbuzz/harfbuzz.git",
-      "SCRIPT_COMMIT": "8f1a4e0634a35182e5dd04401edcf57acf5eb12e",
-      "cache_mount": ".cache/downloads/45-harfbuzz_bd1d8cff4ddaf7012a50497ea084a1e2c08a4bed59f75bf3b64f06382989ba8f.tar.xz",
-      "evidence": "job-146626237088.log:4005"
+      "SCRIPT_COMMIT": "8b91135df759d0a43ae1774ca9a9f4d2e07eb7fd"
     },
     {
       "recipe": "scripts.d/45-fonts/50-freetype.sh",
       "SCRIPT_REPO": "https://gitlab.freedesktop.org/freetype/freetype.git",
-      "SCRIPT_COMMIT": "dbb00e529e69a2be629a9ef98498e4f9b188aab1",
-      "cache_mount": ".cache/downloads/50-freetype_8fd04146ad8819b8a82c3fb6be8db214d06276fec9475d7bfdf05a82ed04c7da.tar.xz",
-      "evidence": "job-146626237088.log:4320"
+      "SCRIPT_COMMIT": "84255ea20269cfc0f92fd15cdfcd8afa1e7e9c8c"
     },
     {
       "recipe": "scripts.d/45-lcms2.sh",
       "SCRIPT_REPO": "https://github.com/mm2/Little-CMS.git",
-      "SCRIPT_COMMIT": "ed288c301bd85eaabcb9e1ae0f73540c5f129e1e",
-      "cache_mount": ".cache/downloads/45-lcms2_d5ecbf96e7f54f3bf612b93fe91ea030d86f0872ef0eaed074e66b458e92931d.tar.xz",
-      "evidence": "job-146626237088.log:4440"
+      "SCRIPT_COMMIT": "98220431139b5d71a9543fa8505e94846dc8fcdf"
     },
     {
       "recipe": "scripts.d/45-libffi.sh",
       "SCRIPT_REPO": "https://github.com/libffi/libffi.git",
-      "SCRIPT_COMMIT": "de7afe7aa9e8ab7ac36429428a7222caae1e7988",
-      "cache_mount": ".cache/downloads/45-libffi_dd6877169ecc40ae3296aef2c3c6b76adb170b356351d13126a5fff71fe6c5be.tar.xz",
-      "evidence": "job-146626237088.log:4506"
+      "SCRIPT_COMMIT": "720d8f0c4f3f9b22135ab766c47fb5769cfcd41f"
     },
     {
       "recipe": "scripts.d/45-libsamplerate.sh",
       "SCRIPT_REPO": "https://github.com/libsndfile/libsamplerate.git",
-      "SCRIPT_COMMIT": "0844c208f683527c08ea8a80acc13b398aa9c8bf",
-      "cache_mount": ".cache/downloads/45-libsamplerate_0810498d6a2fa7146ea7d224b33501c0e4ea37740e12902f1ffa9ab432f4213c.tar.xz",
-      "evidence": "job-146626237088.log:4488"
+      "SCRIPT_COMMIT": "0844c208f683527c08ea8a80acc13b398aa9c8bf"
     },
     {
       "recipe": "scripts.d/45-libudfread.sh",
       "SCRIPT_REPO": "https://code.videolan.org/videolan/libudfread.git",
-      "SCRIPT_COMMIT": "b0bc6957e7e07d5f35391f210596d9eb71cffdd9",
-      "cache_mount": ".cache/downloads/45-libudfread_fd3762aa44b177492e9294237da9af64f7c2a22b97658e6e2a5395d1ae3a13c0.tar.xz",
-      "evidence": "job-146626237088.log:4092"
+      "SCRIPT_COMMIT": "8394f9d70c83138e87a688b65af07f4caa6119ec"
     },
     {
       "recipe": "scripts.d/45-libunibreak.sh",
       "SCRIPT_REPO": "https://github.com/adah1972/libunibreak.git",
-      "SCRIPT_COMMIT": "ff24f284a567a006c183b3507b6c650d6ec68b94",
-      "cache_mount": ".cache/downloads/45-libunibreak_9840c7d2fbb383ebf040f4f344a24f8885f914fb5a297e6b639c62a4a4114442.tar.xz",
-      "evidence": "job-146626237088.log:4470"
+      "SCRIPT_COMMIT": "9266fa15190eb2017476e6315b5176143a8f80b3"
     },
     {
       "recipe": "scripts.d/45-libvorbis.sh",
       "SCRIPT_REPO": "https://github.com/xiph/vorbis.git",
-      "SCRIPT_COMMIT": "1b75110b5a2754ba1931d82dd83cb822b266a21d",
-      "cache_mount": ".cache/downloads/45-libvorbis_0ab43e5711b2585b0c19dd71023f5852d755c633bda0215caad53dc63c62a644.tar.xz",
-      "evidence": "job-146626237088.log:4476"
+      "SCRIPT_COMMIT": "1b75110b5a2754ba1931d82dd83cb822b266a21d"
     },
     {
       "recipe": "scripts.d/45-opencl.sh",
       "SCRIPT_REPO": "https://github.com/KhronosGroup/OpenCL-Headers.git",
-      "SCRIPT_COMMIT": "82f60316cc142e7b21dc1d8983b26de18858fbd9",
+      "SCRIPT_COMMIT": "7bb4d0f409b4f8087e1a978f67f508d6fe9f2e7f",
       "SCRIPT_REPO2": "https://github.com/KhronosGroup/OpenCL-ICD-Loader.git",
-      "SCRIPT_COMMIT2": "d0be526adb156de7f701024acc811182c984d4c5",
-      "cache_mount": ".cache/downloads/45-opencl_703faf883e8d4622bb1b941c34761053b8240d9e546757a8a0ee56fe32f70ce3.tar.xz",
-      "evidence": "job-146626237088.log:4515"
+      "SCRIPT_COMMIT2": "0681b9e7c4dca4ce378cf09dbf299de28ff545ac"
     },
     {
       "recipe": "scripts.d/45-pcre2.sh",
       "SCRIPT_REPO": "https://github.com/PCRE2Project/pcre2.git",
-      "SCRIPT_COMMIT": "49d26bca00694ae940adde6d8bd056d8bfc168fa",
-      "cache_mount": ".cache/downloads/45-pcre2_98ce5f9abc7a533de38bc41ea9041b3f40b043b8652e392c1a2153ee7f9fa331.tar.xz",
-      "evidence": "job-146626237088.log:4053"
+      "SCRIPT_COMMIT": "4f51bb7a506f8e2c7b89cfe08a8c07c832f5ad50"
     },
     {
       "recipe": "scripts.d/45-pixman.sh",
       "SCRIPT_REPO": "https://gitlab.freedesktop.org/pixman/pixman.git",
-      "SCRIPT_COMMIT": "b88b92e512a33a222e08352e87ff90a57d33c7b5",
-      "cache_mount": ".cache/downloads/45-pixman_a4f16920307ea3cbc2959ae98ff36d8ca366b4d3b9ab8baf8ab4d7ba97348019.tar.xz",
-      "evidence": "job-146626237088.log:4104"
+      "SCRIPT_COMMIT": "b88b92e512a33a222e08352e87ff90a57d33c7b5"
     },
     {
       "recipe": "scripts.d/45-vmaf.sh",
       "SCRIPT_REPO": "https://github.com/Netflix/vmaf.git",
-      "SCRIPT_COMMIT": "cf677baaa039723876fff8c2677164f25102e684",
-      "cache_mount": ".cache/downloads/45-vmaf_cb22395f5ad8546281e11320052f83a787913011e7769855ecd9a20c3b438805.tar.xz",
-      "evidence": "job-146626237088.log:4068"
+      "SCRIPT_COMMIT": "159f2da61118d3b9f20f0ae39cf6bfa7a6057a82"
     },
     {
       "recipe": "scripts.d/45-xxhash.sh",
       "SCRIPT_REPO": "https://github.com/Cyan4973/xxHash.git",
-      "SCRIPT_COMMIT": "2ec67caeb18ec15ae60c0853174331089acddfc0",
-      "cache_mount": ".cache/downloads/45-xxhash_bd6cb2c4a3818a2c9aff0a6e71938353859e5dd853899b68b21f1bf05c93473c.tar.xz",
-      "evidence": "job-146626237088.log:4533"
+      "SCRIPT_COMMIT": "2ec67caeb18ec15ae60c0853174331089acddfc0"
     },
     {
       "recipe": "scripts.d/45-zstd.sh",
       "SCRIPT_REPO": "https://github.com/facebook/zstd.git",
-      "SCRIPT_COMMIT": "de6359d7ea2949afa1407ed2fc2423777ebf1e23",
-      "cache_mount": ".cache/downloads/45-zstd_447488e5d51da4962d3ea1c68f29689578efb51ac7bfa61ea4aa4e2503d7987f.tar.xz",
-      "evidence": "job-146626237088.log:4545"
+      "SCRIPT_COMMIT": "9943ea1f2693dc150750b9b90ab728544431091d"
     },
     {
       "recipe": "scripts.d/47-vulkan/40-vulkan-headers.sh",
       "SCRIPT_REPO": "https://github.com/KhronosGroup/Vulkan-Headers.git",
-      "SCRIPT_COMMIT": "v1.4.368",
-      "SCRIPT_TAGFILTER": "v?.*.*",
-      "cache_mount": ".cache/downloads/40-vulkan-headers_b7a9b005b1ca2170dd27a9184e441380e13ecee1420459d1fe67ae57f4f7dc5b.tar.xz",
-      "evidence": "job-146626237088.log:4518"
+      "SCRIPT_COMMIT": "v1.4.372",
+      "SCRIPT_TAGFILTER": "v?.*.*"
     },
     {
       "recipe": "scripts.d/47-vulkan/45-vulkan-loader.sh",
       "SCRIPT_REPO": "https://github.com/BtbN/Vulkan-Shim-Loader.git",
       "SCRIPT_COMMIT": "65b3936528cd92eb4ea3de485d03f858a3850484",
       "SCRIPT_REPO2": "https://github.com/KhronosGroup/Vulkan-Headers.git",
-      "SCRIPT_COMMIT2": "v1.4.368",
-      "SCRIPT_TAGFILTER2": "v?.*.*",
-      "cache_mount": ".cache/downloads/45-vulkan-loader_070921beefb8c309978a67a1e2685e5db5022a3ed15a8354daea0a8153c67b47.tar.xz",
-      "evidence": "job-146626237088.log:4023"
+      "SCRIPT_COMMIT2": "v1.4.372",
+      "SCRIPT_TAGFILTER2": "v?.*.*"
     },
     {
       "recipe": "scripts.d/47-vulkan/50-shaderc.sh",
       "SCRIPT_REPO": "https://github.com/google/shaderc.git",
-      "SCRIPT_COMMIT": "05814952134d09f8b54ae925afe578fc341cf6c1",
-      "cache_mount": ".cache/downloads/50-shaderc_9a157e54724b4499a3af1eab37a7d8b6da37c236fbf8917cb118adc75ed5cea7.tar.xz",
-      "evidence": "job-146626237088.log:4428"
+      "SCRIPT_COMMIT": "3a6c74a0bd91523d55f9b7a134a5e87a353743c1"
     },
     {
       "recipe": "scripts.d/47-vulkan/55-spirv-cross.sh",
       "SCRIPT_REPO": "https://github.com/KhronosGroup/SPIRV-Cross.git",
-      "SCRIPT_COMMIT": "57e4efcc84112abcd426dc5ec248b5339bee04f2",
-      "cache_mount": ".cache/downloads/55-spirv-cross_8877def49401ef91048ae6cd5b111f9941463f362aca4045efd3f5f015705139.tar.xz",
-      "evidence": "job-146626237088.log:4128"
+      "SCRIPT_COMMIT": "41c2648c7d1d45b9c97922af2f6ad75e26802c29"
     },
     {
       "recipe": "scripts.d/47-vulkan/60-spirv-headers.sh",
       "SCRIPT_REPO": "https://github.com/KhronosGroup/SPIRV-Headers.git",
-      "SCRIPT_COMMIT": "5c6004e758e0c80185ef2cee93ae5c10fa342a5b",
-      "cache_mount": ".cache/downloads/60-spirv-headers_fa97c71552c767fe86d0ba1d3e0430a5c4b4cc328e1edaa309deb9cccdc0ac02.tar.xz",
-      "evidence": "job-146626237088.log:4236"
+      "SCRIPT_COMMIT": "ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e"
     },
     {
       "recipe": "scripts.d/50-amf.sh",
       "SCRIPT_REPO": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git",
-      "SCRIPT_COMMIT": "57ee0cfb0e1a08d9041f77435653794c1b012be0",
-      "cache_mount": ".cache/downloads/50-amf_0a3d21afc1753f7c9484a2ede293000bc3129fbdd3dcd942ebe98ff7c59c9fed.tar.xz",
-      "evidence": "job-146626237088.log:3987"
+      "SCRIPT_COMMIT": "57ee0cfb0e1a08d9041f77435653794c1b012be0"
     },
     {
       "recipe": "scripts.d/50-aom.sh",
       "SCRIPT_REPO": "https://aomedia.googlesource.com/aom",
-      "SCRIPT_COMMIT": "aac27b8f291ed449fac576bcce0ad0ca189be851",
-      "cache_mount": ".cache/downloads/50-aom_ade4a77dbc4f7f48f203200b943b707f2edb9f8f83a31e36be3a7e9ba2085971.tar.xz",
-      "evidence": "job-146626237088.log:4587"
+      "SCRIPT_COMMIT": "e0998479b3383b3e7f1cc62b5d8d44594e99287e"
     },
     {
       "recipe": "scripts.d/50-chromaprint.sh",
       "SCRIPT_REPO": "https://github.com/acoustid/chromaprint.git",
-      "SCRIPT_COMMIT": "3b38c100022bdfb49be7797c4828a476f1621d55",
-      "cache_mount": ".cache/downloads/50-chromaprint_79d7c7c976ae5fe8caf2f98804282f4517c7e7366a05287d4a46893593abe42e.tar.xz",
-      "evidence": "job-146626237088.log:4437"
+      "SCRIPT_COMMIT": "3b38c100022bdfb49be7797c4828a476f1621d55"
     },
     {
       "recipe": "scripts.d/50-dav1d.sh",
       "SCRIPT_REPO": "https://code.videolan.org/videolan/dav1d.git",
-      "SCRIPT_COMMIT": "6c7bee685677fd997a431302be4fea8ea4017606",
-      "cache_mount": ".cache/downloads/50-dav1d_7ffa7ae20ca42b5edc47c2380ad699ab0445d386946c41be05b9d7a4e3f1be54.tar.xz",
-      "evidence": "job-146626237088.log:4353"
+      "SCRIPT_COMMIT": "5d6387559f488f5f5216b8d057a917979c768e2b"
     },
     {
       "recipe": "scripts.d/50-ffnvcodec.sh",
@@ -301,1999 +221,299 @@
       "SCRIPT_REPO3": "https://github.com/FFmpeg/nv-codec-headers.git",
       "SCRIPT_COMMIT3": "833faee5f7b8d3f56444347c587f4aed11ee213f",
       "SCRIPT_BRANCH2": "sdk/13.0",
-      "SCRIPT_BRANCH3": "sdk/11.1",
-      "cache_mount": ".cache/downloads/50-ffnvcodec_cb0ed43b23374c3bfc7beedfb32a54f07d7c9e226849ff5b3fe68525c052dbb1.tar.xz",
-      "evidence": "job-146626237088.log:4368"
+      "SCRIPT_BRANCH3": "sdk/11.1"
     },
     {
       "recipe": "scripts.d/50-gme.sh",
       "SCRIPT_REPO": "https://github.com/libgme/game-music-emu.git",
-      "SCRIPT_COMMIT": "8238afd9503a59ffcec0e2685584d5ce819ad7c6",
-      "cache_mount": ".cache/downloads/50-gme_48ac90ef353516d12b8a47213782914821c429dd9f82099d79df79a82ed8c246.tar.xz",
-      "evidence": "job-146626237088.log:4131"
+      "SCRIPT_COMMIT": "579fc3b64ae20fe3c1adbd4561c44c9f222136b9"
     },
     {
       "recipe": "scripts.d/50-kvazaar.sh",
       "SCRIPT_REPO": "https://github.com/ultravideo/kvazaar.git",
-      "SCRIPT_COMMIT": "ec7562da7f5971f9fa3f984db358371e74bf3c7d",
-      "cache_mount": ".cache/downloads/50-kvazaar_4b26b5f3277dec582c0f0e6d11464b280679f2cea6312fa58958af0c55c7eedd.tar.xz",
-      "evidence": "job-146626237088.log:4374"
+      "SCRIPT_COMMIT": "e5f407fb94639e54ad9be62013d692dd0445fbbf"
     },
     {
       "recipe": "scripts.d/50-lcevcdec.sh",
       "SCRIPT_REPO": "https://github.com/v-novaltd/LCEVCdec.git",
-      "SCRIPT_COMMIT": "e295d8438ba554bc541fb269baa9cbd567b626a8",
-      "cache_mount": ".cache/downloads/50-lcevcdec_5effbd3dfde9c8a34161fe63f3d2719f719f753d673214bab0af28a82717f400.tar.xz",
-      "evidence": "job-146626237088.log:4542"
+      "SCRIPT_COMMIT": "86aa4348d8418b04e25dba622bb74d57639a7dfb"
     },
     {
       "recipe": "scripts.d/50-libaribb24.sh",
       "SCRIPT_REPO": "https://github.com/nkoriyama/aribb24.git",
-      "SCRIPT_COMMIT": "5e9be272f96e00f15a2f3c5f8ba7e124862aec38",
-      "cache_mount": ".cache/downloads/50-libaribb24_3dd74ffb861f7ef9133dab074b9845408d84ebc49db9aee5d91829efba6d52ce.tar.xz",
-      "evidence": "job-146626237088.log:4395"
+      "SCRIPT_COMMIT": "5e9be272f96e00f15a2f3c5f8ba7e124862aec38"
     },
     {
       "recipe": "scripts.d/50-libaribcaption.sh",
       "SCRIPT_REPO": "https://github.com/xqq/libaribcaption.git",
-      "SCRIPT_COMMIT": "d59c9d6403645dd7e8098b02b887a6723b15259b",
-      "cache_mount": ".cache/downloads/50-libaribcaption_0a0d5fec72319a6cbe8fb7e19cfe1d4cae7adccf28af0ad37479b60609e19cbf.tar.xz",
-      "evidence": "job-146626237088.log:4356"
+      "SCRIPT_COMMIT": "f1fb3be467dab1418a114439e2e74924d93bfbb0"
     },
     {
       "recipe": "scripts.d/50-libass.sh",
       "SCRIPT_REPO": "https://github.com/libass/libass.git",
-      "SCRIPT_COMMIT": "21b5a54fceff49c126c201d4b51c6445287a5072",
-      "cache_mount": ".cache/downloads/50-libass_011032146164e8e7c81ddfec8e6c59188307499c526e5178c25c27b6987b1db8.tar.xz",
-      "evidence": "job-146626237088.log:4308"
+      "SCRIPT_COMMIT": "cd8fce77b7d7886cee431d8a8b168779df518596"
     },
     {
       "recipe": "scripts.d/50-libbluray.sh",
       "SCRIPT_REPO": "https://code.videolan.org/videolan/libbluray.git",
-      "SCRIPT_COMMIT": "4613535451af402c6d72665e8cd88be1b29c9158",
-      "cache_mount": ".cache/downloads/50-libbluray_a1a442d109f9d870cbf1476c1b5e866e0c037080b2a6394cc0b7fc70f5c4248b.tar.xz",
-      "evidence": "job-146626237088.log:4029"
+      "SCRIPT_COMMIT": "c0aaaab2150192aa329dd11c5531db545e5d902b"
     },
     {
       "recipe": "scripts.d/50-libcurl/40-libpsl.sh",
       "SCRIPT_REPO": "https://github.com/rockdaboot/libpsl.git",
-      "SCRIPT_COMMIT": "88331dae18f1824ab033f7e77880cf65814fc21a",
+      "SCRIPT_COMMIT": "06ea770deae17bb2bd4551d3390fe2ef53826a22",
       "SCRIPT_REPO2": "https://github.com/publicsuffix/list.git",
-      "SCRIPT_COMMIT2": "ee4f2faaca9387a7cf3d433e68484b82c9542543",
-      "cache_mount": ".cache/downloads/40-libpsl_d75e45f208ca7cee1ab547a3bfde9164e7df831db7a12b5cf103e220fd680ab5.tar.xz",
-      "evidence": "job-146626237088.log:4566"
+      "SCRIPT_COMMIT2": "fb7b2f6c14cfb03225337305b59adbc9a0fadc1e"
     },
     {
       "recipe": "scripts.d/50-libcurl/40-nghttp2.sh",
       "SCRIPT_REPO": "https://github.com/nghttp2/nghttp2.git",
-      "SCRIPT_COMMIT": "c785bf23f9d77966085ae1b32717f3e8c8d12090",
-      "cache_mount": ".cache/downloads/40-nghttp2_e5958680090d7df2ad2f8bfccd5ea652492418a98c98a1c1b364e814ec130939.tar.xz",
-      "evidence": "job-146626237088.log:4317"
+      "SCRIPT_COMMIT": "9abd276f53fe5d92642bd9cdd1209340b9abf300"
     },
     {
       "recipe": "scripts.d/50-libcurl/40-nghttp3.sh",
       "SCRIPT_REPO": "https://github.com/ngtcp2/nghttp3.git",
-      "SCRIPT_COMMIT": "e06a63ac6a0267149b480cd7fe04c8ea9a366d9e",
-      "cache_mount": ".cache/downloads/40-nghttp3_90e01537f4943f047e5ca41f95b7a757a0a206bf09022c3df5bb385012dbe741.tar.xz",
-      "evidence": "job-146626237088.log:4383"
+      "SCRIPT_COMMIT": "9f2c6106d253655de74b3ac5283e5be36100c90a"
     },
     {
       "recipe": "scripts.d/50-libcurl/40-ngtcp2.sh",
       "SCRIPT_REPO": "https://github.com/ngtcp2/ngtcp2.git",
-      "SCRIPT_COMMIT": "9595a0dda7990b95cc2ff728d2524d7db0a8b7f3",
-      "cache_mount": ".cache/downloads/40-ngtcp2_432eeadcc0919c19ca67e0337741f41ed86d5ef53f535a2eddcf3668c0f4fd4a.tar.xz",
-      "evidence": "job-146626237088.log:4578"
+      "SCRIPT_COMMIT": "560ed2ec1ecc30c853a46da203276734f86e136a"
     },
     {
       "recipe": "scripts.d/50-libcurl/50-libcurl.sh",
       "SCRIPT_REPO": "https://github.com/curl/curl.git",
-      "SCRIPT_COMMIT": "d999cc6c6bb1f73ca60593355e522f97240317ad",
-      "cache_mount": ".cache/downloads/50-libcurl_3a585480bc030759175508f44f558953b3d6153f6dd79102df7498dc3f40fd1a.tar.xz",
-      "evidence": "job-146626237088.log:4158"
+      "SCRIPT_COMMIT": "94d770a2381180ae43a2e9a747a513a36face97d"
     },
     {
       "recipe": "scripts.d/50-libjxl/50-libjxl.sh",
       "SCRIPT_REPO": "https://github.com/libjxl/libjxl.git",
-      "SCRIPT_COMMIT": "a14f4e0ff32c07cbd19eae144c850e8bbfee2261",
-      "cache_mount": ".cache/downloads/50-libjxl_ecdfbc56c22185bcf82280a2d56c3361391f5cb03ffd4ba911f380d47aeef662.tar.xz",
-      "evidence": "job-146626237088.log:4281"
+      "SCRIPT_COMMIT": "191cf7e134add38459a460624ddb5fe7a16a176c"
     },
     {
       "recipe": "scripts.d/50-libmp3lame.sh",
       "SCRIPT_REPO": "https://svn.code.sf.net/p/lame/svn/trunk/lame",
-      "SCRIPT_REV": "7153",
-      "cache_mount": ".cache/downloads/50-libmp3lame_a24c1634c6ccd9eea0519b83a13699d7d639a77d88294981d11b50d70e210908.tar.xz",
-      "evidence": "job-146626237088.log:4026"
+      "SCRIPT_REV": "7175"
     },
     {
       "recipe": "scripts.d/50-libopus.sh",
       "SCRIPT_REPO": "https://github.com/xiph/opus.git",
-      "SCRIPT_COMMIT": "f1afc4222aff7c5456d27581ec618ae64158fbe1",
-      "cache_mount": ".cache/downloads/50-libopus_9ee57fc0404b5eae613d212b173865a697da171de9c2dd1ea41db5fc26cc9399.tar.xz",
-      "evidence": "job-146626237088.log:4125"
+      "SCRIPT_COMMIT": "02ba31e11009478dfde4a0604f2e56a8cefd7548"
     },
     {
       "recipe": "scripts.d/50-libplacebo.sh",
       "SCRIPT_REPO": "https://code.videolan.org/videolan/libplacebo.git",
-      "SCRIPT_COMMIT": "e608e5b799b6515af2689fddbbed66ffae7b724c",
-      "cache_mount": ".cache/downloads/50-libplacebo_2731032033ed53298570a009ccad08948e672e617705e693f9f644d4004f8460.tar.xz",
-      "evidence": "job-146626237088.log:4215"
+      "SCRIPT_COMMIT": "aaafef9d3f42daadb89511a04a83f6355443abae"
     },
     {
       "recipe": "scripts.d/50-librist/40-mbedtls.sh",
       "SCRIPT_REPO": "https://github.com/ARMmbed/mbedtls.git",
       "SCRIPT_COMMIT": "v4.3.0",
-      "SCRIPT_TAGFILTER": "v4.*",
-      "cache_mount": ".cache/downloads/40-mbedtls_82469976d7658ed31db477842607bd4036948e91b6b555b6cc497a042e487877.tar.xz",
-      "evidence": "job-146626237088.log:4311"
+      "SCRIPT_TAGFILTER": "v4.*"
     },
     {
       "recipe": "scripts.d/50-librist/50-librist.sh",
       "SCRIPT_REPO": "https://code.videolan.org/rist/librist.git",
-      "SCRIPT_COMMIT": "a911bee8904d88beb1ccd3349ff9a3de1cadc1a6",
-      "cache_mount": ".cache/downloads/50-librist_ee7a7c65a88bd5d13769d9c7f2903ee5faba358eb233b3bd469ed8d731add4f8.tar.xz",
-      "evidence": "job-146626237088.log:4245"
+      "SCRIPT_COMMIT": "3f2755d1e0946a256553f024b3d438587ee78ede"
     },
     {
       "recipe": "scripts.d/50-librsvg/10-glib.sh",
       "SCRIPT_REPO": "https://github.com/GNOME/glib.git",
-      "SCRIPT_COMMIT": "5cf924587ed152260d85c6ca8733546bcad5ee42",
-      "cache_mount": ".cache/downloads/10-glib_69bfe787bee2a03cad908f5094afe051c9f80060fb0064f53d3e52612f5d186d.tar.xz",
-      "evidence": "job-146626237088.log:4548"
+      "SCRIPT_COMMIT": "e712095f35f4f4d6398eece956869268b8c7c17c"
     },
     {
       "recipe": "scripts.d/50-librsvg/20-cairo.sh",
       "SCRIPT_REPO": "https://gitlab.freedesktop.org/cairo/cairo.git",
-      "SCRIPT_COMMIT": "07adef44b00a9765e9bdb92c4e6f3772debc83c2",
-      "cache_mount": ".cache/downloads/20-cairo_e310758cea3334a40e6e1307b9111c2e8f2bfa30704d466cb2462acf2397579f.tar.xz",
-      "evidence": "job-146626237088.log:4554"
+      "SCRIPT_COMMIT": "2b02ee86bd1595c1a354ec676324f7a323189fd3"
     },
     {
       "recipe": "scripts.d/50-librsvg/30-pango.sh",
       "SCRIPT_REPO": "https://github.com/GNOME/pango.git",
-      "SCRIPT_COMMIT": "6bd640fdbdfe4d751cc17e0fff25caa6a372d303",
-      "cache_mount": ".cache/downloads/30-pango_5c9c98c4c5b83e696a401f8881ef20b4ebc4a42e59ccc1b2d2cf2695a3923c3c.tar.xz",
-      "evidence": "job-146626237088.log:4581"
+      "SCRIPT_COMMIT": "f6fbb7cc45e577fa95c95ee434282613b87822a7"
     },
     {
       "recipe": "scripts.d/50-librsvg/99-librsvg.sh",
       "SCRIPT_REPO": "https://github.com/GNOME/librsvg.git",
-      "SCRIPT_COMMIT": "a6ab2529560de5e17551a9ca3ed9e8a9b9bc9a2e",
-      "cache_mount": ".cache/downloads/99-librsvg_0eb8f4ae45540d8c81fc8df65958c5d11bf9c25ebcc91b45b1039214312413da.tar.xz",
-      "evidence": "job-146626237088.log:4557"
+      "SCRIPT_COMMIT": "96cfcc3fd91df21ba982117dc8459f293837c908"
     },
     {
       "recipe": "scripts.d/50-libssh.sh",
       "SCRIPT_REPO": "https://gitlab.com/libssh/libssh-mirror.git",
-      "SCRIPT_COMMIT": "5138d46fd3b844d525b05938bf55a6d0d924c8d2",
-      "cache_mount": ".cache/downloads/50-libssh_eb8de089b2e83cc071bf45db1ef1eebe4401deb060b00dd7e22761ee8d659c61.tar.xz",
-      "evidence": "job-146626237088.log:4443"
+      "SCRIPT_COMMIT": "61243d661d938c8aada4983039ec05ce31822b2d"
     },
     {
       "recipe": "scripts.d/50-libtheora.sh",
       "SCRIPT_REPO": "https://github.com/xiph/theora.git",
-      "SCRIPT_COMMIT": "28fd5ec77f0ad0e07a371cef1047828116f6bd8a",
-      "cache_mount": ".cache/downloads/50-libtheora_c5b1505081f2493a61c94a64ef8eef6de9b851447fab834bd5f9b6e35ee1d008.tar.xz",
-      "evidence": "job-146626237088.log:4359"
+      "SCRIPT_COMMIT": "28fd5ec77f0ad0e07a371cef1047828116f6bd8a"
     },
     {
       "recipe": "scripts.d/50-libvpx.sh",
       "SCRIPT_REPO": "https://chromium.googlesource.com/webm/libvpx",
-      "SCRIPT_COMMIT": "7e000a41a7727d5b9477dbbe5727431560d6a16c",
-      "cache_mount": ".cache/downloads/50-libvpx_d15d0ce16e430fee3b9fa7a3f180a47e4b2e63a62f28fb34fb796ff723863930.tar.xz",
-      "evidence": "job-146626237088.log:4446"
+      "SCRIPT_COMMIT": "58d53b38c782b67b774b31a4701cfb0890aa6c40"
     },
     {
       "recipe": "scripts.d/50-libwebp.sh",
       "SCRIPT_REPO": "https://chromium.googlesource.com/webm/libwebp",
-      "SCRIPT_COMMIT": "67b8354c37d21f36d6d5cdd027ca0bcf94d3243d",
-      "cache_mount": ".cache/downloads/50-libwebp_c9a1c295bca1b9cb993ec0c0ae8ef946f0f9c6ef0c334502f63f329b9a586cc1.tar.xz",
-      "evidence": "job-146626237088.log:4419"
+      "SCRIPT_COMMIT": "7dbad401961690e1803006f638add386ac38e6c4"
     },
     {
       "recipe": "scripts.d/50-libzmq.sh",
       "SCRIPT_REPO": "https://github.com/zeromq/libzmq.git",
-      "SCRIPT_COMMIT": "46493370217ac135246617fa2f6ac819d8b61bfc",
-      "cache_mount": ".cache/downloads/50-libzmq_e68f6ea67cc2e84e0b320f3a4b5538dc90d97142264dc310dd8bbcb5f989d9e2.tar.xz",
-      "evidence": "job-146626237088.log:4050"
+      "SCRIPT_COMMIT": "46493370217ac135246617fa2f6ac819d8b61bfc"
     },
     {
       "recipe": "scripts.d/50-lilv/96-lv2.sh",
       "SCRIPT_REPO": "https://github.com/lv2/lv2.git",
-      "SCRIPT_COMMIT": "3c57dae600a5ad8d05acd53ee3490f7d91cb7be6",
-      "cache_mount": ".cache/downloads/96-lv2_1833e554a5a1760aa41062569225bbb9856f09f3c23d37301074d82a17b0624e.tar.xz",
-      "evidence": "job-146626237088.log:4551"
+      "SCRIPT_COMMIT": "3c57dae600a5ad8d05acd53ee3490f7d91cb7be6"
     },
     {
       "recipe": "scripts.d/50-lilv/96-serd.sh",
       "SCRIPT_REPO": "https://github.com/drobilla/serd.git",
-      "SCRIPT_COMMIT": "b621b0bc790d1e8102d3138ead16b974ddda8432",
-      "cache_mount": ".cache/downloads/96-serd_85b62adf2841ea334e53cfaa67c987132eccf786c439583d021b39de09bb3f70.tar.xz",
-      "evidence": "job-146626237088.log:4020"
+      "SCRIPT_COMMIT": "3c7e7b1c1376083c4236e95f13e4f495dfb2e5cc"
     },
     {
       "recipe": "scripts.d/50-lilv/96-zix.sh",
       "SCRIPT_REPO": "https://github.com/drobilla/zix.git",
-      "SCRIPT_COMMIT": "17d632393f5addb6fa24dda2927b96515407cca7",
-      "cache_mount": ".cache/downloads/96-zix_21e780c9ab8c0f8067c36bb53b76fcabc2dd828153b3f1ab082ed44281f62d13.tar.xz",
-      "evidence": "job-146626237088.log:4191"
+      "SCRIPT_COMMIT": "3a026cd65b26eba0c8c60c7f8fdaa9acd97ba4b6"
     },
     {
       "recipe": "scripts.d/50-lilv/97-sord.sh",
       "SCRIPT_REPO": "https://github.com/drobilla/sord.git",
-      "SCRIPT_COMMIT": "4b5232bb91e7f2f1b84df384494d073fabbcd312",
-      "cache_mount": ".cache/downloads/97-sord_6ef433b3c59e64a645002e31f929dfec02cbd979f0d70b5373173e1ca217125d.tar.xz",
-      "evidence": "job-146626237088.log:4572"
+      "SCRIPT_COMMIT": "4b5232bb91e7f2f1b84df384494d073fabbcd312"
     },
     {
       "recipe": "scripts.d/50-lilv/98-sratom.sh",
       "SCRIPT_REPO": "https://github.com/lv2/sratom.git",
-      "SCRIPT_COMMIT": "9e8ee84eed502e6030ce8bb49694fd28542b08fc",
-      "cache_mount": ".cache/downloads/98-sratom_a7e01a157b247bfecbce4a5c63016fa503ddd5703ffc208af3f81805a7d30535.tar.xz",
-      "evidence": "job-146626237088.log:4377"
+      "SCRIPT_COMMIT": "9e8ee84eed502e6030ce8bb49694fd28542b08fc"
     },
     {
       "recipe": "scripts.d/50-lilv/99-lilv.sh",
       "SCRIPT_REPO": "https://github.com/lv2/lilv.git",
-      "SCRIPT_COMMIT": "4b8f30055fa5cb4134a2eb45fc1555bc04289314",
-      "cache_mount": ".cache/downloads/99-lilv_0543a3c15e7971c2371260e51aad5ead6ffbc7a539de39540a906ebf944d829d.tar.xz",
-      "evidence": "job-146626237088.log:4299"
+      "SCRIPT_COMMIT": "4b8f30055fa5cb4134a2eb45fc1555bc04289314"
     },
     {
       "recipe": "scripts.d/50-onevpl.sh",
       "SCRIPT_REPO": "https://github.com/intel/libvpl.git",
-      "SCRIPT_COMMIT": "412c5cffe3022d5ebb8a955c3b30afe7bd2e3929",
-      "cache_mount": ".cache/downloads/50-onevpl_d2340b2351e126f6afa5d4f9357313ad40d6a34072f983e5fb61a1c2c2cc9926.tar.xz",
-      "evidence": "job-146626237088.log:4380"
+      "SCRIPT_COMMIT": "ec718e8ede859f16d29c3cdeba3a3025031bc83d"
     },
     {
       "recipe": "scripts.d/50-openal.sh",
       "SCRIPT_REPO": "https://github.com/kcat/openal-soft.git",
-      "SCRIPT_COMMIT": "0609c8df5848040a13d67d790ac65ed95fad265f",
-      "cache_mount": ".cache/downloads/50-openal_d0ee74236cdc86a1482a7b06a022390abd20fe848b6e03ba1fad17c90471ded0.tar.xz",
-      "evidence": "job-146626237088.log:4233"
+      "SCRIPT_COMMIT": "a4e571f67b1a0315d31585aea88609260d7402ab"
     },
     {
       "recipe": "scripts.d/50-openapv.sh",
       "SCRIPT_REPO": "https://github.com/AcademySoftwareFoundation/openapv.git",
-      "SCRIPT_COMMIT": "3f0291391dbb1fbc27229b2543aad4ce778b0d72",
-      "cache_mount": ".cache/downloads/50-openapv_4ea0b15bda68ed7422640bd3558d7d79b4152a134e32ea2462c64514a16615f3.tar.xz",
-      "evidence": "job-146626237088.log:4431"
+      "SCRIPT_COMMIT": "c1d5c27c43b38345d9caa4fab23fb77384ec5179"
     },
     {
       "recipe": "scripts.d/50-opencore-amr.sh",
       "SCRIPT_REPO": "https://git.code.sf.net/p/opencore-amr/code",
-      "SCRIPT_COMMIT": "7dba8c32238418ce0b316a852b2224df586ca896",
-      "cache_mount": ".cache/downloads/50-opencore-amr_5d7ec3b8ffdd0f32309a659256916e3286724f08acf0f625a4b4f1f9c17ebf7c.tar.xz",
-      "evidence": "job-146626237088.log:4209"
+      "SCRIPT_COMMIT": "7dba8c32238418ce0b316a852b2224df586ca896"
     },
     {
       "recipe": "scripts.d/50-openh264.sh",
       "SCRIPT_REPO": "https://github.com/cisco/openh264.git",
-      "SCRIPT_COMMIT": "1bca62311e447fd9c39fc93de2c4b96cd5ce971c",
-      "cache_mount": ".cache/downloads/50-openh264_a190744ec7bc191b9c0665346cb53732657397a33da8e7f6399d135ad681dc9d.tar.xz",
-      "evidence": "job-146626237088.log:4089"
+      "SCRIPT_COMMIT": "d6f1960cdd746f6dc2702d90a4162d483b932782"
     },
     {
       "recipe": "scripts.d/50-openjpeg.sh",
       "SCRIPT_REPO": "https://github.com/uclouvain/openjpeg.git",
-      "SCRIPT_COMMIT": "8314119b067c0fc77834731168daaebd379fdb12",
-      "cache_mount": ".cache/downloads/50-openjpeg_b35ab3ef10d52ce49eb8146e05af61e7560bf3b18aa2dd750cb5b083079caac4.tar.xz",
-      "evidence": "job-146626237088.log:4407"
+      "SCRIPT_COMMIT": "8314119b067c0fc77834731168daaebd379fdb12"
     },
     {
       "recipe": "scripts.d/50-openmpt.sh",
       "SCRIPT_REPO": "https://github.com/OpenMPT/openmpt.git",
-      "SCRIPT_COMMIT": "ad7ba02b3fd1212e65cca02c41476af4368491ce",
-      "cache_mount": ".cache/downloads/50-openmpt_80e3bda8740b8055c9db8b0a551d6da2f70002b9d19eefc7c5d840812b473710.tar.xz",
-      "evidence": "job-146626237088.log:4203"
+      "SCRIPT_COMMIT": "816a028e2c5c26ad49819b49ee4c04c2c324e35f"
     },
     {
       "recipe": "scripts.d/50-rav1e.sh",
       "SCRIPT_REPO": "https://github.com/xiph/rav1e.git",
-      "SCRIPT_COMMIT": "31435de9d76fddd38f6dcc31d4014574cebb2092",
-      "cache_mount": ".cache/downloads/50-rav1e_b2d3a4caec12576416c156eb16b4f83433caf3dc3a8270ed0bfe4fb74098dd54.tar.xz",
-      "evidence": "job-146626237088.log:4329"
+      "SCRIPT_COMMIT": "31435de9d76fddd38f6dcc31d4014574cebb2092"
     },
     {
       "recipe": "scripts.d/50-sdl.sh",
       "SCRIPT_REPO": "https://github.com/libsdl-org/SDL.git",
-      "SCRIPT_COMMIT": "fe30456e94e89ef2cab50172121bffb7f7f50830",
-      "SCRIPT_BRANCH": "SDL2",
-      "cache_mount": ".cache/downloads/50-sdl_6c48f7858dad9dbc5a165fd057239052abab29e235383141635bae4213613508.tar.xz",
-      "evidence": "job-146626237088.log:4269"
+      "SCRIPT_COMMIT": "e6b2d02cab7a6e0948a607deeb9bcca795cc43f1",
+      "SCRIPT_BRANCH": "SDL2"
     },
     {
       "recipe": "scripts.d/50-snappy.sh",
       "SCRIPT_REPO": "https://github.com/google/snappy.git",
-      "SCRIPT_COMMIT": "946606459314e55d029c85f9a8c46f8809467f0f",
-      "cache_mount": ".cache/downloads/50-snappy_321fc33fe352fb12cdc2e61068884fd17af73bdbdf1592ca3f509a9fbe7dc318.tar.xz",
-      "evidence": "job-146626237088.log:4344"
+      "SCRIPT_COMMIT": "946606459314e55d029c85f9a8c46f8809467f0f"
     },
     {
       "recipe": "scripts.d/50-soxr.sh",
       "SCRIPT_REPO": "https://git.code.sf.net/p/soxr/code",
-      "SCRIPT_COMMIT": "945b592b70470e29f917f4de89b4281fbbd540c0",
-      "cache_mount": ".cache/downloads/50-soxr_d24c000584012b62b406f09325af85575932219b972b87ab3e2b1037bdc97c6a.tar.xz",
-      "evidence": "job-146626237088.log:4251"
+      "SCRIPT_COMMIT": "945b592b70470e29f917f4de89b4281fbbd540c0"
     },
     {
       "recipe": "scripts.d/50-srt.sh",
       "SCRIPT_REPO": "https://github.com/Haivision/srt.git",
-      "SCRIPT_COMMIT": "23af65f7dafb0f65b80312b859f80aeece557924",
-      "cache_mount": ".cache/downloads/50-srt_c2c4430c44fde3976ff919a7dd84e2717d3bcd062e48d2a3687eb9a266404105.tar.xz",
-      "evidence": "job-146626237088.log:4065"
+      "SCRIPT_COMMIT": "562958a9947b6fb08cdd5cf4a5b6698dcd7afa36"
     },
     {
       "recipe": "scripts.d/50-svtav1.sh",
       "SCRIPT_REPO": "https://github.com/AOMediaCodec/SVT-AV1.git",
-      "SCRIPT_COMMIT": "5fdf6b2f373bd96256bb6b45f892077b1b4431d9",
-      "cache_mount": ".cache/downloads/50-svtav1_39af65cdcf7144a6624639a3681e4d37c7f29dc03fd8df65d3b676acc098bdc7.tar.xz",
-      "evidence": "job-146626237088.log:4482"
+      "SCRIPT_COMMIT": "997cac9ccb55ca91e763019df61d89e5981a490e"
     },
     {
       "recipe": "scripts.d/50-twolame.sh",
       "SCRIPT_REPO": "https://github.com/njh/twolame.git",
-      "SCRIPT_COMMIT": "6fced852d4d5cfad58cf9dbe3ea619b08e87d398",
-      "cache_mount": ".cache/downloads/50-twolame_b034b56f3c8caa730922980b6e8aca15c6f3b46e3fa98d3229c337aeb7858f71.tar.xz",
-      "evidence": "job-146626237088.log:4536"
+      "SCRIPT_COMMIT": "8715b3b365ea2294d0c86b341c6e03960e35ede1"
     },
     {
       "recipe": "scripts.d/50-uavs3d.sh",
       "SCRIPT_REPO": "https://github.com/uavs3/uavs3d.git",
-      "SCRIPT_COMMIT": "0e20d2c291853f196c68922a264bcd8471d75b68",
-      "cache_mount": ".cache/downloads/50-uavs3d_f5c1983f0fc2360d5846298e08a8f89f2f345caa3beb83100ca9b48eff5ded6b.tar.xz",
-      "evidence": "job-146626237088.log:4212"
+      "SCRIPT_COMMIT": "0e20d2c291853f196c68922a264bcd8471d75b68"
     },
     {
       "recipe": "scripts.d/50-vaapi/50-libva.sh",
       "SCRIPT_REPO": "https://github.com/intel/libva.git",
-      "SCRIPT_COMMIT": "f052e984e0c8bf10784198cc311b23c567b1367f",
-      "cache_mount": ".cache/downloads/50-libva_12e3a5b0a3669406b4688f3654f98f2f2973e69b901b6d9e933d6a616f59f300.tar.xz",
-      "evidence": "job-146626237088.log:4194"
+      "SCRIPT_COMMIT": "ef55beca983c7a6b0fa43ca6ae45a5a8e27a5a42"
     },
     {
       "recipe": "scripts.d/50-vapoursynth.sh",
       "SCRIPT_REPO": "https://github.com/vapoursynth/vapoursynth.git",
       "SCRIPT_COMMIT": "R82",
-      "SCRIPT_TAGFILTER": "R[0-9][0-9]",
-      "cache_mount": ".cache/downloads/50-vapoursynth_f4eee5d1a9eee892e98591d1d5f16b2996098e481920a44246d39a1535e0ef19.tar.xz",
-      "evidence": "job-146626237088.log:4122"
+      "SCRIPT_TAGFILTER": "R[0-9][0-9]"
     },
     {
       "recipe": "scripts.d/50-vvenc.sh",
       "SCRIPT_REPO": "https://github.com/fraunhoferhhi/vvenc.git",
-      "SCRIPT_COMMIT": "7804c92e133983e5d81c88d0ae642201d73ee457",
-      "cache_mount": ".cache/downloads/50-vvenc_62c703cb836193bf30f68c8dc95bdce4826409c347aa6ae6dd8bba9d0501bb46.tar.xz",
-      "evidence": "job-146626237088.log:4365"
+      "SCRIPT_COMMIT": "529cef5f31baf6cf3cdd602c701e6314548164e7"
     },
     {
       "recipe": "scripts.d/50-zimg.sh",
       "SCRIPT_REPO": "https://github.com/sekrit-twc/zimg.git",
-      "SCRIPT_COMMIT": "67e0603271c080e22c8429856dd4a8a56587e61e",
-      "cache_mount": ".cache/downloads/50-zimg_7ac9b5905a13db62bae8b61a2a7b3806f25a5f3e173cc0c6c79edf9f38d8b437.tar.xz",
-      "evidence": "job-146626237088.log:4140"
-    }
-  ],
-  "actual_source_cache_mounts": [
-    ".cache/downloads/10-glib_69bfe787bee2a03cad908f5094afe051c9f80060fb0064f53d3e52612f5d186d.tar.xz",
-    ".cache/downloads/10-mingw-std-threads_f6fe5dc5a067e90cd8b37a748b33962ac2eb09f3b486b287265803070dbf02d2.tar.xz",
-    ".cache/downloads/10-mingw_59ef2b7d3bc46ede32aee74bd14dc9b1cb8e5fa8bf0a839edb8e7d9f8d2dd69b.tar.xz",
-    ".cache/downloads/20-cairo_e310758cea3334a40e6e1307b9111c2e8f2bfa30704d466cb2462acf2397579f.tar.xz",
-    ".cache/downloads/20-libiconv_403321f6141d08f8b68d604364bfd75ca1faaf5df7c8f3e9eade1f7c33021d66.tar.xz",
-    ".cache/downloads/20-zlib_1f8208a10e33c8bceba8f2d56f7a2de21085f157cf7964d1b62a3de71d3ab099.tar.xz",
-    ".cache/downloads/25-freetype_8fd04146ad8819b8a82c3fb6be8db214d06276fec9475d7bfdf05a82ed04c7da.tar.xz",
-    ".cache/downloads/25-fribidi_924a7ec7a3bcaf1ffc119726881b5184b9d1b863d6527c9eb8f8f4974c72de11.tar.xz",
-    ".cache/downloads/25-gmp_1d5cbab57e558f8c8a2f54ae3db944036f2ee527e62f98267dcce76d44ab6db8.tar.xz",
-    ".cache/downloads/25-libogg_bdea5ee518d129340be457dcc11c2cef63053ac3c827e71311caff1dd3c43339.tar.xz",
-    ".cache/downloads/25-libpng_b116ca028e8b2e89b20250fa746a61d8b3bcd84e2c835b620e00b3ec7168c1e7.tar.xz",
-    ".cache/downloads/25-libxml2_5cf7714299cc0179cbdfa80f24a5a8c8865e5410f9c37e2fc68e082caf601474.tar.xz",
-    ".cache/downloads/25-openssl_8c4985fba3e65ef5a4af4c0669169d8efe76f316f31578ac3c55e270e722d2c1.tar.xz",
-    ".cache/downloads/25-xz_daef3ed3e8b06207b56a32643c8090edad0c5dd10dbc130c3432434bbe4ee9b3.tar.xz",
-    ".cache/downloads/30-pango_5c9c98c4c5b83e696a401f8881ef20b4ebc4a42e59ccc1b2d2cf2695a3923c3c.tar.xz",
-    ".cache/downloads/35-fontconfig_596c5e1faeb91e3ead2363dfb00ca42d2630c21b001680f3ca12455023289ada.tar.xz",
-    ".cache/downloads/40-libpsl_d75e45f208ca7cee1ab547a3bfde9164e7df831db7a12b5cf103e220fd680ab5.tar.xz",
-    ".cache/downloads/40-mbedtls_82469976d7658ed31db477842607bd4036948e91b6b555b6cc497a042e487877.tar.xz",
-    ".cache/downloads/40-nghttp2_e5958680090d7df2ad2f8bfccd5ea652492418a98c98a1c1b364e814ec130939.tar.xz",
-    ".cache/downloads/40-nghttp3_90e01537f4943f047e5ca41f95b7a757a0a206bf09022c3df5bb385012dbe741.tar.xz",
-    ".cache/downloads/40-ngtcp2_432eeadcc0919c19ca67e0337741f41ed86d5ef53f535a2eddcf3668c0f4fd4a.tar.xz",
-    ".cache/downloads/40-vulkan-headers_b7a9b005b1ca2170dd27a9184e441380e13ecee1420459d1fe67ae57f4f7dc5b.tar.xz",
-    ".cache/downloads/45-brotli_ee849c3a347ddacd6612050bb8f0c6e462227eb8d491efe76f28213db0d084b7.tar.xz",
-    ".cache/downloads/45-harfbuzz_bd1d8cff4ddaf7012a50497ea084a1e2c08a4bed59f75bf3b64f06382989ba8f.tar.xz",
-    ".cache/downloads/45-lcms2_d5ecbf96e7f54f3bf612b93fe91ea030d86f0872ef0eaed074e66b458e92931d.tar.xz",
-    ".cache/downloads/45-libffi_dd6877169ecc40ae3296aef2c3c6b76adb170b356351d13126a5fff71fe6c5be.tar.xz",
-    ".cache/downloads/45-libsamplerate_0810498d6a2fa7146ea7d224b33501c0e4ea37740e12902f1ffa9ab432f4213c.tar.xz",
-    ".cache/downloads/45-libudfread_fd3762aa44b177492e9294237da9af64f7c2a22b97658e6e2a5395d1ae3a13c0.tar.xz",
-    ".cache/downloads/45-libunibreak_9840c7d2fbb383ebf040f4f344a24f8885f914fb5a297e6b639c62a4a4114442.tar.xz",
-    ".cache/downloads/45-libvorbis_0ab43e5711b2585b0c19dd71023f5852d755c633bda0215caad53dc63c62a644.tar.xz",
-    ".cache/downloads/45-opencl_703faf883e8d4622bb1b941c34761053b8240d9e546757a8a0ee56fe32f70ce3.tar.xz",
-    ".cache/downloads/45-pcre2_98ce5f9abc7a533de38bc41ea9041b3f40b043b8652e392c1a2153ee7f9fa331.tar.xz",
-    ".cache/downloads/45-pixman_a4f16920307ea3cbc2959ae98ff36d8ca366b4d3b9ab8baf8ab4d7ba97348019.tar.xz",
-    ".cache/downloads/45-vmaf_cb22395f5ad8546281e11320052f83a787913011e7769855ecd9a20c3b438805.tar.xz",
-    ".cache/downloads/45-vulkan-loader_070921beefb8c309978a67a1e2685e5db5022a3ed15a8354daea0a8153c67b47.tar.xz",
-    ".cache/downloads/45-xxhash_bd6cb2c4a3818a2c9aff0a6e71938353859e5dd853899b68b21f1bf05c93473c.tar.xz",
-    ".cache/downloads/45-zstd_447488e5d51da4962d3ea1c68f29689578efb51ac7bfa61ea4aa4e2503d7987f.tar.xz",
-    ".cache/downloads/50-amf_0a3d21afc1753f7c9484a2ede293000bc3129fbdd3dcd942ebe98ff7c59c9fed.tar.xz",
-    ".cache/downloads/50-aom_ade4a77dbc4f7f48f203200b943b707f2edb9f8f83a31e36be3a7e9ba2085971.tar.xz",
-    ".cache/downloads/50-chromaprint_79d7c7c976ae5fe8caf2f98804282f4517c7e7366a05287d4a46893593abe42e.tar.xz",
-    ".cache/downloads/50-dav1d_7ffa7ae20ca42b5edc47c2380ad699ab0445d386946c41be05b9d7a4e3f1be54.tar.xz",
-    ".cache/downloads/50-ffnvcodec_cb0ed43b23374c3bfc7beedfb32a54f07d7c9e226849ff5b3fe68525c052dbb1.tar.xz",
-    ".cache/downloads/50-freetype_8fd04146ad8819b8a82c3fb6be8db214d06276fec9475d7bfdf05a82ed04c7da.tar.xz",
-    ".cache/downloads/50-gme_48ac90ef353516d12b8a47213782914821c429dd9f82099d79df79a82ed8c246.tar.xz",
-    ".cache/downloads/50-kvazaar_4b26b5f3277dec582c0f0e6d11464b280679f2cea6312fa58958af0c55c7eedd.tar.xz",
-    ".cache/downloads/50-lcevcdec_5effbd3dfde9c8a34161fe63f3d2719f719f753d673214bab0af28a82717f400.tar.xz",
-    ".cache/downloads/50-libaribb24_3dd74ffb861f7ef9133dab074b9845408d84ebc49db9aee5d91829efba6d52ce.tar.xz",
-    ".cache/downloads/50-libaribcaption_0a0d5fec72319a6cbe8fb7e19cfe1d4cae7adccf28af0ad37479b60609e19cbf.tar.xz",
-    ".cache/downloads/50-libass_011032146164e8e7c81ddfec8e6c59188307499c526e5178c25c27b6987b1db8.tar.xz",
-    ".cache/downloads/50-libbluray_a1a442d109f9d870cbf1476c1b5e866e0c037080b2a6394cc0b7fc70f5c4248b.tar.xz",
-    ".cache/downloads/50-libcurl_3a585480bc030759175508f44f558953b3d6153f6dd79102df7498dc3f40fd1a.tar.xz",
-    ".cache/downloads/50-libjxl_ecdfbc56c22185bcf82280a2d56c3361391f5cb03ffd4ba911f380d47aeef662.tar.xz",
-    ".cache/downloads/50-libmp3lame_a24c1634c6ccd9eea0519b83a13699d7d639a77d88294981d11b50d70e210908.tar.xz",
-    ".cache/downloads/50-libopus_9ee57fc0404b5eae613d212b173865a697da171de9c2dd1ea41db5fc26cc9399.tar.xz",
-    ".cache/downloads/50-libplacebo_2731032033ed53298570a009ccad08948e672e617705e693f9f644d4004f8460.tar.xz",
-    ".cache/downloads/50-librist_ee7a7c65a88bd5d13769d9c7f2903ee5faba358eb233b3bd469ed8d731add4f8.tar.xz",
-    ".cache/downloads/50-libssh_eb8de089b2e83cc071bf45db1ef1eebe4401deb060b00dd7e22761ee8d659c61.tar.xz",
-    ".cache/downloads/50-libtheora_c5b1505081f2493a61c94a64ef8eef6de9b851447fab834bd5f9b6e35ee1d008.tar.xz",
-    ".cache/downloads/50-libva_12e3a5b0a3669406b4688f3654f98f2f2973e69b901b6d9e933d6a616f59f300.tar.xz",
-    ".cache/downloads/50-libvpx_d15d0ce16e430fee3b9fa7a3f180a47e4b2e63a62f28fb34fb796ff723863930.tar.xz",
-    ".cache/downloads/50-libwebp_c9a1c295bca1b9cb993ec0c0ae8ef946f0f9c6ef0c334502f63f329b9a586cc1.tar.xz",
-    ".cache/downloads/50-libzmq_e68f6ea67cc2e84e0b320f3a4b5538dc90d97142264dc310dd8bbcb5f989d9e2.tar.xz",
-    ".cache/downloads/50-onevpl_d2340b2351e126f6afa5d4f9357313ad40d6a34072f983e5fb61a1c2c2cc9926.tar.xz",
-    ".cache/downloads/50-openal_d0ee74236cdc86a1482a7b06a022390abd20fe848b6e03ba1fad17c90471ded0.tar.xz",
-    ".cache/downloads/50-openapv_4ea0b15bda68ed7422640bd3558d7d79b4152a134e32ea2462c64514a16615f3.tar.xz",
-    ".cache/downloads/50-opencore-amr_5d7ec3b8ffdd0f32309a659256916e3286724f08acf0f625a4b4f1f9c17ebf7c.tar.xz",
-    ".cache/downloads/50-openh264_a190744ec7bc191b9c0665346cb53732657397a33da8e7f6399d135ad681dc9d.tar.xz",
-    ".cache/downloads/50-openjpeg_b35ab3ef10d52ce49eb8146e05af61e7560bf3b18aa2dd750cb5b083079caac4.tar.xz",
-    ".cache/downloads/50-openmpt_80e3bda8740b8055c9db8b0a551d6da2f70002b9d19eefc7c5d840812b473710.tar.xz",
-    ".cache/downloads/50-rav1e_b2d3a4caec12576416c156eb16b4f83433caf3dc3a8270ed0bfe4fb74098dd54.tar.xz",
-    ".cache/downloads/50-sdl_6c48f7858dad9dbc5a165fd057239052abab29e235383141635bae4213613508.tar.xz",
-    ".cache/downloads/50-shaderc_9a157e54724b4499a3af1eab37a7d8b6da37c236fbf8917cb118adc75ed5cea7.tar.xz",
-    ".cache/downloads/50-snappy_321fc33fe352fb12cdc2e61068884fd17af73bdbdf1592ca3f509a9fbe7dc318.tar.xz",
-    ".cache/downloads/50-soxr_d24c000584012b62b406f09325af85575932219b972b87ab3e2b1037bdc97c6a.tar.xz",
-    ".cache/downloads/50-srt_c2c4430c44fde3976ff919a7dd84e2717d3bcd062e48d2a3687eb9a266404105.tar.xz",
-    ".cache/downloads/50-svtav1_39af65cdcf7144a6624639a3681e4d37c7f29dc03fd8df65d3b676acc098bdc7.tar.xz",
-    ".cache/downloads/50-twolame_b034b56f3c8caa730922980b6e8aca15c6f3b46e3fa98d3229c337aeb7858f71.tar.xz",
-    ".cache/downloads/50-uavs3d_f5c1983f0fc2360d5846298e08a8f89f2f345caa3beb83100ca9b48eff5ded6b.tar.xz",
-    ".cache/downloads/50-vapoursynth_f4eee5d1a9eee892e98591d1d5f16b2996098e481920a44246d39a1535e0ef19.tar.xz",
-    ".cache/downloads/50-vvenc_62c703cb836193bf30f68c8dc95bdce4826409c347aa6ae6dd8bba9d0501bb46.tar.xz",
-    ".cache/downloads/50-zimg_7ac9b5905a13db62bae8b61a2a7b3806f25a5f3e173cc0c6c79edf9f38d8b437.tar.xz",
-    ".cache/downloads/55-spirv-cross_8877def49401ef91048ae6cd5b111f9941463f362aca4045efd3f5f015705139.tar.xz",
-    ".cache/downloads/60-spirv-headers_fa97c71552c767fe86d0ba1d3e0430a5c4b4cc328e1edaa309deb9cccdc0ac02.tar.xz",
-    ".cache/downloads/96-lv2_1833e554a5a1760aa41062569225bbb9856f09f3c23d37301074d82a17b0624e.tar.xz",
-    ".cache/downloads/96-serd_85b62adf2841ea334e53cfaa67c987132eccf786c439583d021b39de09bb3f70.tar.xz",
-    ".cache/downloads/96-zix_21e780c9ab8c0f8067c36bb53b76fcabc2dd828153b3f1ab082ed44281f62d13.tar.xz",
-    ".cache/downloads/97-sord_6ef433b3c59e64a645002e31f929dfec02cbd979f0d70b5373173e1ca217125d.tar.xz",
-    ".cache/downloads/98-sratom_a7e01a157b247bfecbce4a5c63016fa503ddd5703ffc208af3f81805a7d30535.tar.xz",
-    ".cache/downloads/99-librsvg_0eb8f4ae45540d8c81fc8df65958c5d11bf9c25ebcc91b45b1039214312413da.tar.xz",
-    ".cache/downloads/99-lilv_0543a3c15e7971c2371260e51aad5ead6ffbc7a539de39540a906ebf944d829d.tar.xz"
-  ],
-  "original_image_platform_manifest": "sha256:998065dc224e8807278ab61e42832670bcc98df669f16350551f84c346efc66c",
-  "ffmpeg_job_pulled_image_index": "sha256:0d3df4b0182e28a139fa43ce82d7b3eda7535d25b624276e69337e4774854f05",
-  "image_digests": [
-    {
-      "reference": "docker.io/moby/buildkit:buildx-stable-1",
-      "role": "BuildKit image pulled by the base job",
-      "digest": "sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
-      "evidence": "job-146624182067.log:293"
-    },
-    {
-      "reference": "docker.io/moby/buildkit:buildx-stable-1",
-      "role": "BuildKit image pulled by the variant image job",
-      "digest": "sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
-      "evidence": "job-146626237088.log:294"
-    },
-    {
-      "reference": "ghcr.io/ffmpeg-builds/ffmpeg-builds/base:latest",
-      "role": "parent image resolved by the win64 base build",
-      "digest": "sha256:8c91bfbbd362248fe4cf24d02cac0ff50066ca591bdf1f2609fc9e9d2515793d",
-      "evidence": "job-146624182067.log:663"
-    },
-    {
-      "reference": "ghcr.io/ffmpeg-builds/ffmpeg-builds/base:latest",
-      "role": "image pulled for source-cache preparation",
-      "digest": "sha256:8c91bfbbd362248fe4cf24d02cac0ff50066ca591bdf1f2609fc9e9d2515793d",
-      "evidence": "job-146626237088.log:1176"
-    },
-    {
-      "reference": "ghcr.io/ffmpeg-builds/ffmpeg-builds/base-win64:latest-x86",
-      "role": "win64 base platform manifest pushed",
-      "digest": "sha256:6bf27c63ce35a2c044d7954ce9b7922f6d0fabcfceaccca544eb7623b5d3a418",
-      "evidence": "job-146624182067.log:725"
-    },
-    {
-      "reference": "ghcr.io/ffmpeg-builds/ffmpeg-builds/base-win64:latest-x86",
-      "role": "win64 base image config",
-      "digest": "sha256:bc07e9d5b889b92714a5b2c5de18b6afe68923aece8843017f68badc576b4e3d",
-      "evidence": "job-146624182067.log:723"
-    },
-    {
-      "reference": "ghcr.io/ffmpeg-builds/ffmpeg-builds/base-win64:latest",
-      "role": "base image resolved by the win64 variant build",
-      "digest": "sha256:3706e35a0fd33d6278246a9b5dd2307cc1dbdcdad355cdb8b89804f8d4e1dcf5",
-      "evidence": "job-146626237088.log:3968"
-    },
-    {
-      "reference": "ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl-shared-9.1:latest-x86",
-      "role": "variant platform manifest pushed",
-      "digest": "sha256:998065dc224e8807278ab61e42832670bcc98df669f16350551f84c346efc66c",
-      "evidence": "job-146626237088.log:4942"
-    },
-    {
-      "reference": "ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl-shared-9.1:latest-x86",
-      "role": "variant image config",
-      "digest": "sha256:eb411a1f3cd1f8403b06271261465bb355b4af025c6da6681c79adfaab888636",
-      "evidence": "job-146626237088.log:4939"
-    },
-    {
-      "reference": "ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl-shared-9.1:latest",
-      "role": "image index pulled by the FFmpeg build job",
-      "digest": "sha256:0d3df4b0182e28a139fa43ce82d7b3eda7535d25b624276e69337e4774854f05",
-      "evidence": "job-146633036083.log:266"
-    }
-  ],
-  "source_delivery": [
-    {
-      "component": "mingw-std-threads",
-      "repository": "https://github.com/meganz/mingw-std-threads.git",
-      "pin": "c931bac289dd431f1dd30fc4a5d1a7be36668073",
-      "recipes": [
-        "scripts.d/10-mingw-std-threads.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/10-mingw-std-threads/mingw-std-threads-c931bac289dd431f1dd30fc4a5d1a7be36668073.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "ba9e29a67bf3ec13f1cace6a217c0f8876bef8431b5172aadcd565e684b47af6",
-      "bytes": 163840
-    },
-    {
-      "component": "mingw",
-      "repository": "https://git.code.sf.net/p/mingw-w64/mingw-w64.git",
-      "pin": "41eb042358a52011b35350392130dcdc94a8ead8",
-      "recipes": [
-        "scripts.d/10-mingw.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/10-mingw/mingw-41eb042358a52011b35350392130dcdc94a8ead8.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "65d609ec6c82500644a11147032b633725c4428c415440ad6eb4b22e9f2f5cc8",
-      "bytes": 141240320
-    },
-    {
-      "component": "libiconv",
-      "repository": "https://git.savannah.gnu.org/git/libiconv.git",
-      "pin": "baaba39736e3b498e1597bf0e5e899b1f753fb01",
-      "recipes": [
-        "scripts.d/20-libiconv.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/20-libiconv/libiconv-baaba39736e3b498e1597bf0e5e899b1f753fb01.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "d3d37e811fff43dd719ceeef2bc2f39ffe7580b30027d4aa0021c660d07f2b76",
-      "bytes": 18012160
-    },
-    {
-      "component": "zlib",
-      "repository": "https://github.com/madler/zlib.git",
-      "pin": "99623ef7097352da7993ba614161fd6a311e046e",
-      "recipes": [
-        "scripts.d/20-zlib.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/20-zlib/zlib-99623ef7097352da7993ba614161fd6a311e046e.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "a2a719a6d3a39caedc51ec8cb36b443abd56a4109ce9cac72b5ab86bd36b6f4b",
-      "bytes": 3870720
-    },
-    {
-      "component": "fribidi",
-      "repository": "https://github.com/fribidi/fribidi.git",
-      "pin": "15393e4937aa95bcf865d92143735746aeb654fa",
-      "recipes": [
-        "scripts.d/25-fribidi.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/25-fribidi/fribidi-15393e4937aa95bcf865d92143735746aeb654fa.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "5b60d1764b31f132cb29b865447306bbe9d045f5f0ca1f6ea62013b279d69dd0",
-      "bytes": 17991680
-    },
-    {
-      "component": "gmp",
-      "repository": "https://github.com/BtbN/gmplib.git",
-      "pin": "f9095918ead819c0a2340232891b5acac24b8085",
-      "recipes": [
-        "scripts.d/25-gmp.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/25-gmp/gmp-f9095918ead819c0a2340232891b5acac24b8085.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "3fdad69b5a8b97d37beb6506c73acf7ce5fee9cefdfd0cf07ccc9ee7d1f3cefa",
-      "bytes": 14376960
-    },
-    {
-      "component": "libogg",
-      "repository": "https://github.com/xiph/ogg.git",
-      "pin": "06a5e0262cdc28aa4ae6797627a783b5010440f0",
-      "recipes": [
-        "scripts.d/25-libogg.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/25-libogg/libogg-06a5e0262cdc28aa4ae6797627a783b5010440f0.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "70dd98d565d7d851c204ee69a61da5c056ca50d603aceb45520fca33e5c634a6",
-      "bytes": 839680
-    },
-    {
-      "component": "libpng",
-      "repository": "https://github.com/glennrp/libpng.git",
-      "pin": "5408ee7a2e56555cc4b0acc4051ae241fee38cf3",
-      "recipes": [
-        "scripts.d/25-libpng.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/25-libpng/libpng-5408ee7a2e56555cc4b0acc4051ae241fee38cf3.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "6e313224a45cd7416537f225691a2ff2065f3233982800773ad7f6a88dcb773b",
-      "bytes": 4853760
-    },
-    {
-      "component": "libxml2",
-      "repository": "https://github.com/GNOME/libxml2.git",
-      "pin": "21c8223ac091b81d5914c52eb20b1b063e29cb92",
-      "recipes": [
-        "scripts.d/25-libxml2.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/25-libxml2/libxml2-21c8223ac091b81d5914c52eb20b1b063e29cb92.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "c6188ccf65eb582482e71a6b786dbf4d2551d170ec71c3f688d1f594712293f1",
-      "bytes": 23439360
-    },
-    {
-      "component": "openssl",
-      "repository": "https://github.com/openssl/openssl.git",
-      "pin": "openssl-3.6.5",
-      "recipes": [
-        "scripts.d/25-openssl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/25-openssl/openssl-openssl-3.6.5.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "2bf8bf650821323970d597dfd5f7e49c04b405d7774a36c24ebc39085b2cbc71",
-      "bytes": 140195840
-    },
-    {
-      "component": "xz",
-      "repository": "https://github.com/tukaani-project/xz.git",
-      "pin": "f54febc540607b3bdee0a0e6793355df2a7e9f61",
-      "recipes": [
-        "scripts.d/25-xz.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/25-xz/xz-f54febc540607b3bdee0a0e6793355df2a7e9f61.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "a485941eaf88a4f5bde2c098a73e59270ce36039568992522461801fe92ee0aa",
-      "bytes": 7792640
-    },
-    {
-      "component": "brotli",
-      "repository": "https://github.com/google/brotli.git",
-      "pin": "3dce8720b74194027c7b4cf42dee5bd159786df5",
-      "recipes": [
-        "scripts.d/45-brotli.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-brotli/brotli-3dce8720b74194027c7b4cf42dee5bd159786df5.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "289c266e4fd5a9cd74fa738fe7fe31316bea4a9620b3c44bbbef7a78a58c69fc",
-      "bytes": 3153920
-    },
-    {
-      "component": "freetype",
-      "repository": "https://gitlab.freedesktop.org/freetype/freetype.git",
-      "pin": "dbb00e529e69a2be629a9ef98498e4f9b188aab1",
-      "recipes": [
-        "scripts.d/45-fonts/25-freetype.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/25-freetype/freetype-dbb00e529e69a2be629a9ef98498e4f9b188aab1.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "87d9fb37268c0a5f5106fd1a440abdc80606a87b77a29cb8184997debda20246",
-      "bytes": 12154880
-    },
-    {
-      "component": "fontconfig",
-      "repository": "https://gitlab.freedesktop.org/fontconfig/fontconfig.git",
-      "pin": "bb21be622280981392c0335fc22202fbba46d247",
-      "recipes": [
-        "scripts.d/45-fonts/35-fontconfig.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/35-fontconfig/fontconfig-bb21be622280981392c0335fc22202fbba46d247.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "c17a245baa145da76fca932ac0ea68271a79b88102b74229bcf980f74eb821d2",
-      "bytes": 3799040
-    },
-    {
-      "component": "harfbuzz",
-      "repository": "https://github.com/harfbuzz/harfbuzz.git",
-      "pin": "8f1a4e0634a35182e5dd04401edcf57acf5eb12e",
-      "recipes": [
-        "scripts.d/45-fonts/45-harfbuzz.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-harfbuzz/harfbuzz-8f1a4e0634a35182e5dd04401edcf57acf5eb12e.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "050ce3ad17d7505a83fddabce8e25e33e0f978387e77562aace88182d71d7844",
-      "bytes": 109977600
-    },
-    {
-      "component": "freetype",
-      "repository": "https://gitlab.freedesktop.org/freetype/freetype.git",
-      "pin": "dbb00e529e69a2be629a9ef98498e4f9b188aab1",
-      "recipes": [
-        "scripts.d/45-fonts/50-freetype.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-freetype/freetype-dbb00e529e69a2be629a9ef98498e4f9b188aab1.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "87d9fb37268c0a5f5106fd1a440abdc80606a87b77a29cb8184997debda20246",
-      "bytes": 12154880
-    },
-    {
-      "component": "lcms2",
-      "repository": "https://github.com/mm2/Little-CMS.git",
-      "pin": "ed288c301bd85eaabcb9e1ae0f73540c5f129e1e",
-      "recipes": [
-        "scripts.d/45-lcms2.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-lcms2/lcms2-ed288c301bd85eaabcb9e1ae0f73540c5f129e1e.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "d34c3eb12841322f6e8fd6b4f531346d0dab5739db7054c6fe307a219a18aa95",
-      "bytes": 11560960
-    },
-    {
-      "component": "libffi",
-      "repository": "https://github.com/libffi/libffi.git",
-      "pin": "de7afe7aa9e8ab7ac36429428a7222caae1e7988",
-      "recipes": [
-        "scripts.d/45-libffi.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-libffi/libffi-de7afe7aa9e8ab7ac36429428a7222caae1e7988.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "4c7f0ef143c4ef4b850c095dc9dabd16b498b864c9dd99be7cffdbd45640601e",
-      "bytes": 3624960
-    },
-    {
-      "component": "libsamplerate",
-      "repository": "https://github.com/libsndfile/libsamplerate.git",
-      "pin": "0844c208f683527c08ea8a80acc13b398aa9c8bf",
-      "recipes": [
-        "scripts.d/45-libsamplerate.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-libsamplerate/libsamplerate-0844c208f683527c08ea8a80acc13b398aa9c8bf.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "3e4e477fa07e244f706b0e39f3ca81f490d13ef4f5272c593e80f58cd606bbb5",
-      "bytes": 10434560
-    },
-    {
-      "component": "libudfread",
-      "repository": "https://code.videolan.org/videolan/libudfread.git",
-      "pin": "b0bc6957e7e07d5f35391f210596d9eb71cffdd9",
-      "recipes": [
-        "scripts.d/45-libudfread.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-libudfread/libudfread-b0bc6957e7e07d5f35391f210596d9eb71cffdd9.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "0724392cec7ac1a7f481613819e9673b42617cecfbf5a5d8ae84974fa4aa21b5",
-      "bytes": 573440
-    },
-    {
-      "component": "libunibreak",
-      "repository": "https://github.com/adah1972/libunibreak.git",
-      "pin": "ff24f284a567a006c183b3507b6c650d6ec68b94",
-      "recipes": [
-        "scripts.d/45-libunibreak.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-libunibreak/libunibreak-ff24f284a567a006c183b3507b6c650d6ec68b94.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "d67a2b666df8c8c76bc0f3fc6a169bb0df24634e634274b26fe1fa0b0c849e50",
-      "bytes": 4608000
-    },
-    {
-      "component": "libvorbis",
-      "repository": "https://github.com/xiph/vorbis.git",
-      "pin": "1b75110b5a2754ba1931d82dd83cb822b266a21d",
-      "recipes": [
-        "scripts.d/45-libvorbis.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-libvorbis/libvorbis-1b75110b5a2754ba1931d82dd83cb822b266a21d.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "6418128aa77a06cfc6644f926771dfa0f2a8306f1d590adfeb560f70375f06f6",
-      "bytes": 5130240
-    },
-    {
-      "component": "opencl",
-      "repository": "https://github.com/KhronosGroup/OpenCL-Headers.git",
-      "pin": "82f60316cc142e7b21dc1d8983b26de18858fbd9",
-      "recipes": [
-        "scripts.d/45-opencl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-opencl/opencl-82f60316cc142e7b21dc1d8983b26de18858fbd9.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "1f41fc7a487e5e137898ac097351bcad7b1edbd2ea2199d7f6461df58b626992",
-      "bytes": 645120
-    },
-    {
-      "component": "pcre2",
-      "repository": "https://github.com/PCRE2Project/pcre2.git",
-      "pin": "49d26bca00694ae940adde6d8bd056d8bfc168fa",
-      "recipes": [
-        "scripts.d/45-pcre2.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-pcre2/pcre2-49d26bca00694ae940adde6d8bd056d8bfc168fa.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "03ccf68cdb00865b35aa62086670b7668088b2d3af8cd0f97f3ac6a2b102ed5a",
-      "bytes": 21114880
-    },
-    {
-      "component": "pixman",
-      "repository": "https://gitlab.freedesktop.org/pixman/pixman.git",
-      "pin": "b88b92e512a33a222e08352e87ff90a57d33c7b5",
-      "recipes": [
-        "scripts.d/45-pixman.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-pixman/pixman-b88b92e512a33a222e08352e87ff90a57d33c7b5.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "2d119be29c0bef22c7e399edf130c7ee28212fecdff208c2cab500243620b2d2",
-      "bytes": 3409920
-    },
-    {
-      "component": "vmaf",
-      "repository": "https://github.com/Netflix/vmaf.git",
-      "pin": "cf677baaa039723876fff8c2677164f25102e684",
-      "recipes": [
-        "scripts.d/45-vmaf.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-vmaf/vmaf-cf677baaa039723876fff8c2677164f25102e684.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "af9aa27b883fb740e0cfffb454d7b5efe9cfd79946410aac76c26868539630ea",
-      "bytes": 33105920
-    },
-    {
-      "component": "xxhash",
-      "repository": "https://github.com/Cyan4973/xxHash.git",
-      "pin": "2ec67caeb18ec15ae60c0853174331089acddfc0",
-      "recipes": [
-        "scripts.d/45-xxhash.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-xxhash/xxhash-2ec67caeb18ec15ae60c0853174331089acddfc0.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "1dff3161da37e963961d2e730948264e67da22ac8d8519213d1829e2ab4dd755",
-      "bytes": 5990400
-    },
-    {
-      "component": "zstd",
-      "repository": "https://github.com/facebook/zstd.git",
-      "pin": "de6359d7ea2949afa1407ed2fc2423777ebf1e23",
-      "recipes": [
-        "scripts.d/45-zstd.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-zstd/zstd-de6359d7ea2949afa1407ed2fc2423777ebf1e23.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "c632139548c09b7592007051b87d50da6706e8665f31eba34e482258334eb574",
-      "bytes": 9338880
-    },
-    {
-      "component": "vulkan-headers",
-      "repository": "https://github.com/KhronosGroup/Vulkan-Headers.git",
-      "pin": "v1.4.368",
-      "recipes": [
-        "scripts.d/47-vulkan/40-vulkan-headers.sh",
-        "scripts.d/47-vulkan/45-vulkan-loader.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/40-vulkan-headers/vulkan-headers-v1.4.368.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "bd52a15a46747b1ca2917cc2559462ce704f4df19840807d70e31beb135da398",
-      "bytes": 42741760
-    },
-    {
-      "component": "vulkan-loader",
-      "repository": "https://github.com/BtbN/Vulkan-Shim-Loader.git",
-      "pin": "65b3936528cd92eb4ea3de485d03f858a3850484",
-      "recipes": [
-        "scripts.d/47-vulkan/45-vulkan-loader.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-vulkan-loader/vulkan-loader-65b3936528cd92eb4ea3de485d03f858a3850484.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "8a41034fe63e98f5021ac9094b8729ce99906a743c81e1d69e07e8b58a2b2a2b",
-      "bytes": 20480
-    },
-    {
-      "component": "shaderc",
-      "repository": "https://github.com/google/shaderc.git",
-      "pin": "05814952134d09f8b54ae925afe578fc341cf6c1",
-      "recipes": [
-        "scripts.d/47-vulkan/50-shaderc.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-shaderc/shaderc-05814952134d09f8b54ae925afe578fc341cf6c1.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "660fedc758df1fdeba0ccee743b379337a8282939c1731f3c2fc346b422101b6",
-      "bytes": 1474560
-    },
-    {
-      "component": "spirv-cross",
-      "repository": "https://github.com/KhronosGroup/SPIRV-Cross.git",
-      "pin": "57e4efcc84112abcd426dc5ec248b5339bee04f2",
-      "recipes": [
-        "scripts.d/47-vulkan/55-spirv-cross.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/55-spirv-cross/spirv-cross-57e4efcc84112abcd426dc5ec248b5339bee04f2.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "edeff9d227cc6897ba9ec9143e12c54d337520cae93e5df07b70c8f5a72e0754",
-      "bytes": 16732160
-    },
-    {
-      "component": "spirv-headers",
-      "repository": "https://github.com/KhronosGroup/SPIRV-Headers.git",
-      "pin": "5c6004e758e0c80185ef2cee93ae5c10fa342a5b",
-      "recipes": [
-        "scripts.d/47-vulkan/60-spirv-headers.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/60-spirv-headers/spirv-headers-5c6004e758e0c80185ef2cee93ae5c10fa342a5b.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "b52ea416869a951f5b0539c52b476c34703f749c05db780b1eff62abe8f214cb",
-      "bytes": 4311040
-    },
-    {
-      "component": "amf",
-      "repository": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git",
-      "pin": "57ee0cfb0e1a08d9041f77435653794c1b012be0",
-      "recipes": [
-        "scripts.d/50-amf.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-amf/amf-57ee0cfb0e1a08d9041f77435653794c1b012be0.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "80ac8b33da5252c8b418f020c149ec9eaa1e4284122d99f4944b8b896b4959fb",
-      "bytes": 1974036480
-    },
-    {
-      "component": "aom",
-      "repository": "https://aomedia.googlesource.com/aom",
-      "pin": "aac27b8f291ed449fac576bcce0ad0ca189be851",
-      "recipes": [
-        "scripts.d/50-aom.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-aom/aom-aac27b8f291ed449fac576bcce0ad0ca189be851.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "4d7607d53798398f86d235a6b7e3241ab75b6f5deb2724839bb37608e1ca5263",
-      "bytes": 40980480
-    },
-    {
-      "component": "chromaprint",
-      "repository": "https://github.com/acoustid/chromaprint.git",
-      "pin": "3b38c100022bdfb49be7797c4828a476f1621d55",
-      "recipes": [
-        "scripts.d/50-chromaprint.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-chromaprint/chromaprint-3b38c100022bdfb49be7797c4828a476f1621d55.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "5b8a942bd74dee68bba70e09106b2bfa196206f449977f6c2532669aeb34776f",
-      "bytes": 5713920
-    },
-    {
-      "component": "dav1d",
-      "repository": "https://code.videolan.org/videolan/dav1d.git",
-      "pin": "6c7bee685677fd997a431302be4fea8ea4017606",
-      "recipes": [
-        "scripts.d/50-dav1d.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-dav1d/dav1d-6c7bee685677fd997a431302be4fea8ea4017606.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "0dcf2db3af5813e5cfd674dfb47681dbcc5e9fc6aed46d8aea205cda5e90d3a7",
-      "bytes": 12513280
-    },
-    {
-      "component": "ffnvcodec",
-      "repository": "https://github.com/FFmpeg/nv-codec-headers.git",
-      "pin": "f2053071ea93137255b6dcf42e9b4c9e0965a44e",
-      "recipes": [
-        "scripts.d/50-ffnvcodec.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-ffnvcodec/ffnvcodec-f2053071ea93137255b6dcf42e9b4c9e0965a44e.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "d4006076d08dbb873f3600936b042b5cc0a995c55a28469b5e8a062e6f84052d",
-      "bytes": 501760
-    },
-    {
-      "component": "gme",
-      "repository": "https://github.com/libgme/game-music-emu.git",
-      "pin": "8238afd9503a59ffcec0e2685584d5ce819ad7c6",
-      "recipes": [
-        "scripts.d/50-gme.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-gme/gme-8238afd9503a59ffcec0e2685584d5ce819ad7c6.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "e774f68e24386b38b2f5ea81e938d1b5236fbe067b20e04b7b2a3f22d36a15bf",
-      "bytes": 1320960
-    },
-    {
-      "component": "kvazaar",
-      "repository": "https://github.com/ultravideo/kvazaar.git",
-      "pin": "ec7562da7f5971f9fa3f984db358371e74bf3c7d",
-      "recipes": [
-        "scripts.d/50-kvazaar.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-kvazaar/kvazaar-ec7562da7f5971f9fa3f984db358371e74bf3c7d.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "8376b87095ac3e81a96985c71ff0e55589048b795c6696ae65a97190ca4bce0a",
-      "bytes": 3840000
-    },
-    {
-      "component": "lcevcdec",
-      "repository": "https://github.com/v-novaltd/LCEVCdec.git",
-      "pin": "e295d8438ba554bc541fb269baa9cbd567b626a8",
-      "recipes": [
-        "scripts.d/50-lcevcdec.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-lcevcdec/lcevcdec-e295d8438ba554bc541fb269baa9cbd567b626a8.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "fbc3ed560ccf412bd4f4ad4b7c2fd50613bff75530ba666dd4e5b2efdec4a5e4",
-      "bytes": 9482240
-    },
-    {
-      "component": "libaribb24",
-      "repository": "https://github.com/nkoriyama/aribb24.git",
-      "pin": "5e9be272f96e00f15a2f3c5f8ba7e124862aec38",
-      "recipes": [
-        "scripts.d/50-libaribb24.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libaribb24/libaribb24-5e9be272f96e00f15a2f3c5f8ba7e124862aec38.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "f1aa24e7ccd0c6bdb38ee6b3f0b8e927e47b753c2baa7c101a47a1202b30654f",
-      "bytes": 225280
-    },
-    {
-      "component": "libaribcaption",
-      "repository": "https://github.com/xqq/libaribcaption.git",
-      "pin": "d59c9d6403645dd7e8098b02b887a6723b15259b",
-      "recipes": [
-        "scripts.d/50-libaribcaption.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libaribcaption/libaribcaption-d59c9d6403645dd7e8098b02b887a6723b15259b.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "035449c60d7558e9effa76f12316e3db47f5da9cfb15344f581d96a74ef9431d",
-      "bytes": 1157120
-    },
-    {
-      "component": "libass",
-      "repository": "https://github.com/libass/libass.git",
-      "pin": "21b5a54fceff49c126c201d4b51c6445287a5072",
-      "recipes": [
-        "scripts.d/50-libass.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libass/libass-21b5a54fceff49c126c201d4b51c6445287a5072.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "7b2b5623b29ef8996feb4794f7ad42665468a425447f6c11b043c35667518610",
-      "bytes": 1443840
-    },
-    {
-      "component": "libbluray",
-      "repository": "https://code.videolan.org/videolan/libbluray.git",
-      "pin": "4613535451af402c6d72665e8cd88be1b29c9158",
-      "recipes": [
-        "scripts.d/50-libbluray.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libbluray/libbluray-4613535451af402c6d72665e8cd88be1b29c9158.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "24c8646900722dea26c68b797901b4e07ad266a4c55d79efb068ff862af84ec9",
-      "bytes": 4433920
-    },
-    {
-      "component": "libpsl",
-      "repository": "https://github.com/rockdaboot/libpsl.git",
-      "pin": "88331dae18f1824ab033f7e77880cf65814fc21a",
-      "recipes": [
-        "scripts.d/50-libcurl/40-libpsl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/40-libpsl/libpsl-88331dae18f1824ab033f7e77880cf65814fc21a.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "eed38b0c79cbb8745dc58d996c990ff80334743bac4e9d9237c6eaf1c15504ad",
-      "bytes": 40939520
-    },
-    {
-      "component": "nghttp2",
-      "repository": "https://github.com/nghttp2/nghttp2.git",
-      "pin": "c785bf23f9d77966085ae1b32717f3e8c8d12090",
-      "recipes": [
-        "scripts.d/50-libcurl/40-nghttp2.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/40-nghttp2/nghttp2-c785bf23f9d77966085ae1b32717f3e8c8d12090.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "e7b6a1295137839df4703da887e6cbdd555528e7a5d0da0368249fa24606eda3",
-      "bytes": 6410240
-    },
-    {
-      "component": "nghttp3",
-      "repository": "https://github.com/ngtcp2/nghttp3.git",
-      "pin": "e06a63ac6a0267149b480cd7fe04c8ea9a366d9e",
-      "recipes": [
-        "scripts.d/50-libcurl/40-nghttp3.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/40-nghttp3/nghttp3-e06a63ac6a0267149b480cd7fe04c8ea9a366d9e.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "3197b29a52fd9777675831c4dda1be882781fb33f32e4ff779e62e8861064deb",
-      "bytes": 1587200
-    },
-    {
-      "component": "ngtcp2",
-      "repository": "https://github.com/ngtcp2/ngtcp2.git",
-      "pin": "9595a0dda7990b95cc2ff728d2524d7db0a8b7f3",
-      "recipes": [
-        "scripts.d/50-libcurl/40-ngtcp2.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/40-ngtcp2/ngtcp2-9595a0dda7990b95cc2ff728d2524d7db0a8b7f3.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "b7085005d515f5b9e133703c017e6810c2b4124a6c8423a1dfd9270fd35217fa",
-      "bytes": 4997120
-    },
-    {
-      "component": "libcurl",
-      "repository": "https://github.com/curl/curl.git",
-      "pin": "d999cc6c6bb1f73ca60593355e522f97240317ad",
-      "recipes": [
-        "scripts.d/50-libcurl/50-libcurl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libcurl/libcurl-d999cc6c6bb1f73ca60593355e522f97240317ad.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "62400c5e512987ddf567e6965a2495520b09f61d2ea8dfc67e04359d98d9eb72",
-      "bytes": 21975040
-    },
-    {
-      "component": "libjxl",
-      "repository": "https://github.com/libjxl/libjxl.git",
-      "pin": "a14f4e0ff32c07cbd19eae144c850e8bbfee2261",
-      "recipes": [
-        "scripts.d/50-libjxl/50-libjxl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libjxl/libjxl-a14f4e0ff32c07cbd19eae144c850e8bbfee2261.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "716bac48380fd89ee937711a28a717ac3b62389306804b2c50fec29417bf9e97",
-      "bytes": 7454720
-    },
-    {
-      "component": "libmp3lame",
-      "repository": "https://svn.code.sf.net/p/lame/svn/trunk/lame",
-      "pin": "7153",
-      "recipes": [
-        "scripts.d/50-libmp3lame.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libmp3lame/libmp3lame-7153.tar",
-      "status": "acquired",
-      "acquisition": "HTTPS WebDAV export of SVN r7153 from https://svn.code.sf.net/p/lame/svn/!svn/bc/7153/trunk/lame (481 files), archived in sorted order with mtime 0 and modes 0644/0755. Per-file SHA-256 in libmp3lame-7153.files.sha256. SVN properties (svn:executable, keywords) were not preserved.",
-      "sha256": "7a63f934b92a479b25ddc3289b9748754c5d0f3ddc5f927eae18ece02339daa5",
-      "bytes": 9615360
-    },
-    {
-      "component": "libopus",
-      "repository": "https://github.com/xiph/opus.git",
-      "pin": "f1afc4222aff7c5456d27581ec618ae64158fbe1",
-      "recipes": [
-        "scripts.d/50-libopus.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libopus/libopus-f1afc4222aff7c5456d27581ec618ae64158fbe1.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "63d2d3101fb86c9a54115ee58977ebdb12985be3ec3969f343704801839afe91",
-      "bytes": 20439040
-    },
-    {
-      "component": "libplacebo",
-      "repository": "https://code.videolan.org/videolan/libplacebo.git",
-      "pin": "e608e5b799b6515af2689fddbbed66ffae7b724c",
-      "recipes": [
-        "scripts.d/50-libplacebo.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libplacebo/libplacebo-e608e5b799b6515af2689fddbbed66ffae7b724c.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "407f6d014f1e428a1cae3bee2e9154d5eadf4f7dc8f8d243b4d9663009f42314",
-      "bytes": 4106240
-    },
-    {
-      "component": "mbedtls",
-      "repository": "https://github.com/ARMmbed/mbedtls.git",
-      "pin": "v4.3.0",
-      "recipes": [
-        "scripts.d/50-librist/40-mbedtls.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/40-mbedtls/mbedtls-v4.3.0.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "b17784f4326bd3d3073f4856674991be900ee839fcb3999501524c08dc0a6494",
-      "bytes": 8796160
-    },
-    {
-      "component": "librist",
-      "repository": "https://code.videolan.org/rist/librist.git",
-      "pin": "a911bee8904d88beb1ccd3349ff9a3de1cadc1a6",
-      "recipes": [
-        "scripts.d/50-librist/50-librist.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-librist/librist-a911bee8904d88beb1ccd3349ff9a3de1cadc1a6.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "8ab7e8c3dc03b3bac5cb84d7716e922019589f23bfb36136105dc40d0bb0b568",
-      "bytes": 12298240
-    },
-    {
-      "component": "glib",
-      "repository": "https://github.com/GNOME/glib.git",
-      "pin": "5cf924587ed152260d85c6ca8733546bcad5ee42",
-      "recipes": [
-        "scripts.d/50-librsvg/10-glib.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/10-glib/glib-5cf924587ed152260d85c6ca8733546bcad5ee42.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "9dadcb3cf23550a1afb5eaa3502f4e671ea39a118155ee6a2588113f396e09e5",
-      "bytes": 56422400
-    },
-    {
-      "component": "cairo",
-      "repository": "https://gitlab.freedesktop.org/cairo/cairo.git",
-      "pin": "07adef44b00a9765e9bdb92c4e6f3772debc83c2",
-      "recipes": [
-        "scripts.d/50-librsvg/20-cairo.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/20-cairo/cairo-07adef44b00a9765e9bdb92c4e6f3772debc83c2.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "8820ee3d0962dc0c862dc6fe340b10ca946befdbeda556c1e936fdd819acc37e",
-      "bytes": 64696320
-    },
-    {
-      "component": "pango",
-      "repository": "https://github.com/GNOME/pango.git",
-      "pin": "6bd640fdbdfe4d751cc17e0fff25caa6a372d303",
-      "recipes": [
-        "scripts.d/50-librsvg/30-pango.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/30-pango/pango-6bd640fdbdfe4d751cc17e0fff25caa6a372d303.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "641e35187d0d6a728bb4882e062fe88434af88f8737917d5954a4f5693982768",
-      "bytes": 10864640
-    },
-    {
-      "component": "librsvg",
-      "repository": "https://github.com/GNOME/librsvg.git",
-      "pin": "a6ab2529560de5e17551a9ca3ed9e8a9b9bc9a2e",
-      "recipes": [
-        "scripts.d/50-librsvg/99-librsvg.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/99-librsvg/librsvg-a6ab2529560de5e17551a9ca3ed9e8a9b9bc9a2e.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "af4c2c8e19041e028e813b94bd1d17baec2fe3da0a861ccb90baf30be98d1fd2",
-      "bytes": 17797120
-    },
-    {
-      "component": "libssh",
-      "repository": "https://gitlab.com/libssh/libssh-mirror.git",
-      "pin": "5138d46fd3b844d525b05938bf55a6d0d924c8d2",
-      "recipes": [
-        "scripts.d/50-libssh.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libssh/libssh-5138d46fd3b844d525b05938bf55a6d0d924c8d2.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "3d3a3db6efccdc18cf3d92ef9d4a29a7df7e964ff1f4ebb357bbce1795709570",
-      "bytes": 7546880
-    },
-    {
-      "component": "libtheora",
-      "repository": "https://github.com/xiph/theora.git",
-      "pin": "28fd5ec77f0ad0e07a371cef1047828116f6bd8a",
-      "recipes": [
-        "scripts.d/50-libtheora.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libtheora/libtheora-28fd5ec77f0ad0e07a371cef1047828116f6bd8a.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "ad9ad9459254d9acb1949bcbb256fc2790da6180170ef6f5d31f97676fca09fe",
-      "bytes": 4270080
-    },
-    {
-      "component": "libvpx",
-      "repository": "https://chromium.googlesource.com/webm/libvpx",
-      "pin": "7e000a41a7727d5b9477dbbe5727431560d6a16c",
-      "recipes": [
-        "scripts.d/50-libvpx.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libvpx/libvpx-7e000a41a7727d5b9477dbbe5727431560d6a16c.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "ea1db96d3cda84dc931683e2b1440143528ecde50edf3c983bb3d75279ac2273",
-      "bytes": 26101760
-    },
-    {
-      "component": "libwebp",
-      "repository": "https://chromium.googlesource.com/webm/libwebp",
-      "pin": "67b8354c37d21f36d6d5cdd027ca0bcf94d3243d",
-      "recipes": [
-        "scripts.d/50-libwebp.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libwebp/libwebp-67b8354c37d21f36d6d5cdd027ca0bcf94d3243d.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "b32899d66c6b56e1ff2790938dcc4df0e11a8ae6e605a9ddbe87a0b5392902f8",
-      "bytes": 8683520
-    },
-    {
-      "component": "libzmq",
-      "repository": "https://github.com/zeromq/libzmq.git",
-      "pin": "46493370217ac135246617fa2f6ac819d8b61bfc",
-      "recipes": [
-        "scripts.d/50-libzmq.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libzmq/libzmq-46493370217ac135246617fa2f6ac819d8b61bfc.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "0a5b68800d36e01dd2df0c3e41d0fe55601d20eaac0fcf9e1c78ad076fde8626",
-      "bytes": 5253120
-    },
-    {
-      "component": "lv2",
-      "repository": "https://github.com/lv2/lv2.git",
-      "pin": "3c57dae600a5ad8d05acd53ee3490f7d91cb7be6",
-      "recipes": [
-        "scripts.d/50-lilv/96-lv2.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/96-lv2/lv2-3c57dae600a5ad8d05acd53ee3490f7d91cb7be6.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "eca975cc1145be6e491c44f5593dd701fc0a7336913e16804d4b3c1f8e35a4b8",
-      "bytes": 1341440
-    },
-    {
-      "component": "serd",
-      "repository": "https://github.com/drobilla/serd.git",
-      "pin": "b621b0bc790d1e8102d3138ead16b974ddda8432",
-      "recipes": [
-        "scripts.d/50-lilv/96-serd.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/96-serd/serd-b621b0bc790d1e8102d3138ead16b974ddda8432.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "3650c1f0826feb756557131095f862906066a62848c3d599446c8dca1a078c59",
-      "bytes": 4556800
-    },
-    {
-      "component": "zix",
-      "repository": "https://github.com/drobilla/zix.git",
-      "pin": "17d632393f5addb6fa24dda2927b96515407cca7",
-      "recipes": [
-        "scripts.d/50-lilv/96-zix.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/96-zix/zix-17d632393f5addb6fa24dda2927b96515407cca7.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "26541ea37e040dc54e82d613d364f94456b426ec084c206cedd77e82b6fdecc6",
-      "bytes": 563200
-    },
-    {
-      "component": "sord",
-      "repository": "https://github.com/drobilla/sord.git",
-      "pin": "4b5232bb91e7f2f1b84df384494d073fabbcd312",
-      "recipes": [
-        "scripts.d/50-lilv/97-sord.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/97-sord/sord-4b5232bb91e7f2f1b84df384494d073fabbcd312.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "fed924b92bfe8e4694fd9dbdfa242f3d5e01cca041b856706d71365375a576ca",
-      "bytes": 3502080
-    },
-    {
-      "component": "sratom",
-      "repository": "https://github.com/lv2/sratom.git",
-      "pin": "9e8ee84eed502e6030ce8bb49694fd28542b08fc",
-      "recipes": [
-        "scripts.d/50-lilv/98-sratom.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/98-sratom/sratom-9e8ee84eed502e6030ce8bb49694fd28542b08fc.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "2cf6380b8d6465971228cbd4ac4666140f30bb40412d2846d868f943847915fa",
-      "bytes": 143360
-    },
-    {
-      "component": "lilv",
-      "repository": "https://github.com/lv2/lilv.git",
-      "pin": "4b8f30055fa5cb4134a2eb45fc1555bc04289314",
-      "recipes": [
-        "scripts.d/50-lilv/99-lilv.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/99-lilv/lilv-4b8f30055fa5cb4134a2eb45fc1555bc04289314.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "badf2c8d2614c71d8a65cf90a0fedae1983833f5f2dbd239140cecf55575a27f",
-      "bytes": 870400
-    },
-    {
-      "component": "onevpl",
-      "repository": "https://github.com/intel/libvpl.git",
-      "pin": "412c5cffe3022d5ebb8a955c3b30afe7bd2e3929",
-      "recipes": [
-        "scripts.d/50-onevpl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-onevpl/onevpl-412c5cffe3022d5ebb8a955c3b30afe7bd2e3929.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "bc0bf6665710dc8025d2892f7cf3abe12fb7015813fb24ddcf06d834e78c79af",
-      "bytes": 28057600
-    },
-    {
-      "component": "openal",
-      "repository": "https://github.com/kcat/openal-soft.git",
-      "pin": "0609c8df5848040a13d67d790ac65ed95fad265f",
-      "recipes": [
-        "scripts.d/50-openal.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-openal/openal-0609c8df5848040a13d67d790ac65ed95fad265f.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "1fd04f00a6b42886dc8d3c5902bcf53f9669c9ad30dcf585eb67349f41fa0084",
-      "bytes": 7301120
-    },
-    {
-      "component": "openapv",
-      "repository": "https://github.com/AcademySoftwareFoundation/openapv.git",
-      "pin": "3f0291391dbb1fbc27229b2543aad4ce778b0d72",
-      "recipes": [
-        "scripts.d/50-openapv.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-openapv/openapv-3f0291391dbb1fbc27229b2543aad4ce778b0d72.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "e4f9bb22df290b6076047dbee0a93fae72793702d318344690f2320803ac33cc",
-      "bytes": 187770880
-    },
-    {
-      "component": "opencore-amr",
-      "repository": "https://git.code.sf.net/p/opencore-amr/code",
-      "pin": "7dba8c32238418ce0b316a852b2224df586ca896",
-      "recipes": [
-        "scripts.d/50-opencore-amr.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-opencore-amr/opencore-amr-7dba8c32238418ce0b316a852b2224df586ca896.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "dcab6128908bf6ff0b666e51d17a5727f39c8acc5bf8c9a5ce979b84706c1b7e",
-      "bytes": 4075520
-    },
-    {
-      "component": "openh264",
-      "repository": "https://github.com/cisco/openh264.git",
-      "pin": "1bca62311e447fd9c39fc93de2c4b96cd5ce971c",
-      "recipes": [
-        "scripts.d/50-openh264.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-openh264/openh264-1bca62311e447fd9c39fc93de2c4b96cd5ce971c.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "0c49b6c0ad1d30f30958cb6056268b2018898a301c8b64a5478bb0eff7796d1e",
-      "bytes": 73410560
-    },
-    {
-      "component": "openjpeg",
-      "repository": "https://github.com/uclouvain/openjpeg.git",
-      "pin": "8314119b067c0fc77834731168daaebd379fdb12",
-      "recipes": [
-        "scripts.d/50-openjpeg.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-openjpeg/openjpeg-8314119b067c0fc77834731168daaebd379fdb12.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "e7312883092722ef7bc89755544fce6697aab43fe1f73080e353770beca304f5",
-      "bytes": 10547200
-    },
-    {
-      "component": "openmpt",
-      "repository": "https://github.com/OpenMPT/openmpt.git",
-      "pin": "ad7ba02b3fd1212e65cca02c41476af4368491ce",
-      "recipes": [
-        "scripts.d/50-openmpt.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-openmpt/openmpt-ad7ba02b3fd1212e65cca02c41476af4368491ce.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "f3577ff81f71d3d524e50ad2b93beca4f6b13955ed1d73b231d2e7246e643e40",
-      "bytes": 200867840
-    },
-    {
-      "component": "rav1e",
-      "repository": "https://github.com/xiph/rav1e.git",
-      "pin": "31435de9d76fddd38f6dcc31d4014574cebb2092",
-      "recipes": [
-        "scripts.d/50-rav1e.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-rav1e/rav1e-31435de9d76fddd38f6dcc31d4014574cebb2092.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "b7fd6bb2470e486b093f645ce34fd0162f1b50ef1a6242c1959f12c326eb32f0",
-      "bytes": 12523520
-    },
-    {
-      "component": "sdl",
-      "repository": "https://github.com/libsdl-org/SDL.git",
-      "pin": "fe30456e94e89ef2cab50172121bffb7f7f50830",
-      "recipes": [
-        "scripts.d/50-sdl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-sdl/sdl-fe30456e94e89ef2cab50172121bffb7f7f50830.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "d2060b57834459c1c026c7cada25d6eba2d47dd27ad956c223c2e59f98da2f97",
-      "bytes": 80670720
-    },
-    {
-      "component": "snappy",
-      "repository": "https://github.com/google/snappy.git",
-      "pin": "946606459314e55d029c85f9a8c46f8809467f0f",
-      "recipes": [
-        "scripts.d/50-snappy.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-snappy/snappy-946606459314e55d029c85f9a8c46f8809467f0f.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "0cce6facbdc32fe7fc37dfe61fb4b36f75ead70c9c31577f2cd08a4f6292ff99",
-      "bytes": 3430400
-    },
-    {
-      "component": "soxr",
-      "repository": "https://git.code.sf.net/p/soxr/code",
-      "pin": "945b592b70470e29f917f4de89b4281fbbd540c0",
-      "recipes": [
-        "scripts.d/50-soxr.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-soxr/soxr-945b592b70470e29f917f4de89b4281fbbd540c0.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "c2e196ff302e9b1ff32d9d7c0551e64a0dce59eb77d202775b7becfe2bb363cc",
-      "bytes": 675840
-    },
-    {
-      "component": "srt",
-      "repository": "https://github.com/Haivision/srt.git",
-      "pin": "23af65f7dafb0f65b80312b859f80aeece557924",
-      "recipes": [
-        "scripts.d/50-srt.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-srt/srt-23af65f7dafb0f65b80312b859f80aeece557924.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "8dd3b342664fe2f7607b5fa1c1002269fbca7fe5b1375d2fb0a6d45db236b39d",
-      "bytes": 5457920
-    },
-    {
-      "component": "svtav1",
-      "repository": "https://github.com/AOMediaCodec/SVT-AV1.git",
-      "pin": "5fdf6b2f373bd96256bb6b45f892077b1b4431d9",
-      "recipes": [
-        "scripts.d/50-svtav1.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-svtav1/svtav1-5fdf6b2f373bd96256bb6b45f892077b1b4431d9.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "b658a992f285780546d7477fd7017e3a9d605848471e03f0f6aaed9a63dbde2d",
-      "bytes": 38758400
-    },
-    {
-      "component": "twolame",
-      "repository": "https://github.com/njh/twolame.git",
-      "pin": "6fced852d4d5cfad58cf9dbe3ea619b08e87d398",
-      "recipes": [
-        "scripts.d/50-twolame.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-twolame/twolame-6fced852d4d5cfad58cf9dbe3ea619b08e87d398.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "cc30b9c561cebc1887a8ac0a1cd2c2a583325ee684321172e003f9fa22e2f862",
-      "bytes": 1126400
-    },
-    {
-      "component": "uavs3d",
-      "repository": "https://github.com/uavs3/uavs3d.git",
-      "pin": "0e20d2c291853f196c68922a264bcd8471d75b68",
-      "recipes": [
-        "scripts.d/50-uavs3d.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-uavs3d/uavs3d-0e20d2c291853f196c68922a264bcd8471d75b68.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "85c128721b40d8da4f1ccf6865f392fb42777711a3cdff4f57efbd1fc0e29aae",
-      "bytes": 4505600
-    },
-    {
-      "component": "libva",
-      "repository": "https://github.com/intel/libva.git",
-      "pin": "f052e984e0c8bf10784198cc311b23c567b1367f",
-      "recipes": [
-        "scripts.d/50-vaapi/50-libva.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-libva/libva-f052e984e0c8bf10784198cc311b23c567b1367f.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "1158e673c7fbdbb658c2edbfc248d837ed901c2fca58b30ed8ba7552cb1d87e0",
-      "bytes": 1699840
-    },
-    {
-      "component": "vapoursynth",
-      "repository": "https://github.com/vapoursynth/vapoursynth.git",
-      "pin": "R82",
-      "recipes": [
-        "scripts.d/50-vapoursynth.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-vapoursynth/vapoursynth-R82.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "032829dd674cc56a64b1e9416d0245aba8b29d4d6646719392fa58addf96e072",
-      "bytes": 5570560
-    },
-    {
-      "component": "vvenc",
-      "repository": "https://github.com/fraunhoferhhi/vvenc.git",
-      "pin": "7804c92e133983e5d81c88d0ae642201d73ee457",
-      "recipes": [
-        "scripts.d/50-vvenc.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-vvenc/vvenc-7804c92e133983e5d81c88d0ae642201d73ee457.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "8d6f8132b6321a9361246a844d944251abe5d6249e10420abcc120a0da3e7363",
-      "bytes": 19496960
-    },
-    {
-      "component": "zimg",
-      "repository": "https://github.com/sekrit-twc/zimg.git",
-      "pin": "67e0603271c080e22c8429856dd4a8a56587e61e",
-      "recipes": [
-        "scripts.d/50-zimg.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-zimg/zimg-67e0603271c080e22c8429856dd4a8a56587e61e.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "8ddfc0b68ecdce1dd31ff2bd29bd34d2f63b4689a6da156e843d7557108effd6",
-      "bytes": 1730560
-    },
-    {
-      "component": "gnulib",
-      "repository": "https://git.savannah.gnu.org/git/gnulib.git",
-      "pin": "f9e4c24e9bf3f878a11505a8d06bec965f0fca02",
-      "recipes": [
-        "scripts.d/20-libiconv.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/20-libiconv/gnulib-f9e4c24e9bf3f878a11505a8d06bec965f0fca02.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "17965b26984e460e06cd52be600f8d7c8453f6136a4115d189b4a30f58e172c5",
-      "bytes": 66580480
-    },
-    {
-      "component": "OpenCL-ICD-Loader",
-      "repository": "https://github.com/KhronosGroup/OpenCL-ICD-Loader.git",
-      "pin": "d0be526adb156de7f701024acc811182c984d4c5",
-      "recipes": [
-        "scripts.d/45-opencl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/45-opencl/OpenCL-ICD-Loader-d0be526adb156de7f701024acc811182c984d4c5.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "0ba8cfd6eb641977d78af3fbf1a5f52ee3b6ebf2287b578485956f3b664a2ddd",
-      "bytes": 1024000
-    },
-    {
-      "component": "nv-codec-headers",
-      "repository": "https://github.com/FFmpeg/nv-codec-headers.git",
-      "pin": "ced4f8eba3ba5dd431932cba17928f0dffdaeb2b",
-      "recipes": [
-        "scripts.d/50-ffnvcodec.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-ffnvcodec/nv-codec-headers-ced4f8eba3ba5dd431932cba17928f0dffdaeb2b.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "c2f474e11935bad32785bb49ccc235a42d009206537343140aa14ab91f268a52",
-      "bytes": 471040
-    },
-    {
-      "component": "nv-codec-headers",
-      "repository": "https://github.com/FFmpeg/nv-codec-headers.git",
-      "pin": "833faee5f7b8d3f56444347c587f4aed11ee213f",
-      "recipes": [
-        "scripts.d/50-ffnvcodec.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/50-ffnvcodec/nv-codec-headers-833faee5f7b8d3f56444347c587f4aed11ee213f.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "4778d04ba151e6104dfa2f20e9fa64dc7be7591852f836ac4b2f0352556ca65d",
-      "bytes": 399360
-    },
-    {
-      "component": "list",
-      "repository": "https://github.com/publicsuffix/list.git",
-      "pin": "ee4f2faaca9387a7cf3d433e68484b82c9542543",
-      "recipes": [
-        "scripts.d/50-libcurl/40-libpsl.sh"
-      ],
-      "delivery_file": "windows/ffmpeg/40-libpsl/list-ee4f2faaca9387a7cf3d433e68484b82c9542543.tar",
-      "status": "acquired",
-      "acquisition": "git archive --format=tar --prefix=<archive stem>/ <pinned commit>",
-      "sha256": "2f79d497a3ee9bc4ab783e4c991c920cd1f4c777b315a79d8050f5334a6753e3",
-      "bytes": 1617920
-    }
-  ],
-  "nested_inputs": [
-    {
-      "kind": "git-source",
-      "component": "gnulib",
-      "recipe": "scripts.d/20-libiconv.sh",
-      "repository": "https://git.savannah.gnu.org/git/gnulib.git",
-      "pin": "f9e4c24e9bf3f878a11505a8d06bec965f0fca02",
-      "archive_path": "windows/ffmpeg/20-libiconv/gnulib-f9e4c24e9bf3f878a11505a8d06bec965f0fca02.tar",
-      "status": "acquired",
-      "evidence": "job-146626237088.log:4398",
-      "recipe_download_mirror": "https://github.com/coreutils/gnulib.git",
-      "sha256": "17965b26984e460e06cd52be600f8d7c8453f6136a4115d189b4a30f58e172c5",
-      "bytes": 66580480
-    },
-    {
-      "kind": "git-source",
-      "component": "OpenCL-ICD-Loader",
-      "recipe": "scripts.d/45-opencl.sh",
-      "repository": "https://github.com/KhronosGroup/OpenCL-ICD-Loader.git",
-      "pin": "d0be526adb156de7f701024acc811182c984d4c5",
-      "archive_path": "windows/ffmpeg/45-opencl/OpenCL-ICD-Loader-d0be526adb156de7f701024acc811182c984d4c5.tar",
-      "status": "acquired",
-      "evidence": "job-146626237088.log:4515",
-      "sha256": "0ba8cfd6eb641977d78af3fbf1a5f52ee3b6ebf2287b578485956f3b664a2ddd",
-      "bytes": 1024000
-    },
-    {
-      "kind": "git-source",
-      "component": "Vulkan-Headers",
-      "recipe": "scripts.d/47-vulkan/45-vulkan-loader.sh",
-      "repository": "https://github.com/KhronosGroup/Vulkan-Headers.git",
-      "pin": "v1.4.368",
-      "archive_path": "windows/ffmpeg/40-vulkan-headers/vulkan-headers-v1.4.368.tar",
-      "status": "acquired",
-      "evidence": "job-146626237088.log:4023",
-      "sha256": "bd52a15a46747b1ca2917cc2559462ce704f4df19840807d70e31beb135da398",
-      "bytes": 42741760
-    },
-    {
-      "kind": "git-source",
-      "component": "nv-codec-headers",
-      "recipe": "scripts.d/50-ffnvcodec.sh",
-      "repository": "https://github.com/FFmpeg/nv-codec-headers.git",
-      "pin": "ced4f8eba3ba5dd431932cba17928f0dffdaeb2b",
-      "archive_path": "windows/ffmpeg/50-ffnvcodec/nv-codec-headers-ced4f8eba3ba5dd431932cba17928f0dffdaeb2b.tar",
-      "status": "acquired",
-      "evidence": "job-146626237088.log:4368",
-      "sha256": "c2f474e11935bad32785bb49ccc235a42d009206537343140aa14ab91f268a52",
-      "bytes": 471040
-    },
-    {
-      "kind": "git-source",
-      "component": "nv-codec-headers",
-      "recipe": "scripts.d/50-ffnvcodec.sh",
-      "repository": "https://github.com/FFmpeg/nv-codec-headers.git",
-      "pin": "833faee5f7b8d3f56444347c587f4aed11ee213f",
-      "archive_path": "windows/ffmpeg/50-ffnvcodec/nv-codec-headers-833faee5f7b8d3f56444347c587f4aed11ee213f.tar",
-      "status": "acquired",
-      "evidence": "job-146626237088.log:4368",
-      "sha256": "4778d04ba151e6104dfa2f20e9fa64dc7be7591852f836ac4b2f0352556ca65d",
-      "bytes": 399360
-    },
-    {
-      "kind": "git-source",
-      "component": "list",
-      "recipe": "scripts.d/50-libcurl/40-libpsl.sh",
-      "repository": "https://github.com/publicsuffix/list.git",
-      "pin": "ee4f2faaca9387a7cf3d433e68484b82c9542543",
-      "archive_path": "windows/ffmpeg/40-libpsl/list-ee4f2faaca9387a7cf3d433e68484b82c9542543.tar",
-      "status": "acquired",
-      "evidence": "job-146626237088.log:4566",
-      "sha256": "2f79d497a3ee9bc4ab783e4c991c920cd1f4c777b315a79d8050f5334a6753e3",
-      "bytes": 1617920
-    },
-    {
-      "kind": "git-submodule",
-      "component": "recursive submodules",
-      "recipe": "scripts.d/25-openssl.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4146",
-      "requirement": "Resolve the named path or recursive set from the pinned parent tree's .gitmodules and gitlinks. The supplied recipe tree and mount log give no checkout object IDs for these requests."
-    },
-    {
-      "kind": "git-submodule",
-      "component": "lib/sfparse",
-      "recipe": "scripts.d/50-libcurl/40-nghttp3.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4383",
-      "requirement": "Resolve the named path or recursive set from the pinned parent tree's .gitmodules and gitlinks. The supplied recipe tree and mount log give no checkout object IDs for these requests."
-    },
-    {
-      "kind": "git-submodule",
-      "component": "third_party/highway",
-      "recipe": "scripts.d/50-libjxl/50-libjxl.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4281",
-      "requirement": "Resolve the named path or recursive set from the pinned parent tree's .gitmodules and gitlinks. The supplied recipe tree and mount log give no checkout object IDs for these requests."
-    },
-    {
-      "kind": "git-submodule",
-      "component": "recursive submodules",
-      "recipe": "scripts.d/50-libplacebo.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4215",
-      "requirement": "Resolve the named path or recursive set from the pinned parent tree's .gitmodules and gitlinks. The supplied recipe tree and mount log give no checkout object IDs for these requests."
-    },
-    {
-      "kind": "git-submodule",
-      "component": "recursive submodules",
-      "recipe": "scripts.d/50-librist/40-mbedtls.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4311",
-      "requirement": "Resolve the named path or recursive set from the pinned parent tree's .gitmodules and gitlinks. The supplied recipe tree and mount log give no checkout object IDs for these requests."
-    },
-    {
-      "kind": "git-submodule",
-      "component": "recursive submodules",
-      "recipe": "scripts.d/50-librsvg/10-glib.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4548",
-      "requirement": "Resolve the named path or recursive set from the pinned parent tree's .gitmodules and gitlinks. The supplied recipe tree and mount log give no checkout object IDs for these requests."
-    },
-    {
-      "kind": "git-submodule",
-      "component": "recursive submodules",
-      "recipe": "scripts.d/50-zimg.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4140",
-      "requirement": "Resolve the named path or recursive set from the pinned parent tree's .gitmodules and gitlinks. The supplied recipe tree and mount log give no checkout object IDs for these requests."
-    },
-    {
-      "kind": "meson-subproject",
-      "component": "proxy-libintl",
-      "recipe": "scripts.d/50-librsvg/10-glib.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4548",
-      "requirement": "Read the Meson wrap at the pinned GLib commit and verify the retrieved source and any wrap patch."
-    },
-    {
-      "kind": "git-sync-deps",
-      "component": "shaderc dependency checkouts",
-      "recipe": "scripts.d/47-vulkan/50-shaderc.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4428",
-      "requirement": "Resolve utils/git-sync-deps and the DEPS file in the pinned shaderc tree."
-    },
-    {
-      "kind": "autogen-download",
-      "component": "Opus autogen dependencies",
-      "recipe": "scripts.d/50-libopus.sh",
-      "status": "UNRESOLVED",
-      "evidence": "job-146626237088.log:4125",
-      "requirement": "Inspect autogen.sh at the pinned Opus commit to recover any external source URLs and checksums."
-    },
-    {
-      "kind": "cargo-lock",
-      "component": "rav1e crates",
-      "recipe": "scripts.d/50-rav1e.sh",
-      "status": "resolved",
-      "evidence": "job-146626237088.log:4329; Cargo.lock of rav1e@31435de9d76fddd38f6dcc31d4014574cebb2092",
-      "crate_count": 273,
-      "crate_inventory": "windows/ffmpeg/cargo-crates/crates.tsv"
-    },
-    {
-      "kind": "cargo-lock",
-      "component": "librsvg crates",
-      "recipe": "scripts.d/50-librsvg/99-librsvg.sh",
-      "status": "resolved",
-      "evidence": "job-146626237088.log:4557; Cargo.lock of librsvg@a6ab2529560de5e17551a9ca3ed9e8a9b9bc9a2e",
-      "crate_count": 352,
-      "crate_inventory": "windows/ffmpeg/cargo-crates/crates.tsv"
+      "SCRIPT_COMMIT": "61d7ab240bcb28a8f3161d36a7d27fb1a0576167"
     }
   ],
   "recipe_patches": [
     {
       "recipe": "scripts.d/50-aom.sh",
       "path": "patches/aom/0001-Fall-back-to-built-in-vmaf-model-on-load-failure.patch",
-      "sha256": "c3b757903be9b98b52b23ac40f7c49dd562cd999b5151890d19dfaf82f40ddb0",
-      "evidence": "job-146626237088.log:4587"
+      "sha256": "c3b757903be9b98b52b23ac40f7c49dd562cd999b5151890d19dfaf82f40ddb0"
     },
     {
       "recipe": "scripts.d/50-libaribb24.sh",
       "path": "patches/aribb24/12.patch",
-      "sha256": "9059639e9577b123ac4ab3b53771e947b791c42d07b0444cf90e82f563d6d261",
-      "evidence": "job-146626237088.log:4395"
+      "sha256": "9059639e9577b123ac4ab3b53771e947b791c42d07b0444cf90e82f563d6d261"
     },
     {
       "recipe": "scripts.d/50-libaribb24.sh",
       "path": "patches/aribb24/13.patch",
-      "sha256": "4812661f1c77ec06a5a12548f166ac8646d4c7c1574848a005f0578f3d8cfc7c",
-      "evidence": "job-146626237088.log:4395"
+      "sha256": "4812661f1c77ec06a5a12548f166ac8646d4c7c1574848a005f0578f3d8cfc7c"
     },
     {
       "recipe": "scripts.d/50-libaribb24.sh",
       "path": "patches/aribb24/17.patch",
-      "sha256": "1a4fc77f677a6ff87d024e3a218186160b23620c84dbd791ec5c425de0a8e6c2",
-      "evidence": "job-146626237088.log:4395"
+      "sha256": "1a4fc77f677a6ff87d024e3a218186160b23620c84dbd791ec5c425de0a8e6c2"
     }
   ],
-  "toolchain_evidence": {
-    "config": "images/base-win64/ct-ng-config",
-    "configured_versions": {
-      "binutils": "2.47",
-      "mingw_w64": "v14.0.0",
-      "gcc": "16.2.0",
-      "gmp": "6.3.0",
-      "isl": "0.28",
-      "mpc": "1.4.1",
-      "mpfr": "4.2.2",
-      "zlib": "1.3.2",
-      "zstd": "1.5.7"
-    },
-    "evidence": "job-146624182067.log:678-688",
-    "status": "UNRESOLVED",
-    "requirement": "Recover the cached crosstool-NG checkout, compiler/runtime source archives and patches, Rust toolchain and actual runtime components from the recorded images or compatible build evidence."
-  },
-  "reproducibility_limits": [
-    "The 90 source-cache mounts in the variant image build log define the recorded stage set. The broader cache-preparation trace also mentions sources excluded from this image (for example xvid). An observed stage may provide a build tool or headers or contribute a statically linked library.",
-    "The cache filenames hash recipe-generated download commands (generate.sh) and do not authenticate upstream cache tarball bytes. The recipe archive and the 95 acquired source archives have separate SHA-256 checksums. The shared binary archive checksum comes from the Shadowless lock.",
-    "Git archives and SVN exports capture source trees at the recipe refs. They omit recursive Git checkouts, files generated by download/bootstrap steps, Git history and vendored dependencies. Preserve exact cache payloads or resolve and verify those extra inputs before claiming full source correspondence.",
-    "No enabled stage declares a SCRIPT_URL tarball or SHA-512 pin. The rav1e and librsvg Cargo.lock files come from the pinned source trees. Their registry graphs account for 576 distinct crate archives.",
-    "The rav1e recipe runs cargo update cc (scripts.d/50-rav1e.sh:26). Its stage came from a cached image layer, and workflow run 47817122517 does not record the post-update lock or the resolved cc version. cc is a build-time helper whose code is absent from the shipped DLLs.",
-    "The logs identify image descriptors, including distinct platform manifests and pulled indexes. The image contents, index-to-platform mappings and effective compiler/runtime source closure were not independently verified.",
-    "The FFmpeg build log records branch release/9.1 and a package name containing the abbreviated commit. The full FFmpeg commit comes from the Shadowless lock. A native rebuild and per-member comparison with a final Shadowless Portable or Setup package remain pending.",
-    "Review the exact source and licence closure for the shipped 9.1 archive, including statically linked code and header-only SDK inputs. The AMF recipe copies amf/public/include, so the full AMF Git archive is a staging input. Verify the headers and their notices before preparing a redistribution archive.",
-    "This provenance record does not establish completed corresponding-source delivery."
+  "limits": [
+    "The stage set is the one verified from the build logs of the previous pin (recipe commit 451e14d68f79cb7aa7916ff7f50961fc306ffb1f). The new binary reports the same configure options, and the revisions above were read from the recipes at recipe_commit.",
+    "Source archives for these revisions have not been collected. Arrange corresponding source delivery before hosting the package publicly.",
+    "Nested Git and Cargo inputs of the recipes are not listed."
   ]
 }

@@ -10,7 +10,8 @@ import zipfile
 
 
 KIT = Path(__file__).resolve().parent
-PORTABLE = "Shadowless-0.4.0"
+VERSION = re.search(r"^SHADOWLESS_VERSION=(.+)$", (KIT.parents[1] / "version.env").read_text(), re.M)[1]
+PORTABLE = f"Shadowless-{VERSION}"
 ROOT = f"{PORTABLE}-prueba/"
 MANIFEST = "SHA256SUMS.txt"
 
@@ -33,7 +34,7 @@ class TesterKitTests(unittest.TestCase):
         if bad_hash:
             files["Shadowless.exe"] += b"changed"
         if unlisted_file:
-            files["engine/extra.dll"] = b"unlisted"
+            files["runtime/extra.dll"] = b"unlisted"
         files[MANIFEST] = manifest.encode()
         with zipfile.ZipFile(archive, "w") as output:
             for name, data in files.items():
@@ -110,7 +111,7 @@ class TesterKitTests(unittest.TestCase):
         self.assertIn(r"'perfil\Roaming'", launcher)
         self.assertIn(r"'perfil\Local'", launcher)
         self.assertIn("Get-Process", launcher)
-        for name in ("Shadowless", "shadowless-core*", "shadowless-app", "Shadowless.EngineHost"):
+        for name in ("Shadowless", "shadowless-core*", "shadowless-app"):
             self.assertIn(f"'{name}'", launcher)
         self.assertIn("$process.Path", launcher)
         self.assertIn(".StartsWith(", launcher)
@@ -126,8 +127,8 @@ class TesterKitTests(unittest.TestCase):
         }
         if pwsh := shutil.which("pwsh"):
             for path, expected in vectors.items():
-                result = subprocess.run([pwsh, "-NoProfile", "-Command", "-"],
-                                        input=f"{encoder}\nConvertTo-SettingsToken '{path}'\n",
+                result = subprocess.run([pwsh, "-NoProfile", "-Command",
+                                         f"{encoder}\nConvertTo-SettingsToken '{path}'"],
                                         capture_output=True, text=True, check=True)
                 self.assertTrue(result.stdout.strip().endswith(expected), result.stdout)
         else:

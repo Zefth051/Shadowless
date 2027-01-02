@@ -1,33 +1,30 @@
 Español
 
-El kit incluye componentes de OBS Studio (GPL-2.0-or-later), FFmpeg
-(LGPL para la compilación independiente incluida), mpv/libmpv (la
+El kit incluye FFmpeg (LGPL para la compilación independiente incluida), mpv/libmpv (la
 compilación incluida usa dependencias habilitadas para GPLv3) y
 Shadowless (GPL-2.0-or-later). Los textos de las licencias y los avisos
-están en Shadowless-0.4.0\licenses y
-Shadowless-0.4.0\THIRD_PARTY_NOTICES.md.
+están en la carpeta del programa, en licenses y
+THIRD_PARTY_NOTICES.md.
 
 Oferta escrita de código fuente. Durante al menos tres años a partir
 de la entrega de este kit, cualquier persona que lo reciba puede
 solicitar el código fuente completo correspondiente de esta
 compilación exacta a la persona que le entregó el kit. La compilación
-corresponde al commit 28409ec26184f4119b76ce12422be8cf6336af7f
-del repositorio espejo de CI.
+corresponde al commit indicado en BUILD.txt, en esa misma carpeta.
 
 Este aviso no constituye asesoramiento legal.
 
 English
 
-This kit includes OBS Studio components (GPL-2.0-or-later), FFmpeg
+This kit includes FFmpeg
 (LGPL for the included standalone build), mpv/libmpv (the included
 build uses a GPLv3-enabled dependency configuration), and Shadowless
 (GPL-2.0-or-later). The license texts and notices are in
-Shadowless-0.4.0\licenses and Shadowless-0.4.0\THIRD_PARTY_NOTICES.md.
+the program folder, in licenses and THIRD_PARTY_NOTICES.md.
 
 Written source offer. For at least three years after delivery of this
 kit, anyone who receives it may request the complete corresponding
 source for this exact build from the person who gave them the kit.
-The build corresponds to CI mirror commit
-28409ec26184f4119b76ce12422be8cf6336af7f.
+The build corresponds to the commit in BUILD.txt, in that same folder.
 
 This notice is not legal advice.

@@ -6,6 +6,9 @@ WORK_DIR="${WORK_DIR:?Set WORK_DIR to the cross-build working directory}"
 OUT_DIR="${OUT_DIR:?Set OUT_DIR to the output directory}"
 INNO_SETUP_EXE="${INNO_SETUP_EXE:?Set INNO_SETUP_EXE to innosetup-7.1.0-x64.exe}"
 
+# shellcheck source=/dev/null
+. "$SRC/version.env"
+
 WINE_BIN="${WINE_BIN:-wine}"
 export WINEPREFIX="${WINEPREFIX:-$WORK_DIR/wine-iscc}"
 export WINEDEBUG="${WINEDEBUG:--all}"
@@ -38,9 +41,10 @@ echo "=== Building Setup EXE via ISCC.exe ==="
 (
   cd "$SRC"
   "$WINE_BIN" "$ISCC_EXE" \
+    "/DAppVersion=$SHADOWLESS_VERSION" \
     "/DSourceDir=$STAGE_WIN" \
     "/DOutputDir=$OUT_WIN" \
-    'installer\Shadowless-0.4.iss'
+    'installer\Shadowless.iss'
 )
 
 ls -lh "$OUT_DIR"/*Setup*.exe

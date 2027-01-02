@@ -14,21 +14,23 @@ Use the GitHub bug report form and include:
 - Exact reproduction steps
 - Expected and actual behavior
 
-Logs are stored at `%APPDATA%\Shadowless\log.txt`. Review logs before attaching them and remove personal paths or other sensitive information.
+Logs are stored in `%LOCALAPPDATA%\Shadowless\state\logs`. Review logs before attaching them and remove personal paths or other sensitive information.
 
 ## Development setup
 
 Requirements:
 
 - Windows 10/11 x64
-- .NET 10 SDK
+- Rust (stable, MSVC)
 - Visual Studio 2022 Build Tools with Desktop development with C++
-- CMake 3.20+
+- `ffmpeg` and `ffprobe` on `PATH` for the media tests (`tools/ci/Get-TestFfmpeg.ps1` gets the pinned build)
 
 ```powershell
-.\tools\AcquireObsRuntime.ps1
-dotnet build .\Shadowless.sln -c Debug
+cargo test --workspace
+cargo test --manifest-path apps/shadowless-app/Cargo.toml
 ```
+
+To build the whole Windows package, see [RELEASING.md](../docs/RELEASING.md#local-package-build).
 
 ## Pull requests
 
@@ -38,15 +40,14 @@ dotnet build .\Shadowless.sln -c Debug
 4. Build the Release configuration before submitting.
 5. Test the real Windows UI for interface changes.
 6. Describe GPU, codec, capture source, and FPS used for recording changes.
-7. Do not commit OBS runtime files, build output, recordings, logs, or personal configuration.
+7. Do not commit FFmpeg or libmpv binaries, build output, recordings, logs, or personal configuration.
 
 ## Code style
 
-- Follow existing C# and XAML conventions.
+- Follow the existing Rust and Slint conventions.
 - Use English for GitHub issues, pull requests, documentation, code comments, and diagnostic messages.
-- Keep Russian text only in the Russian localization dictionary.
 - Prefer clear behavior over abstraction.
-- Keep user-facing text in EN/RU localization dictionaries.
+- Keep user-facing text translatable, with its translations in `apps/shadowless-app/i18n`.
 - Do not present unavailable hardware functionality as enabled.
 - Keep recovery failures visible to the user and useful in logs.
 

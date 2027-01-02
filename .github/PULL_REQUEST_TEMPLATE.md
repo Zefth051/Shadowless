@@ -4,10 +4,10 @@ Describe the change and why it is needed.
 
 ## Validation
 
-- [ ] `dotnet build .\Shadowless.sln -c Release`
+- [ ] `cargo test --workspace` and the tests of the apps touched
 - [ ] Real Windows UI checked when applicable
 - [ ] Existing replay, hotkey, tray, and recovery behavior preserved
-- [ ] New user-facing text added to both EN and RU resources
+- [ ] New user-facing text added to the translations
 
 ## Screenshots
 

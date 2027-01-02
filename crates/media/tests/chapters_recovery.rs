@@ -1,4 +1,6 @@
 //! Integration of embedded chapters with Replace Original and the recovery store (synthetic ffmpeg files, temp dirs only).
+mod h264;
+use h264::h264;
 use shadowless_media::recovery::{RecoveryStore, Retention};
 use shadowless_media::{
     embed_chapters, AudioSelection, CancellationToken, Destination, ExportRequest, ExportSettings, Marker, MediaError,
@@ -14,7 +16,7 @@ fn have_ffmpeg() -> bool {
 fn recording(path: &Path) {
     assert!(Command::new("ffmpeg")
         .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30000/1001", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-            "-t", "6", "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "1:a", "-c:v", "libx264", "-threads", "1", "-g", "30", "-c:a", "aac",
+            "-t", "6", "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "1:a", "-c:v", h264(), "-threads", "1", "-g", "30", "-c:a", "aac",
             "-metadata", "title=Recording", "-metadata:s:a:1", "language=spa", "-y"])
         .arg(path).status().unwrap().success());
 }
@@ -124,8 +126,8 @@ fn a_failed_replacement_loses_nothing_and_adds_no_chapters() {
     embed_chapters(&file, &[marker(1.0, "keep me")]).unwrap();
     let before = fs::read(&file).unwrap();
     let service = MediaService::new(dir.path(), ToolPaths::default()).unwrap();
-    // libx264 rejects odd output heights after the export started: the failure happens with chapters in play.
-    let settings = ExportSettings { max_height: Some(17), ..ExportSettings::default() };
+    // After the export started, libx264 rejects the odd height and OpenH264 the bitrate: the failure happens with chapters in play.
+    let settings = ExportSettings { max_height: Some(17), video_kbps: Some(300_000), ..ExportSettings::default() };
     let result = service.export(
         ExportRequest {
             trim: TrimRequest { mode: TrimMode::Fast, source: Path::new("Recording_c.mp4"), start: Duration::from_secs(0), end: Duration::from_secs(4), audio: AudioSelection::All },

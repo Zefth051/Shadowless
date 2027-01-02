@@ -1,7 +1,7 @@
 <RCC>
   <qresource prefix="/shadowless">
     <file alias="replay-saved.wav">assets/ReplaySaved.wav</file>
-    <file alias="game-catalog.json">../../src/Shadowless/Assets/GameCatalog.json</file>
+    <file alias="game-catalog.json">../../assets/GameCatalog.json</file>
     <file alias="theme.xaml">../../src/Shadowless/Themes/Theme.xaml</file>
     <file alias="mint.ico">../../src/Shadowless/Assets/Shadowless.ico</file>
     <file alias="blue.ico">../../src/Shadowless/Assets/ShadowlessBlue.ico</file>

@@ -6,7 +6,8 @@ if [[ $# -ne 3 ]]; then
     exit 2
 fi
 
-exec python3 -I - "$(dirname -- "$0")/tester" "$@" <<'PY'
+. "$(dirname -- "$0")/../../version.env"
+exec python3 -I - "$SHADOWLESS_VERSION" "$(dirname -- "$0")/tester" "$@" <<'PY'
 import hashlib
 import os
 from pathlib import Path
@@ -14,8 +15,9 @@ import re
 import sys
 import zipfile
 
-PORTABLE = "Shadowless-0.4.0/"
-ROOT = "Shadowless-0.4.0-prueba/"
+VERSION = sys.argv[1]
+PORTABLE = f"Shadowless-{VERSION}/"
+ROOT = f"Shadowless-{VERSION}-prueba/"
 MANIFEST = PORTABLE + "SHA256SUMS.txt"
 KIT_MANIFEST = "SHA256SUMS-kit.txt"
 
@@ -115,7 +117,7 @@ def package(tester, archive, collector, output):
 
 
 try:
-    package(*(Path(arg) for arg in sys.argv[1:]))
+    package(*(Path(arg) for arg in sys.argv[2:]))
 except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
     sys.exit(f"Cannot create tester kit: {error}")
 PY

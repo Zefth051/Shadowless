@@ -15,6 +15,7 @@ struct VideoEncoders {
     x264: bool,
     openh264: bool,
     x265: bool,
+    kvazaar: bool,
 }
 
 impl VideoEncoders {
@@ -51,6 +52,7 @@ impl VideoEncoders {
                 Some("libx264") => encoders.x264 = true,
                 Some("libopenh264") => encoders.openh264 = true,
                 Some("libx265") => encoders.x265 = true,
+                Some("libkvazaar") => encoders.kvazaar = true,
                 _ => {}
             }
         }
@@ -60,6 +62,8 @@ impl VideoEncoders {
     fn select(self, requested: Option<VideoCodec>) -> Result<VideoEncoder, MediaError> {
         if requested == Some(VideoCodec::Hevc) && self.x265 {
             Ok(VideoEncoder::X265)
+        } else if requested == Some(VideoCodec::Hevc) && self.kvazaar {
+            Ok(VideoEncoder::Kvazaar)
         } else if self.x264 {
             Ok(VideoEncoder::X264)
         } else if self.openh264 {
@@ -77,6 +81,8 @@ pub(crate) enum VideoEncoder {
     X264,
     OpenH264,
     X265,
+    /// HEVC of the LGPL FFmpeg that Shadowless ships. It only accepts sizes that are multiples of 8.
+    Kvazaar,
     Vp9,
 }
 
@@ -103,6 +109,7 @@ impl VideoEncoder {
         match self {
             Self::X264 => command.args(["-c:v", "libx264", "-preset", "veryfast"]),
             Self::X265 => command.args(["-c:v", "libx265", "-preset", "veryfast"]),
+            Self::Kvazaar => command.args(["-c:v", "libkvazaar"]),
             Self::OpenH264 => command.args([
                 "-c:v",
                 "libopenh264",
@@ -124,13 +131,17 @@ impl VideoEncoder {
             (None, Self::X264) => command.args(["-crf", "18"]),
             (None, Self::X265) => command.args(["-crf", "22"]),
             (None, Self::Vp9) => command.args(["-crf", "30", "-b:v", "0"]),
+            (None, Self::Kvazaar) => command.args(["-kvazaar-params", "preset=ultrafast,qp=22"]),
         };
-        if let Some(height) = settings.max_height {
+        if matches!(self, Self::Kvazaar) {
+            let height = settings.max_height.map_or("ih".to_owned(), |height| format!("min(ih,{height})"));
+            command.arg("-vf").arg(format!("scale='trunc(iw*{height}/ih/8)*8':'trunc({height}/8)*8'"));
+        } else if let Some(height) = settings.max_height {
             command
                 .arg("-vf")
                 .arg(format!("scale=-2:'min(ih,{height})'"));
         }
-        if matches!(self, Self::X265) && format == "mp4" {
+        if matches!(self, Self::X265 | Self::Kvazaar) && format == "mp4" {
             command.args(["-tag:v", "hvc1"]);
         }
     }
@@ -171,6 +182,7 @@ mod tests {
 
     const X264: &str = " V....D libx264   H.264 / AVC (codec h264)\n";
     const OPENH264: &str = " V..... libopenh264   OpenH264 H.264 (codec h264)\n";
+    const KVAZAAR: &str = " V....D libkvazaar   libkvazaar H.265 / HEVC (codec hevc)\n";
     const X265: &str = " V....D libx265   H.265 / HEVC (codec hevc)\n";
 
     fn args(
@@ -273,6 +285,13 @@ mod tests {
             [
                 "-c:v", "libx265", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-crf", "22",
                 "-tag:v", "hvc1"
+            ]
+        );
+        assert_eq!(
+            args(&format!("{OPENH264}{KVAZAAR}"), &settings, None, None),
+            [
+                "-c:v", "libkvazaar", "-pix_fmt", "yuv420p", "-kvazaar-params", "preset=ultrafast,qp=22",
+                "-vf", "scale='trunc(iw*ih/ih/8)*8':'trunc(ih/8)*8'", "-tag:v", "hvc1"
             ]
         );
         assert_eq!(

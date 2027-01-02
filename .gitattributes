@@ -18,3 +18,7 @@
 
 # Preserve upstream notice bytes for their recorded source hashes.
 licenses/third-party/** -text
+
+# Sourced by shell scripts on Linux.
+version.env text eol=lf
+tools/deps/*.txt text eol=lf

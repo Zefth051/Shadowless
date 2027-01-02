@@ -48,9 +48,8 @@ public libobs headers used to compile the module.
 ## FFmpeg
 
 The Windows x64 candidate for clip metadata, thumbnails, and non-destructive
-trimming is `n9.1-12-g79619c55e3`. The recorded Portable and Setup shared
+trimming is `n9.1-70-g8012bd6348`. The recorded Portable and Setup shared
 build is LGPL-3.0-or-later, with additional terms for linked components.
-The Store static build has a separate pin and its verification is pending.
 See the [Windows FFmpeg notice](../../THIRD_PARTY_NOTICES.md#ffmpeg) and
 [linked-component source references and open obligations](../../licenses/third-party/ffmpeg/README.md#ffmpeg-91-windows-candidate).
 

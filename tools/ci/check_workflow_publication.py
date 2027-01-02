@@ -7,7 +7,7 @@ import sys
 
 
 VALIDATION_ACTIONS = {
-    "actions/cache", "actions/checkout", "actions/setup-dotnet", "actions/upload-artifact",
+    "actions/cache", "actions/checkout", "actions/upload-artifact",
 }
 USES = re.compile(r"""(?:^|[{,])\s*(?:-\s+)?['"]?uses['"]?\s*:\s*(?:['"]?([^@\s,'"}]+)@)?""")
 PUBLICATION = re.compile(

@@ -16,15 +16,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "windows"))
+from release_info import release_value  # noqa: E402
+
 WINDOWS_OWN_FILES = [
     "Shadowless.exe",
     "runtime/shadowless-app.exe",
-    "runtime/shadowless-core-proto.exe",
-    "runtime/overlay-win.exe",
-    "engine/Shadowless.Engine.dll",
-    "engine/Shadowless.EngineHost.dll",
-    "engine/Shadowless.EngineHost.exe",
-    "engine/ShadowlessObsBridge.dll",
+    "runtime/shadowless-core.exe",
+    "runtime/shadowless-overlay.exe",
 ]
 
 
@@ -201,9 +200,9 @@ def main() -> int:
     ap.add_argument("--out-dir", required=True, help="Output directory for .zst / .delta.zst assets")
     ap.add_argument("--backup-dir", help="Optional local staging directory for shadowless-private backup")
     # Windows options
-    ap.add_argument("--bundle-dir", help="Windows staged bundle directory (contains Shadowless.exe, runtime/, engine/)")
+    ap.add_argument("--bundle-dir", help="Windows staged bundle directory (contains Shadowless.exe, runtime/)")
     ap.add_argument("--prev-bundle-dir", help="Optional previous Windows bundle directory for delta generation")
-    ap.add_argument("--runtime-epoch", default="0.4.1-r1")
+    ap.add_argument("--runtime-epoch", default=release_value("SHADOWLESS_RUNTIME_EPOCH"))
     ap.add_argument("--setup-exe", help="Windows full Setup .exe path")
     ap.add_argument("--portable-zip", help="Windows full Portable .zip path")
     # Linux options

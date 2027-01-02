@@ -13,38 +13,23 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const REPOSITORY_PATH: &str = "/Zefth051/Shadowless/releases/download/";
-/// Product version this build updates from (crate versions are placeholders; keep in step with the app build label).
-pub const CURRENT_VERSION: &str = "0.1.0";
+/// Product version this build updates from. This and the next two come from version.env at the repository root.
+pub const CURRENT_VERSION: &str = env!("SHADOWLESS_VERSION");
 /// Platform-independent internal build number for bugfix updates within the same public version.
-pub const CURRENT_BUILD: u64 = parse_const_u64(option_env!("SHADOWLESS_BUILD_NUMBER"), 1);
-/// Runtime dependency epoch for Windows selective updates (bump when `runtime/` or `engine/` 3rd-party deps change).
-pub const CURRENT_RUNTIME_EPOCH: &str = match option_env!("SHADOWLESS_RUNTIME_EPOCH") {
-    Some(v) => v,
-    None => "0.1.0-r1",
-};
+pub const CURRENT_BUILD: u64 = parse_number(env!("SHADOWLESS_BUILD_NUMBER"));
+/// Windows selective updates need the same epoch: it changes with the third-party files under `runtime/`.
+pub const CURRENT_RUNTIME_EPOCH: &str = env!("SHADOWLESS_RUNTIME_EPOCH");
 /// Short git commit hash embedded at build time for `report.txt` and About.
 pub const GIT_SHORT_HASH: &str = env!("SHADOWLESS_RESOLVED_GIT_HASH");
 pub const MAX_ASSET: u64 = 512 * 1024 * 1024;
 pub const MAX_PAGES: u32 = 20;
 pub const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
 
-const fn parse_const_u64(raw: Option<&str>, default: u64) -> u64 {
-    let Some(s) = raw else { return default };
-    let bytes = s.as_bytes();
-    if bytes.is_empty() {
-        return default;
+const fn parse_number(text: &str) -> u64 {
+    match u64::from_str_radix(text, 10) {
+        Ok(number) if number > 0 => number,
+        _ => panic!("SHADOWLESS_BUILD_NUMBER in version.env must be a positive number"),
     }
-    let mut acc = 0u64;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b < b'0' || b > b'9' {
-            return default;
-        }
-        acc = acc.saturating_mul(10).saturating_add((b - b'0') as u64);
-        i += 1;
-    }
-    if acc == 0 { default } else { acc }
 }
 
 /// Human-readable build label for `report.txt` and the About page.

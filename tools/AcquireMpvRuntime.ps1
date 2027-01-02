@@ -76,11 +76,14 @@ try {
     if (-not $sevenZip) {
         $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
     }
-    if (-not (Test-Path -LiteralPath $sevenZip)) {
-        throw '7-Zip is required to extract the mpv runtime archive.'
-    }
     New-Item -ItemType Directory -Force -Path $extract | Out-Null
-    & $sevenZip x -y "-o$extract" $archive | Out-Null
+    if (Test-Path -LiteralPath $sevenZip) {
+        & $sevenZip x -y "-o$extract" $archive | Out-Null
+    }
+    else {
+        # The tar.exe that comes with Windows 11 also reads 7z archives.
+        & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $extract
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Could not extract mpv runtime archive (exit code $LASTEXITCODE)."
     }

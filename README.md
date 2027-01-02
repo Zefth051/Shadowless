@@ -59,9 +59,9 @@
 
 ## Why Shadowless?
 
-- **Always-on Instant Replay (`Alt+Z`)** — Low-overhead hardware encoding powered by `gpu-screen-recorder` on Linux (Wayland / X11) and `libobs` on Windows 10/11.
+- **Always-on Instant Replay (`Alt+Z`)** — Low-overhead hardware encoding powered by `gpu-screen-recorder` on Linux (Wayland / X11) and Shadowless's own native engine (Windows Graphics Capture / DXGI and Media Foundation) on Windows 10/11.
 - **Built-in Quick Editor & Multi-Track Audio Mixer** — Trim clips instantly with live independent PC, Microphone, and Master controls, and export as separate tracks or a single mixed track.
-- **AI Microphone Noise Suppression** — Built-in **DeepFilterNet3** on Linux and **RNNoise** on Windows, paired with a live automatic input sensitivity meter and 0% idle CPU.
+- **AI Microphone Noise Suppression** — Built-in **DeepFilterNet3** on Linux, paired with a live automatic input sensitivity meter and 0% idle CPU.
 - **Automatic Game Detection** — Recognizes ~10,000+ games, automatically sorts clips into per-game folders, and updates Discord Rich Presence.
 - **Native & Lightweight** — Written in Rust + Slint. No Electron, no accounts, no cloud uploads, no telemetry — just local files under `GPL-2.0-or-later`.
 
