@@ -39,6 +39,16 @@ python3 -I linux/packaging/build_appimage.py --version "$SHADOWLESS_VERSION" --p
   echo "binaries: core --features production; app --features layer,production; overlay-layer; label $SHADOWLESS_VERSION_LABEL"
   echo "engine: $engine"; sed 's/^/engine /' "$rec"; } > "$out/BUILD.txt"
 img=$(ls "$out"/out/*.AppImage); (cd "$out" && "$img" --appimage-extract >/dev/null)
+# SHADOWLESS_REGEN_NOTICES=1 (CI): the committed notices name the library versions of the owner's machine. Describe the
+# ones bundled here instead, package again with them, and let the same gate below check the result.
+if [ "${SHADOWLESS_REGEN_NOTICES:-}" = 1 ]; then
+  python3 -I tools/release/linux/gen_notices.py --appdir "$out/squashfs-root" --repo . | tee "$out/notices.json"
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); bad=d["unresolved"]+[p for p,n in d["fallback"] if n=="none"]
+sys.exit("no licence text for: "+", ".join(bad) if bad else 0)' "$out/notices.json"
+  rm -rf "$out/squashfs-root" "$out/out" "$out/out.symbols"
+  python3 -I linux/packaging/build_appimage.py --version "$SHADOWLESS_VERSION" --prebuilt "$p" --output-dir "$out/out"
+  (cd "$out" && "$img" --appimage-extract >/dev/null)
+fi
 python3 -I tools/release/linux/check_notices.py --appdir "$out/squashfs-root" --repo . | tee -a "$out/BUILD.txt" | tail -1
 rm -rf "$out/squashfs-root"
 cat "$out/out/SHA256SUMS.txt"

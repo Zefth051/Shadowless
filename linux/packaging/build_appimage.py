@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[2]
 PACKAGING = Path(__file__).resolve().parent
 # Continuous upstream tags can move; fail closed if their bytes change.
 TOOLS = {
-    "linuxdeploy": ("linuxdeploy/linuxdeploy", "continuous", "linuxdeploy-x86_64.AppImage", "df908b19f1ed1cdafa79508d415aa12d6c56ce4d56d4149aa8c09286718706e5"),
+    "linuxdeploy": ("linuxdeploy/linuxdeploy", "continuous", "linuxdeploy-x86_64.AppImage", "e22cb6defec1045bf7a3e110cb24175d0d83ae18060f3a05762f8eaf7e8f58c9"),
     "appimagetool": ("AppImage/appimagetool", "1.9.1", "appimagetool-x86_64.AppImage", "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"),
     "runtime": ("AppImage/type2-runtime", "continuous", "runtime-x86_64", "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"),
 }
