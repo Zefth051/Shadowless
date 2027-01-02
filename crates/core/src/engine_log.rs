@@ -19,11 +19,13 @@ pub(crate) struct EngineLog {
     counts: BTreeMap<&'static str, u32>,
     suppressed: BTreeMap<&'static str, u64>,
     total: u64,
+    /// The newest facts of each kind: the log can scroll them away before a report is exported.
+    latest: BTreeMap<String, String>,
 }
 
 impl Default for EngineLog {
     fn default() -> Self {
-        Self { window_start: Instant::now(), counts: BTreeMap::new(), suppressed: BTreeMap::new(), total: 0 }
+        Self { window_start: Instant::now(), counts: BTreeMap::new(), suppressed: BTreeMap::new(), total: 0, latest: BTreeMap::new() }
     }
 }
 
@@ -66,10 +68,84 @@ impl EngineLog {
         written
     }
 
+    /// An engine message: its text stays out of an export, and the facts in it stay in.
+    pub(crate) fn engine_message(&mut self, kind: &'static str, message: &str) {
+        let text: String = message.chars().filter(|c| !c.is_control()).take(300).collect();
+        let (key, facts) = facts(message);
+        if !key.is_empty() {
+            self.latest.insert(key, facts.clone());
+        }
+        self.record(kind, format!("{text:?} {facts}").trim_end());
+    }
+
+    pub(crate) fn latest(&self) -> impl Iterator<Item = &String> {
+        self.latest.values()
+    }
+
     pub(crate) fn audio_event(&mut self, event: &DynamicAudioEvent) {
         let (kind, detail) = describe(event);
         self.record(kind, &detail);
     }
+}
+
+/// Engine messages worth telling apart in a report, by how they start and what they contain.
+const MESSAGES: [(&str, &str, &str); 14] = [
+    ("capture starting: ", "", "start"),
+    ("auto: dxgi failed", "", "dxgi-failed-trying-wgc"),
+    ("dxgi: dxgi failed", "", "dxgi-failed-trying-wgc"),
+    ("capture failed on the monitor's GPU", "", "trying-other-gpu"),
+    ("wgc on '", "' failed: ", "other-gpu-failed"),
+    ("wgc: borderless", "", "border-hidden"),
+    ("wgc: capturing with the yellow border: ", "access denied by user", "border-denied-by-user"),
+    ("wgc: capturing with the yellow border: ", "access denied by system", "border-denied-by-system"),
+    ("wgc: capturing with the yellow border: ", "", "border-shown"),
+    ("native-win started: ", "", "started"),
+    ("capture lost", "", "lost"),
+    ("capture recovered", "", "recovered"),
+    ("audio: format ", "", "audio-format"),
+    ("audio: levels ", "", "audio-levels"),
+];
+const NUMBERS: [&str; 11] = ["hz", "channels", "bits", "peak_db", "rms_db", "clipped", "discontinuities", "skipped_ms", "silent_ms",
+    "seconds", "gain_db"];
+const WORDS: [&str; 10] = ["method", "backend", "hw", "mmcss", "level", "track", "form", "chosen", "fell_back", "same_as_communications"];
+const VALUES: [&str; 21] = ["true", "false", "Auto", "Wgc", "Dxgi", "dxgi", "wgc-borderless", "wgc-bordered", "Capture", "Device",
+    "system", "mic", "communications", "speakers", "headphones", "headset", "handset", "microphone", "line", "digital", "other"];
+
+/// What an engine message says without its free text: the kind of message, allowlisted `key=value` pairs whose value is
+/// a number or a fixed word, and failed `HRESULT` codes. Anything else is left out, so a name or a path cannot pass.
+/// Returns the message's identity (empty when unknown) and the text.
+fn facts(message: &str) -> (String, String) {
+    let tag = MESSAGES.iter().find(|(start, part, _)| message.starts_with(start) && message.contains(part)).map(|(.., tag)| *tag);
+    let mut key = tag.unwrap_or_default().to_owned();
+    let mut out: Vec<String> = tag.iter().map(|tag| format!("what={tag}")).collect();
+    for token in message.split_ascii_whitespace() {
+        let Some((name, value)) = token.trim_end_matches([',', ';']).split_once('=') else { continue };
+        let known = NUMBERS.contains(&name) && shadowless_diagnostics::safe_value(value) == value && value.parse::<f64>().is_ok()
+            || WORDS.contains(&name) && VALUES.contains(&value);
+        if known {
+            if name == "track" && tag.is_some() {
+                key = format!("{key} {value}");
+            }
+            out.push(format!("{name}={value}"));
+        }
+    }
+    out.extend(error_codes(message));
+    (key, out.join(" "))
+}
+
+/// `code=0x887A0004` for every different failed `HRESULT` in `text`.
+pub(crate) fn error_codes(text: &str) -> Vec<String> {
+    let mut codes: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let Some(hex) = word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) else { continue };
+        if hex.len() == 8 && u32::from_str_radix(hex, 16).is_ok_and(|code| code >= 0x8000_0000) {
+            let code = format!("code=0x{}", hex.to_ascii_uppercase());
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+    }
+    codes
 }
 
 fn field(value: &str) -> String {
@@ -171,6 +247,28 @@ mod tests {
             "engine-audio microphone state=lost device=<…>", "engine-diagnostic <…>"] {
             assert!(exported.iter().any(|line| line.ends_with(expected)), "{expected:?} in {exported:?}");
         }
+    }
+
+    #[test]
+    fn engine_messages_export_facts_and_codes_but_no_text() {
+        for (message, expected) in [
+            ("capture starting: windows=10.0.26300.1 (25H2) method=Auto monitor='Alice TV'", "what=start method=Auto"),
+            ("auto: dxgi failed, falling back to wgc: 0x887a0004 Alice's text", "what=dxgi-failed-trying-wgc code=0x887A0004"),
+            ("wgc: capturing with the yellow border: access denied by user", "what=border-denied-by-user"),
+            ("native-win started: backend=wgc-bordered adapter='Alice GPU' hw=true", "what=started backend=wgc-bordered hw=true"),
+            ("audio: format track=mic hz=48000 channels=4 bits=32 form=microphone", "what=audio-format track=mic hz=48000 channels=4 bits=32 form=microphone"),
+            ("audio: WASAPI mic audio: 0x80070005 Access denied", "code=0x80070005"),
+            // A device or a file can be called anything: only numbers and fixed words pass, and success codes are not errors.
+            ("x='Alice hz=Alice track=Alice backend=Alice code=Alice' 0x00000001 0x80070005Alice C:\\Users\\Alice", ""),
+        ] {
+            assert_eq!(facts(message).1, expected, "{message}");
+        }
+        let mut log = EngineLog::default();
+        log.engine_message("engine-diagnostic", "audio: levels track=mic peak_db=-50.0");
+        log.engine_message("engine-diagnostic", "audio: levels track=system peak_db=-3.0");
+        log.engine_message("engine-diagnostic", "audio: levels track=mic peak_db=-12.5");
+        assert_eq!(log.latest().collect::<Vec<_>>(), ["what=audio-levels track=mic peak_db=-12.5", "what=audio-levels track=system peak_db=-3.0"]);
+        assert!(shadowless_diagnostics::recent_lines().iter().any(|l| l.ends_with("engine-diagnostic <…> what=audio-levels track=mic peak_db=-12.5")));
     }
 
     #[test]

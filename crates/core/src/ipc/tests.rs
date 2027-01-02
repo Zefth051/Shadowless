@@ -1882,20 +1882,22 @@ fn diagnostics_export_removes_everything_below_the_clips_root() {
 fn diagnostics_report_lines_keep_only_allowlisted_settings_and_audio_shape() {
     let line = "mic=off replay_secs=30 codec=h264 fps=60 app_audio=FixtureApp capture_source=monitor:FixtureMonitor \
         capture_gpu=pci:FixtureGpu audio_rules=FixtureRule output_root=%2Fhome%2FFixture container=mp4 \
-        audio_routing=dynamic custom_look_key=FixtureLook";
+        audio_routing=dynamic custom_look_key=FixtureLook audio_mode=single mic_gain=80 output_device=default input_device=FixtureMic";
     let out = report_settings(line);
     assert!(!out.contains("Fixture"), "{out}");
     assert!(out.contains("mic=off replay_secs=30 codec=h264 fps=60") && out.contains("container=mp4 audio_routing=dynamic"), "{out}");
     assert!(out.contains("capture_source=<set>") && out.contains("other_fields=1"), "{out}");
+    assert!(out.contains("audio_mode=single mic_gain=80 output_device=default input_device=<set>"), "{out}");
 
     let state = serde_json::json!({
         "dynamic_audio_ready": true, "overflow_omitted": 2,
         "microphone": {"source": "FixtureMicrophone", "available": true},
         "degradation": [{"AppFailed": {"reason": "FixtureRouteReason"}}],
-        "effective": {"fallback": "FixtureHostFallback"},
+        "effective": {"fallback": "FixtureHostFallback"}, "audio_mode": "dual",
     });
+    assert_eq!(audio_summary(&serde_json::json!({"audio_mode": "FixtureMode"})), "audio_mode=<…>");
     let out = audio_summary(&state);
-    assert!(!out.contains("Fixture"), "{out}");
+    assert!(!out.contains("Fixture") && out.contains("audio_mode=dual"), "{out}");
     assert!(out.contains("dynamic_audio_ready=true") && out.contains("overflow_omitted=2"), "{out}");
     assert!(out.contains("degradation=[1]") && out.contains("microphone={2}"), "{out}");
 }

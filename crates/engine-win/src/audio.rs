@@ -5,11 +5,12 @@
 //!
 //! Level, mute and device changes reach a running capture through the shared [`AudioSettings`].
 
+use crate::capture::describe;
 use crate::ring::{AudioPacket, ReplayRing};
 use crate::{qpc_now, SECOND};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::core::HSTRING;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -27,6 +28,7 @@ const POLL: Duration = Duration::from_millis(20);
 /// Polls between two checks of which device should be open (1 s), and between two attempts to open one (200 ms).
 const DEVICE_CHECK_POLLS: u32 = 50;
 const REOPEN_POLLS: u32 = 10;
+const LEVELS_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackSettings {
@@ -150,6 +152,9 @@ impl TimestampOffset {
 struct Timeline {
     start: i64,
     frames: i64,
+    /// Frames left out because they came too late, and silent frames put in, for the support report.
+    skipped: i64,
+    silent: i64,
 }
 
 impl Timeline {
@@ -172,13 +177,11 @@ impl Timeline {
         let gap = target_pts - self.next_pts();
         if gap > 5 * SECOND {
             // System slept or restarted — snap timeline forward cleanly.
-            *self = Self {
-                start: target_pts,
-                frames: 0,
-            };
+            (self.start, self.frames) = (target_pts, 0);
         } else if gap > 0 {
             let bytes = ((gap * SAMPLE_RATE / SECOND) * BLOCK_ALIGN) as usize;
             if bytes > 0 {
+                self.silent += bytes as i64 / BLOCK_ALIGN;
                 self.emit(&vec![0u8; bytes], out);
             }
         }
@@ -194,6 +197,7 @@ impl Timeline {
         } else {
             0
         };
+        self.skipped += skip.min(pcm.len()) as i64 / BLOCK_ALIGN;
         if skip < pcm.len() {
             self.emit(&pcm[skip..], out);
         }
@@ -203,6 +207,53 @@ impl Timeline {
         if now - self.next_pts() > SECOND / 5 {
             self.silence_until(now - SECOND / 10, out);
         }
+    }
+}
+
+/// What a track has received since the capture started, for the support report.
+#[derive(Default)]
+struct Levels {
+    peak: u16,
+    squares: f64,
+    samples: u64,
+    /// Samples at the limit after the gain.
+    clipped: u64,
+    discontinuities: u32,
+}
+
+impl Levels {
+    fn samples(pcm: &[u8]) -> impl Iterator<Item = i16> + '_ {
+        pcm.chunks_exact(2).map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+    }
+
+    /// `pcm` as Windows delivered it.
+    fn received(&mut self, pcm: &[u8]) {
+        for sample in Self::samples(pcm) {
+            self.peak = self.peak.max(sample.unsigned_abs());
+            self.squares += f64::from(sample).powi(2);
+            self.samples += 1;
+        }
+    }
+
+    /// `pcm` after the gain.
+    fn recorded(&mut self, pcm: &[u8]) {
+        self.clipped += Self::samples(pcm).filter(|s| matches!(*s, i16::MIN | i16::MAX)).count() as u64;
+    }
+
+    fn describe(&self, timeline: &Timeline) -> String {
+        // -99 is digital silence.
+        let db = |level: f64| (20.0 * (level / 32768.0).log10()).max(-99.0);
+        let ms = |frames: i64| frames * 1000 / SAMPLE_RATE;
+        format!(
+            "seconds={} peak_db={:.1} rms_db={:.1} clipped={} discontinuities={} skipped_ms={} silent_ms={}",
+            self.samples / (SAMPLE_RATE as u64 * u64::from(CHANNELS)),
+            db(f64::from(self.peak)),
+            db((self.squares / self.samples.max(1) as f64).sqrt()),
+            self.clipped,
+            self.discontinuities,
+            ms(timeline.skipped),
+            ms(timeline.silent),
+        )
     }
 }
 
@@ -218,10 +269,35 @@ struct WasapiTrack {
     offset: TimestampOffset,
     last_error: String,
     polls: u32,
+    levels: Levels,
+}
+
+/// The format the device works in and what kind of device it is, without its name.
+fn device_facts(dev: &IMMDevice, client: &IAudioClient) -> String {
+    let form = unsafe { dev.OpenPropertyStore(STGM_READ).and_then(|store| store.GetValue(&PKEY_AudioEndpoint_FormFactor)) }
+        .ok()
+        .and_then(|value| u32::try_from(&value).ok());
+    let form = match form.map(|form| EndpointFormFactor(form as i32)) {
+        Some(Speakers) => "speakers",
+        Some(Headphones) => "headphones",
+        Some(Headset) => "headset",
+        Some(Handset) => "handset",
+        Some(Microphone) => "microphone",
+        Some(LineLevel) => "line",
+        Some(SPDIF | DigitalAudioDisplayDevice | UnknownDigitalPassthrough) => "digital",
+        _ => "other",
+    };
+    let Ok(mix) = (unsafe { client.GetMixFormat() }) else { return format!("form={form}") };
+    // Packed, so it is copied out before its fields are used.
+    let format = unsafe { *mix };
+    unsafe { CoTaskMemFree(Some(mix as _)) };
+    let (hz, channels, bits) = (format.nSamplesPerSec, format.nChannels, format.wBitsPerSample);
+    format!("hz={hz} channels={channels} bits={bits} form={form}")
 }
 
 struct WasapiDevice {
     id: String,
+    facts: String,
     client: IAudioClient,
     capture: IAudioCaptureClient,
 }
@@ -230,6 +306,7 @@ impl WasapiDevice {
     fn open(dev: &IMMDevice, id: String, flow: EDataFlow) -> Result<Self> {
         unsafe {
             let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+            let facts = device_facts(dev, &client);
             let format = WAVEFORMATEX {
                 wFormatTag: 1, // WAVE_FORMAT_PCM
                 nChannels: CHANNELS,
@@ -250,7 +327,7 @@ impl WasapiDevice {
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, SECOND, 0, &format, None)?;
             let capture: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
-            Ok(Self { id, client, capture })
+            Ok(Self { id, facts, client, capture })
         }
     }
 }
@@ -270,12 +347,15 @@ impl WasapiTrack {
             timeline: Timeline {
                 start: start_pts,
                 frames: 0,
+                skipped: 0,
+                silent: 0,
             },
             device: None,
             fell_back: false,
             offset: TimestampOffset::default(),
             last_error: String::new(),
             polls: 0,
+            levels: Levels::default(),
         }
     }
 
@@ -298,7 +378,7 @@ impl WasapiTrack {
         }
         let res = self.read(enumerator, &mut on_packet);
         self.timeline.fill_idle(qpc_now(), &mut on_packet);
-        let err = res.err()?.message();
+        let err = describe(&res.err()?);
         self.device = None;
         if err == self.last_error {
             return None;
@@ -373,9 +453,14 @@ impl WasapiTrack {
                     vec![0u8; byte_len]
                 } else {
                     let mut pcm = std::slice::from_raw_parts(ptr, byte_len).to_vec();
+                    self.levels.received(&pcm);
                     apply_gain(&mut pcm, self.gain, self.settings.gain);
+                    self.levels.recorded(&pcm);
                     pcm
                 };
+                if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32) != 0 {
+                    self.levels.discontinuities += 1;
+                }
                 self.gain = self.settings.gain;
                 self.timeline.push(ts, &pcm, on_packet);
                 dev.capture.ReleaseBuffer(frames)?;
@@ -383,6 +468,14 @@ impl WasapiTrack {
         }
         Ok(())
     }
+}
+
+/// Whether the device Windows uses for calls is `id`.
+fn is_communications_device(enumerator: Option<&IMMDeviceEnumerator>, flow: EDataFlow, id: &str) -> bool {
+    enumerator
+        .and_then(|e| unsafe { e.GetDefaultAudioEndpoint(flow, eCommunications) }.ok())
+        .and_then(|device| endpoint_id(&device).ok())
+        .is_some_and(|communications| communications == id)
 }
 
 /// Runs WASAPI capture for Track 0 (system loopback) and Track 1 (microphone) until `stop` is set.
@@ -405,6 +498,7 @@ pub fn run_audio_capture(
         (WasapiTrack::new(eCapture, initial.mic, start), "mic", "The chosen microphone is not available. Recording the Windows default microphone."),
     ];
 
+    let mut next_levels = Instant::now() + LEVELS_EVERY;
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(POLL);
         let wanted = settings.lock().unwrap().clone();
@@ -419,7 +513,16 @@ pub fn run_audio_capture(
                 warn(missing);
             }
             match &track.device {
-                Some(device) if open.as_ref() != Some(&device.id) => log(&format!("WASAPI {name} audio: recording {}", device.id)),
+                Some(device) if open.as_ref() != Some(&device.id) => {
+                    log(&format!("WASAPI {name} audio: recording {}", device.id));
+                    log(&format!(
+                        "format track={name} {} chosen={} fell_back={} same_as_communications={}",
+                        device.facts,
+                        track.settings.device.is_some(),
+                        track.fell_back,
+                        is_communications_device(enumerator.as_ref(), track.flow, &device.id),
+                    ));
+                }
                 _ => {}
             }
         }
@@ -427,6 +530,14 @@ pub fn run_audio_capture(
             let mut guard = ring.lock().unwrap();
             for (index, packet) in packets {
                 guard.push_audio(index, packet);
+            }
+        }
+        // Also at the end, when the loop leaves.
+        let stopping = stop.load(Ordering::Relaxed);
+        if stopping || Instant::now() >= next_levels {
+            next_levels = Instant::now() + LEVELS_EVERY;
+            for (track, name, _) in tracks.iter().filter(|(track, ..)| track.settings.enabled) {
+                log(&format!("levels track={name} {}", track.levels.describe(&track.timeline)));
             }
         }
     }
@@ -454,6 +565,16 @@ mod tests {
         let mut data = pcm(&[1000; 8]);
         apply_gain(&mut data, 1.0, 0.0);
         assert_eq!(data, pcm(&[750, 750, 500, 500, 250, 250, 0, 0]));
+    }
+
+    #[test]
+    fn levels_describe_what_arrived_and_what_was_clipped() {
+        let timeline = Timeline { start: 0, frames: 0, skipped: 480, silent: 4800 };
+        let mut levels = Levels::default();
+        levels.received(&pcm(&[16384; 96_000]));
+        levels.recorded(&pcm(&[i16::MAX, 5, i16::MIN]));
+        assert_eq!(levels.describe(&timeline), "seconds=1 peak_db=-6.0 rms_db=-6.0 clipped=2 discontinuities=0 skipped_ms=10 silent_ms=100");
+        assert!(Levels::default().describe(&timeline).contains("peak_db=-99.0 rms_db=-99.0"));
     }
 
     /// Real devices. Run with `--ignored`.

@@ -212,6 +212,16 @@ pub fn windows_build() -> String {
     )
 }
 
+/// This PC for a support report: the Windows build and the graphics adapters, without monitor or device identifiers.
+pub fn system_report() -> Vec<String> {
+    let (primary, _) = crate::display::find_monitor("");
+    let mut lines = vec![format!("windows {}", windows_build())];
+    lines.extend(list_adapters(primary).iter().filter(|a| !a.software).map(|a| {
+        format!("gpu {} vendor={:04x} outputs={} owns_primary_monitor={}", a.name, a.vendor, a.outputs.len(), a.owner)
+    }));
+    lines
+}
+
 pub enum CaptureSource {
     Wgc(WgcCapture),
     Dxgi(DxgiCapture),

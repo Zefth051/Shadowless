@@ -294,7 +294,7 @@ pub(super) struct Core {
 /// Settings for the support report, fail-closed: allowlisted keys with enum or number values are shown; chosen
 /// sources, devices, apps, rules and paths only say `<set>`; any other key is only counted.
 pub(super) fn report_settings(line: &str) -> String {
-    const SHOWN: [&str; 21] = ["mic", "replay_secs", "codec", "fps", "autostart", "presence", "clip_while_recording",
+    const SHOWN: [&str; 26] = ["audio_mode", "system_gain", "system_mute", "mic_gain", "mic_boost_db", "mic", "replay_secs", "codec", "fps", "autostart", "presence", "clip_while_recording",
         "recovery_retention", "isolate_apps", "game_folders", "audio_routing", "container", "capture_method",
         "video_bitrate_kbps", "resolution", "replay_on_launch", "system_audio", "mic_mute", "audio_codec",
         "audio_bitrate_kbps", "quality"];
@@ -306,6 +306,7 @@ pub(super) fn report_settings(line: &str) -> String {
     for field in line.split_ascii_whitespace() {
         match field.split_once('=') {
             Some((key, value)) if SHOWN.contains(&key) && enum_like(value) => out.push(field.to_owned()),
+            Some(("output_device" | "input_device", "default")) => out.push(field.to_owned()),
             Some((key, _)) if SHOWN.contains(&key) || CHOSEN.contains(&key) || key.starts_with("shortcut_") => out.push(format!("{key}=<set>")),
             _ => other += 1,
         }
@@ -325,6 +326,7 @@ pub(super) fn audio_summary(state: &serde_json::Value) -> String {
         Value::Bool(_) | Value::Number(_) | Value::Null => format!("{key}={value}"),
         Value::Array(list) => format!("{key}=[{}]", list.len()),
         Value::Object(inner) => format!("{key}={{{}}}", inner.len()),
+        Value::String(mode) if key == "audio_mode" && contracts::AudioMode::parse(mode).is_some() => format!("{key}={mode}"),
         Value::String(_) => format!("{key}=<…>"),
     }).collect::<Vec<_>>().join(" ")
 }
@@ -582,6 +584,8 @@ impl Core {
             Err(error) => report.push(format!("capabilities unavailable: {}", error_kind(&error))),
         }
         #[cfg(windows)]
+        report.extend(shadowless_engine_win::capture::system_report());
+        #[cfg(windows)]
         if let Ok(cap_caps) = self.supervisor.capture_capabilities() {
             if let Some(w) = cap_caps.windows {
                 if !w.gpus.is_empty() {
@@ -602,6 +606,7 @@ impl Core {
             Ok(state) => report.push(format!("audio {}", audio_summary(&state))),
             Err(error) => report.push(format!("audio unavailable: {}", error_kind(&error))),
         }
+        report.extend(self.engine_log.latest().map(|facts| format!("latest {facts}")));
         #[cfg(target_os = "linux")]
         if let Some(input) = &self.input {
             let mut status: serde_json::Value = serde_json::from_str(&input.status_json()).unwrap_or_default();
@@ -1553,7 +1558,9 @@ impl Core {
                     contracts::BackendError::Transient(_) => "Transient",
                     contracts::BackendError::UnknownResult { .. } => "UnknownResult",
                 };
-                format!("error_kind={kind} error={:?}", error.to_string().chars().filter(|c| !c.is_control()).take(300).collect::<String>())
+                let text = error.to_string();
+                let codes: String = crate::engine_log::error_codes(&text).iter().map(|code| format!(" {code}")).collect();
+                format!("error_kind={kind} error={:?}{codes}", text.chars().filter(|c| !c.is_control()).take(300).collect::<String>())
             }
         };
         // `command` and `error_kind` are fixed internal identifiers (no PII); keep them unquoted so diagnostics retain them.
@@ -2084,12 +2091,12 @@ impl Core {
                 return;
             }
             Event::Warning(message) => {
-                self.engine_log.record("engine-warning", &format!("{message:?}"));
+                self.engine_log.engine_message("engine-warning", &message);
                 self.overlay_toast("error", "Capture warning", &message);
                 format!("event capture-warning {}", message.replace(['\r', '\n'], " "))
             }
             Event::Diagnostic(message) => {
-                self.engine_log.record("engine-diagnostic", &format!("{:?}", message.chars().filter(|c| !c.is_control()).take(300).collect::<String>()));
+                self.engine_log.engine_message("engine-diagnostic", &message);
                 format!("event diagnostic {}", message.replace(['\r', '\n'], " "))
             }
         };
