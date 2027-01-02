@@ -89,13 +89,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-ffmpeg
-          key: test-ffmpeg-linux-${{ hashFiles('tools/deps/ffmpeg.lock.json') }}
+          key: test-ffmpeg-linux-zlib-${{ hashFiles('tools/deps/ffmpeg.lock.json') }}
       - name: "[ran: setup] build test FFmpeg from the pinned source commit (pruned binary URLs are not used)"
         if: steps.ffmpeg-cache-linux.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libx264-dev libx265-dev libopus-dev
+          sudo apt-get install -y build-essential pkg-config libx264-dev libx265-dev libopus-dev zlib1g-dev
           commit=$(python3 -c 'import json; print(json.load(open("tools/deps/ffmpeg.lock.json"))["upstream"]["commit"])')
           source="$RUNNER_TEMP/test-ffmpeg-source"
           git init "$source"
@@ -104,7 +104,7 @@ jobs:
           git -C "$source" checkout --detach FETCH_HEAD
           test "$(git -C "$source" rev-parse HEAD)" = "$commit"
           cd "$source"
-          ./configure --prefix="$RUNNER_TEMP/test-ffmpeg" --disable-doc --disable-debug --disable-network --disable-autodetect --disable-x86asm --enable-gpl --enable-libx264 --enable-libx265 --enable-libopus
+          ./configure --prefix="$RUNNER_TEMP/test-ffmpeg" --disable-doc --disable-debug --disable-network --disable-autodetect --disable-x86asm --enable-gpl --enable-libx264 --enable-libx265 --enable-libopus --enable-zlib
           make -j2
           make install
       - name: "[ran: setup] expose test FFmpeg on PATH"
