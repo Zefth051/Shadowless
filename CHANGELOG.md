@@ -4,6 +4,19 @@ All notable user-facing changes are documented here.
 
 ## [Unreleased]
 
+### Improved
+
+- **Sounds:** capture changes and errors have a quiet sound too, for games in exclusive fullscreen that hide every notification. The switch is in **Settings > Appearance**.
+- **Diagnostics:** the log shows the graphics adapter, the capture method, the Windows build, and how many frames were captured, encoded and dropped.
+
+### Fixed
+
+- **Choppy clips in demanding games (Windows):** clips keep their frame rate when the game uses all of the GPU, and saving one no longer pauses the capture.
+- **Capture error `0x887A0004` (Windows):** when Windows refuses Desktop Duplication, Shadowless captures with Windows Graphics Capture instead.
+- **Open folder (Windows):** it works with file managers other than Explorer.
+- **Indicator and notifications (Windows):** they return to the top as soon as a borderless game comes to the front.
+- **Installer (Windows):** updating and uninstalling close Shadowless first, and uninstalling removes its launch at login.
+
 ## [0.1.0] - 2027-01-01
 
 Windows gets Shadowless's own recording engine, without OBS or .NET. Linux uses far less memory during Instant Replay.
