@@ -120,7 +120,7 @@ jobs:
         if: needs.changes.outputs.app == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libegl1-mesa-dev libasound2-dev
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libegl1-mesa-dev libasound2-dev libfontconfig-dev
       - name: "[ran] shadowless-app unit tests + --selftest against the in-process Core (headless, software path)"
         if: needs.changes.outputs.app == 'true'
         run: |
