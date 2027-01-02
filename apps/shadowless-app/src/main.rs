@@ -2459,6 +2459,10 @@ fn editor_snapshot(w: &MainWindow) -> editor_dirty::Snapshot {
             added: player::added_audio(),
             #[cfg(not(feature = "mpv"))]
             added: Vec::new(),
+            #[cfg(feature = "mpv")]
+            mix: player::changed_mix(),
+            #[cfg(not(feature = "mpv"))]
+            mix: None,
         }
     })
 }

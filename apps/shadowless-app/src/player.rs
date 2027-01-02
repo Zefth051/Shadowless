@@ -164,6 +164,8 @@ thread_local! {
     static ACTIVE_COMPOSITION: RefCell<(AudioComposition, Vec<ImportedAudioItem>)> = RefCell::new((AudioComposition::new(), Vec::new()));
     /// That audio and its clip's name while the overlay is hidden, when the player has let go of the clip.
     static PARKED_COMPOSITION: RefCell<Option<(String, AudioComposition, Vec<ImportedAudioItem>)>> = const { RefCell::new(None) };
+    /// The mix the user changed, for that same time.
+    static PARKED_MIX: RefCell<Option<crate::editor_dirty::MixGains>> = const { RefCell::new(None) };
     /// Active SharedMixer export gain snapshot `(master_tenths_db, per_ordinal_track_dbs, limiter)`
     /// applied to Quick Editor Trim exports so `track * master` matches live mpv playback.
     static ACTIVE_MIXER_EXPORT: RefCell<Option<(i16, Vec<Option<i16>>, bool)>> =
@@ -224,15 +226,25 @@ pub(crate) fn apply_shared_mixer_to_export(
     (final_tracks, options)
 }
 
-/// Keeps the added audio of the clip being edited until the overlay shows again.
+/// The export gains the user changed, also while the overlay is hidden.
+pub(crate) fn changed_mix() -> Option<crate::editor_dirty::MixGains> {
+    PARKED_MIX.with(|cell| cell.borrow().clone()).or_else(|| {
+        ACTIVE_MIXER_EXPORT.with(|cell| cell.borrow().as_ref().map(|(master, tracks, _)| (*master, tracks.clone())))
+    }).filter(|(master, tracks)| *master != 0 || tracks.iter().any(|gain| *gain != Some(0)))
+}
+
+/// Keeps the mix and the added audio of the clip being edited until the overlay shows again.
 #[cfg(any(feature = "layer", windows))]
 pub(crate) fn park_composition(name: &str) {
     let (items, heard) = ACTIVE_COMPOSITION.with(|cell| cell.borrow().clone());
+    let mix = changed_mix();
+    PARKED_MIX.with(|cell| *cell.borrow_mut() = mix);
     PARKED_COMPOSITION.with(|cell| *cell.borrow_mut() = (!items.is_empty()).then(|| (name.to_owned(), items, heard)));
 }
 
 pub(crate) fn forget_parked_composition() {
     PARKED_COMPOSITION.with(|cell| *cell.borrow_mut() = None);
+    PARKED_MIX.with(|cell| *cell.borrow_mut() = None);
 }
 
 /// What an export would add now, also while the overlay is hidden.
@@ -1327,6 +1339,7 @@ pub fn attach(ui: &MainWindow, clips_dir: Option<PathBuf>, core: Option<PathBuf>
             m.preview_gen = m.preview_gen.wrapping_add(1);
             m.preview_wav = None;
             cleanup_stale_preview_wavs(None);
+            PARKED_MIX.with(|cell| *cell.borrow_mut() = None);
             m.composition = PARKED_COMPOSITION.with(|cell| cell.borrow_mut().take())
                 .filter(|(clip, ..)| clip == name.as_str()).map_or_else(AudioComposition::new, |(_, items, _)| items);
             sync_imported_audio_ui(&u, &m.composition, None, 0);

@@ -13,7 +13,13 @@ pub struct Snapshot {
     pub rows: Vec<bool>,
     pub merge: bool,
     pub added: Vec<shadowless_client::ImportedAudioItem>,
+    /// Export gains of the mixer, `None` when nothing was changed. Leaving the editor keeps them (the player remembers
+    /// each clip's mix), closing the program loses them: only the shutdown decision looks at them.
+    pub mix: Option<MixGains>,
 }
+
+/// Master gain and, per track, its gain (`None` = muted), in tenths of a dB.
+pub type MixGains = (i16, Vec<Option<i16>>);
 
 impl Snapshot {
     /// 50 ms buckets: slider noise below that is not an edit.
@@ -21,7 +27,7 @@ impl Snapshot {
 
     /// The untouched state of a clip of `duration_ms` with `rows` audio rows.
     pub fn untouched(duration_ms: f32, rows: usize) -> Snapshot {
-        Snapshot { start: 0, end: Self::bucket(duration_ms), rows: vec![false; rows], merge: false, added: Vec::new() }
+        Snapshot { start: 0, end: Self::bucket(duration_ms), rows: vec![false; rows], merge: false, added: Vec::new(), mix: None }
     }
 }
 
@@ -53,14 +59,13 @@ impl Tracker {
     /// fails the quit is abandoned and the edits are still here).
     pub fn is_dirty_for_quit(&self, current: &Snapshot, untouched: &Snapshot) -> bool {
         if self.in_flight.as_ref().is_some_and(|(_, submitted)| submitted == current) { return false; }
-        self.is_dirty(current, untouched)
+        current != self.exported.as_ref().unwrap_or(untouched)
     }
 
+    /// For leaving the editor while the program stays open.
     pub fn is_dirty(&self, current: &Snapshot, untouched: &Snapshot) -> bool {
-        match &self.exported {
-            Some(exported) => current != exported,
-            None => current != untouched,
-        }
+        let saved = self.exported.as_ref().unwrap_or(untouched);
+        *current != Snapshot { mix: current.mix.clone(), ..saved.clone() }
     }
 }
 
@@ -136,6 +141,20 @@ mod tests {
         assert!(!t.is_dirty(&s, &base()));
         s.added[0].volume = 0.5;
         assert!(t.is_dirty(&s, &base()));
+    }
+
+    #[test]
+    fn a_changed_mix_only_matters_when_the_program_closes() {
+        let mut t = Tracker::default();
+        let mut s = base();
+        s.mix = Some((0, vec![Some(-60), None]));
+        assert!(t.is_dirty_for_quit(&s, &base()));
+        assert!(!t.is_dirty(&s, &base()), "the player remembers the mix of each clip");
+        t.export_started(1, s.clone());
+        t.export_done(1);
+        assert!(!t.is_dirty_for_quit(&s, &base()));
+        s.mix = None;
+        assert!(t.is_dirty_for_quit(&s, &base()));
     }
 
     #[test]
