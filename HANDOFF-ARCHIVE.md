@@ -2,6 +2,32 @@
 
 Finished sprints, newest first.
 
+## v0.1.1, block 4 (indicator blinking over games)
+
+Replaced by block 5: the blinking stayed under elevated windows, and the ring and the captures changed.
+
+- **Goal:** the status indicator stays steady over borderless and fullscreen-optimized games.
+- **Done when:** the owner plays with the package below and sees no blinking.
+- **Files:** `apps/overlay-win/src/{win,window}.rs`, `still` in `apps/overlay-layer/ui/overlay.slint`. Branch `release/v0.1.1`, not pushed.
+- **Cause:** the overlay raised its windows every 250 ms and redrew the turning ring at 60 Hz, over a game that owns a hardware plane. Any `WM_SETTINGCHANGE` also destroyed the windows, which then faded in again.
+- **Decisions:**
+  - DirectComposition stays (static `IDCompositionSurface`, no swapchain). No DLL injection, no hooks inside games.
+  - The Instant Replay ring does not turn on Windows. Linux still turns it.
+  - The windows are raised only after a foreground or window-order event, at most every 250 ms, and only if another window covers them.
+  - The overlay is left out of every screen capture (`WDA_EXCLUDEFROMCAPTURE`). It was not before.
+- **Verified (2027-01-02, virtual monitor, debug build, before and after):**
+  - Idle for 5 s: 162 different pictures and 20 window-order events before, 1 and 0 after.
+  - `tests`: workspace 440, app 139 and overlay 7 passed, 0 failed. Code review done, its two confirmed findings fixed.
+  - After `WM_SETTINGCHANGE`, the same window stays. Covered by a topmost window, it is back on top in about 0.15 s. Focus kept, clicks go through, no window left after hiding, not in captures.
+- **Open:**
+  - The blinking itself depends on the hardware planes of the real monitor. It was not reproduced on the virtual one: only the owner can confirm it is gone.
+  - Package: `artifacts/release/0.1.1-block4/windows`, not installed or opened.
+  - Recovery after a crash of the desktop compositor (`dwm.exe`) was not tested.
+  - From block 3 (details in `HANDOFF-ARCHIVE.md`): a real voice and a physical microphone, the Linux build with `zbus` 5.19.3.
+  - From blocks 1 and 2: calls with Discord or Sonar, a refused microphone, the border on Windows 10, a crash while saving, the Setup over an installed 0.1.0, Linux CI for `apps/overlay-layer`.
+- **After 0.1.1:** split `crates/core/src/ipc/core.rs` and `apps/shadowless-app/src/main.rs` into smaller modules.
+- **From/To:** Claude Code to the owner, 2027-01-02.
+
 ## v0.1.1, block 3 (noise suppression, settings, one track)
 
 - **Goal:** noise suppression as one switch that also works on Windows, no settings that do nothing on Windows, and one track by default.

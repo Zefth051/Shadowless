@@ -11,7 +11,6 @@ use slint::platform::{
 use slint::{ComponentHandle, PhysicalSize};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
@@ -19,6 +18,7 @@ use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::composition::{Composition, Layer};
+use crate::order::{log, Order};
 use crate::state::{corner_axes, State, INDICATOR_SIZE, MARGIN};
 use crate::view::{self, SoftwarePlatform};
 use crate::{IndicatorView, ToastView};
@@ -31,14 +31,17 @@ thread_local! {
     pub(super) static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     /// The desktop compositor started again: what was drawn before is gone.
     pub(super) static COMPOSITOR_RESTARTED: Cell<bool> = const { Cell::new(false) };
-    pub(super) static ORDER_CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// The last event that can have put a window above the overlay, for the log.
+    pub(super) static ORDER_CHANGED: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 /// A borderless game that comes to the front, or makes itself topmost, can cover the overlay until it is raised again.
 unsafe extern "system" fn order_changed(_: HWINEVENTHOOK, event: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
     // Programs also report the order of their own controls: only the order of the windows on the desktop matters.
-    if event == EVENT_SYSTEM_FOREGROUND || hwnd == GetDesktopWindow() {
-        ORDER_CHANGED.with(|changed| changed.set(true));
+    if event == EVENT_SYSTEM_FOREGROUND {
+        ORDER_CHANGED.set(Some("a foreground change"));
+    } else if hwnd == GetDesktopWindow() {
+        ORDER_CHANGED.set(Some("a window order change"));
     }
 }
 
@@ -107,25 +110,6 @@ fn excluded_by_dev_monitor(monitor: HMONITOR) -> bool {
     !known || String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0') != name
 }
 
-/// Whether a window above `hwnd` hides part of it. Passive overlays like ours do not count.
-fn covered(hwnd: HWND) -> bool {
-    const PASSIVE: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT;
-    let mut own: RECT = unsafe { zeroed() };
-    if unsafe { GetWindowRect(hwnd, &mut own) } == 0 {
-        return false;
-    }
-    // The order can change during the walk, so it has a limit.
-    let above = std::iter::successors(Some(hwnd), |&window| Some(unsafe { GetWindow(window, GW_HWNDPREV) }));
-    above.skip(1).take_while(|window| !window.is_null()).take(1000).any(|window| unsafe {
-        let (mut rect, mut shared, mut cloaked): (RECT, RECT, u32) = (zeroed(), zeroed(), 0);
-        IsWindowVisible(window) != 0
-            && GetWindowLongW(window, GWL_EXSTYLE) as u32 & PASSIVE != PASSIVE
-            && GetWindowRect(window, &mut rect) != 0
-            && IntersectRect(&mut shared, &rect, &own) != 0
-            && (DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4) != 0 || cloaked == 0)
-    })
-}
-
 impl Monitor {
     /// Whether the windows made for `self` are still right for `now`.
     pub fn matches(&self, now: &Self) -> bool {
@@ -134,14 +118,10 @@ impl Monitor {
             && self.surfaces.iter().flatten().all(|surface| unsafe { GetDpiForWindow(surface.hwnd) } as f32 == surface.dpi)
     }
 
-    /// Puts the windows back on top, only if something covers them: each call makes the compositor assign the
-    /// hardware planes again, and that blinks over a game.
-    pub fn raise(&self) {
+    /// Puts the covered windows back on top when that can work.
+    pub fn raise(&self, order: &mut Order, event: &str) {
         for surface in self.surfaces.iter().flatten().filter(|surface| surface.shown) {
-            if covered(surface.hwnd) {
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW;
-                unsafe { SetWindowPos(surface.hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) };
-            }
+            order.raise(surface.hwnd, &self.bounds, event);
         }
     }
 
@@ -216,6 +196,7 @@ impl Monitor {
                 View::Indicator(view) => view::update_indicator(view, state),
                 View::Toasts(view) => view::update_toasts(view, state),
             }
+            surface.hide_from_capture(state.cfg.hidden);
             surface.place(self.bounds, corner, w, h, margin_y);
         }
         Ok(())
@@ -237,6 +218,8 @@ pub(super) struct Surface {
     pos: POINT,
     moved: bool,
     pub shown: bool,
+    /// Left out of clips and of every other screen capture.
+    hidden: bool,
     rgba: Vec<PremultipliedRgbaColor>,
     bgra: Vec<u8>,
     layer: Layer,
@@ -251,7 +234,6 @@ impl Surface {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let view = if indicator {
             let view = IndicatorView::new()?;
-            view.set_still(true);
             view.show()?;
             View::Indicator(view)
         } else {
@@ -286,10 +268,6 @@ impl Surface {
         let layer = layer.inspect_err(|_| unsafe {
             DestroyWindow(hwnd);
         })?;
-        // Keeps the overlay out of the clips, and of every other screen capture. It needs Windows 10 2004.
-        if unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } == 0 {
-            eprintln!("overlay-win: the overlay will be visible in captures: {}", io::Error::last_os_error());
-        }
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let dpi = if dpi == 0 { 96 } else { dpi } as f32;
         Ok(Self {
@@ -305,10 +283,31 @@ impl Surface {
             },
             moved: false,
             shown: false,
+            hidden: false,
             rgba: Vec::new(),
             bgra: Vec::new(),
             layer,
         })
+    }
+
+    /// Off unless the user asks: anti-cheats can distrust a window that hides from captures. It needs Windows 10 2004.
+    fn hide_from_capture(&mut self, hidden: bool) {
+        if self.hidden == hidden {
+            return;
+        }
+        self.hidden = hidden;
+        let affinity = if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        if unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) } == 0 {
+            log(&format!("hiding from captures ({hidden}) failed: {}", io::Error::last_os_error()));
+        }
+    }
+
+    /// Whether it needs every frame. The ring alone turns at a lower rate.
+    pub fn smooth(&self) -> bool {
+        match &self.view {
+            View::Indicator(view) => !view.get_feedback().is_empty(),
+            View::Toasts(_) => self.animate(),
+        }
     }
 
     fn place(&mut self, bounds: RECT, corner: &str, w: u32, h: u32, margin_y: u32) {

@@ -766,6 +766,7 @@ fn apply_update(window: &MainWindow, update: Update) {
                     "notify_pos" => window.set_look_npos(value.into()),
                     "notify_ms" => window.set_look_nms(value.parse().unwrap_or(3200)),
                     "sound" => window.set_look_sound(value == "on"),
+                    "hide_overlay" => window.set_look_hidden(value == "on"),
                     "size_limit_mb" => window.set_look_limit(value.into()),
                     "autostart" => window.set_setting_autostart(value == "on"),
                     "presence" => window.set_setting_presence(value == "on"),
@@ -3338,6 +3339,8 @@ mod editor_ui_shots {
         window.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
         window.set_page("settings".into());
         window.set_advanced_app_audio(false);
+        window.set_settings_category(0);
+        capture_shot(&window, 1280, 900, "settings-appearance-windows.png");
         window.set_settings_category(3);
         capture_shot(&window, 1280, 900, "settings-audio-windows.png");
         window.set_settings_category(2);

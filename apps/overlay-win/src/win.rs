@@ -11,6 +11,7 @@ use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::composition::Composition;
+use crate::order::Order;
 use crate::pipe::{self, Feed};
 use crate::state::{jbool, jstr, State};
 use crate::tray::{Labels, Tray, TrayAction};
@@ -19,6 +20,8 @@ use crate::view::SoftwarePlatform;
 use crate::window::{self, Monitor, Surface, COMPOSITOR_RESTARTED, DISPLAY_CHANGED, ORDER_CHANGED};
 
 const FRAME: Duration = Duration::from_millis(16);
+/// The ring turns all the time, and each picture is work for the compositor: 20 to 30 per second are enough.
+const RING_FRAME: Duration = Duration::from_millis(33);
 /// Shortest time between two checks of the window order, however many windows move.
 const ORDER: Duration = Duration::from_millis(250);
 const RESET_PAUSE: Duration = Duration::from_millis(250);
@@ -51,9 +54,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut composition = None;
     let mut resets = 0;
     let mut deadline = None;
-    let mut next_frame = Instant::now();
+    let mut last_frame: Option<Instant> = None;
     let mut next_order = Instant::now();
     let mut order_checks = 0;
+    let mut order_event = "";
+    let mut order = Order::default();
     let mut rebuild = false;
 
     while pump_messages() {
@@ -132,7 +137,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        let skipped = now < next_frame;
+        let smooth = monitors.iter().flat_map(|m| m.surfaces.iter().flatten()).any(Surface::smooth);
+        let frame = if smooth { FRAME } else { RING_FRAME };
+        let skipped = last_frame.is_some_and(|last| now < last + frame);
         if !skipped {
             let drawn = surfaces_mut(&mut monitors).try_for_each(Surface::render);
             let lost = composition.as_ref().is_some_and(|composition| composition.lost());
@@ -152,14 +159,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     continue;
                 }
             }
-            next_frame = Instant::now() + FRAME;
+            last_frame = Some(Instant::now());
         }
-        if ORDER_CHANGED.with(|changed| changed.replace(false)) {
+        if let Some(event) = ORDER_CHANGED.take() {
+            order_event = event;
             // Once now and once later: a game can come to the front first and fill the screen after that.
             order_checks = 2;
         }
         if order_checks > 0 && now >= next_order {
-            monitors.iter().for_each(Monitor::raise);
+            order.start_check();
+            monitors.iter().for_each(|monitor| monitor.raise(&mut order, order_event));
             order_checks -= 1;
             next_order = now + ORDER;
         }
@@ -182,7 +191,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 limit(next_order.saturating_duration_since(now));
             }
             if skipped || visible.any(Surface::animate) {
-                limit(next_frame.saturating_duration_since(now));
+                limit(last_frame.map_or(Duration::ZERO, |last| (last + frame).saturating_duration_since(now)));
             }
         }
         if let Some(deadline) = deadline {

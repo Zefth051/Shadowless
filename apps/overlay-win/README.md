@@ -16,17 +16,25 @@ Windows places the active indicator and toast stack at their configured
 corners on each monitor. The process uses per-monitor DPI awareness and renders
 Slint in software. It passes premultiplied BGRA pixels to DirectComposition.
 The windows have no redirection bitmap, stay topmost, pass clicks through, and
-leave focus with the foreground application. They are left out of clips and of
-every other screen capture (Windows 10 2004 or later). The quick menu is
-handled by the app.
+leave focus with the foreground application. The quick menu is handled by the
+app.
+
+The setting `hide_overlay` leaves them out of clips and of every other screen
+capture (Windows 10 2004 or later). It is off by default, because anti-cheats
+can distrust an unsigned program with windows that hide from captures.
 
 Over a game, every update of the picture or of the window order makes the
-desktop compositor work again, and can blink. So nothing runs while the state
-stays the same:
+desktop compositor work again, and can blink. So there is as little as possible:
 
-- The Instant Replay ring does not turn on Windows (`still` in the Slint UI).
+- The Instant Replay ring turns at 20 to 30 pictures per second. Toasts and
+  save feedback use 60. The ring never changes the window order.
 - The windows are raised only after a foreground or window-order event, at most
   every 250 ms, and only if another window covers them.
+- They are not raised above an elevated window, such as an anti-cheat one,
+  unless it fills the monitor: a game can run as administrator. After a raise
+  that fails, or three that do not last, they stay below that window until
+  another window comes to the front, but still go above a game under it. `overlay.log` says which event started
+  each raise, and the class and process of the other window.
 - A system setting change makes new windows only if a display really changed.
 
 With `--exit-with-core`, the overlay exits when the pipe closes. Without it,

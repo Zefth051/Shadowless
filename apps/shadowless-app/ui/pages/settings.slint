@@ -76,6 +76,7 @@ export component SettingsPage inherits Rectangle {
     in property <string> look-nsize;
     in property <string> look-nstyle;
     in property <bool> look-sound;
+    in property <bool> look-hidden;
     in property <bool> setting-autostart;
     in property <string> setting-codec;
     in property <string> setting-fps;
@@ -140,6 +141,7 @@ export component SettingsPage inherits Rectangle {
     property <string> d-nsize: root.look-nsize;
     property <string> d-npos: root.look-npos;
     property <bool> d-sound: root.look-sound;
+    property <bool> d-hidden: root.look-hidden;
     property <string> d-output: root.audio-output-current;
     property <string> d-input: root.audio-input-current;
 
@@ -161,6 +163,7 @@ export component SettingsPage inherits Rectangle {
         else if (key == "notify_size") { d-nsize = value; }
         else if (key == "notify_pos") { d-npos = value; }
         else if (key == "sound") { d-sound = value == "on"; }
+        else if (key == "hide_overlay") { d-hidden = value == "on"; }
         root.stage-setting(key, value);
     }
     function stage-device(kind: string, label: string) {
@@ -212,6 +215,8 @@ export component SettingsPage inherits Rectangle {
                             notify-size: root.d-nsize;
                             notify-pos: root.d-npos;
                             sound: root.d-sound;
+                            windows: root.windows;
+                            hidden: root.d-hidden;
                             stage(k, v) => { root.stage(k, v); }
                         }
         

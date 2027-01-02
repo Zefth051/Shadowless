@@ -10,6 +10,8 @@ export component AppearanceSection inherits VerticalLayout {
     in property <string> notify-size;
     in property <string> notify-pos;
     in property <bool> sound;
+    in property <bool> windows;
+    in property <bool> hidden;
     callback stage(string, string);
     spacing: 8px;
     SectionHeader { text: @tr("APPEARANCE"); }
@@ -58,6 +60,13 @@ export component AppearanceSection inherits VerticalLayout {
                 }
             }
             ToggleRow { label: @tr("Play a sound for saved clips, capture changes and errors"); enabled: root.enabled; checked: root.sound; toggled(v) => { root.stage("sound", v ? "on" : "off"); } }
+            if root.windows : ToggleRow {
+                label: @tr("Hide the overlay from recordings");
+                hint: @tr("Also hides it from screenshots and streams. Some anti-cheats may not like it.");
+                enabled: root.enabled;
+                checked: root.hidden;
+                toggled(v) => { root.stage("hide_overlay", v ? "on" : "off"); }
+            }
         }
     }
 }

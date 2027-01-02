@@ -77,8 +77,10 @@ impl ClipWhileRecording {
 }
 
 /// Appearance settings with their accepted values (`None` = free numeric range checked in `look_value`).
-pub const LOOK_KEYS: [&str; 14] = [
+pub const LOOK_KEYS: [&str; 15] = [
     "indicator", "indicator_pos", "notify_style", "notify_size", "notify_pos", "notify_ms", "sound", "icon", "size_limit_mb",
+    // Windows only, off by default: anti-cheats can distrust a window that hides from captures.
+    "hide_overlay",
     // Peripheral input overlay (all off by default: layout "none" means no input is read at all).
     "input_layout", "input_sidecar", "input_corner", "input_scale", "input_opacity",
 ];
@@ -87,7 +89,7 @@ fn look_value(key: &str, value: &str) -> Result<String, String> {
     let pick = |allowed: &[&str]| allowed.contains(&value).then(|| value.to_owned()).ok_or_else(|| format!("{key} must be one of {}", allowed.join(", ")));
     let corners = ["top-left", "top-right", "bottom-left", "bottom-right"];
     match key {
-        "indicator" | "sound" => parse_flag(value).map(|on| if on { "on" } else { "off" }.to_owned()),
+        "indicator" | "sound" | "hide_overlay" => parse_flag(value).map(|on| if on { "on" } else { "off" }.to_owned()),
         "indicator_pos" | "notify_pos" => pick(&corners),
         "notify_style" => pick(&["tile", "ring", "rail", "glass"]),
         "notify_size" => pick(&["compact", "large"]),
@@ -795,10 +797,10 @@ mod tests {
     #[test]
     fn look_settings_validate_and_round_trip() {
         let mut s = super::Settings::default();
-        for (k, v) in [("notify_style", "tile"), ("notify_ms", "3200"), ("icon", "rose"), ("indicator", "off"), ("replay_secs", "900")] {
+        for (k, v) in [("notify_style", "tile"), ("notify_ms", "3200"), ("icon", "rose"), ("indicator", "off"), ("hide_overlay", "on"), ("replay_secs", "900")] {
             s.set(k, v).unwrap();
         }
-        for (k, v) in [("notify_style", "neon"), ("notify_ms", "10"), ("icon", "teal"), ("replay_secs", "901"), ("indicator_pos", "middle")] {
+        for (k, v) in [("notify_style", "neon"), ("notify_ms", "10"), ("icon", "teal"), ("hide_overlay", "maybe"), ("replay_secs", "901"), ("indicator_pos", "middle")] {
             assert!(s.set(k, v).is_err(), "{k}={v}");
         }
         let again = super::Settings::parse(&s.fields());
